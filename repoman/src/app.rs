@@ -5,6 +5,7 @@
 //! next frame draws the result. Actions that take time — everything that touches git —
 //! are handed to [`Runner`] and report back through [`Event`]s.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -178,6 +179,11 @@ pub struct RepoMan {
     toast: Option<(String, bool)>,
     /// Set until the first frame has asked for every status.
     scan_now: bool,
+    /// The row the pointer was over on the last frame. A row keeps its buttons out of the way
+    /// until it is hovered, and one frame of lag is invisible while nothing moves.
+    pub(crate) hovered_row: Cell<Option<u64>>,
+    /// A row the preview always draws as hovered: nothing hovers an offscreen frame.
+    pub(crate) preview_row: Option<u64>,
 }
 
 impl Default for RepoMan {
@@ -239,6 +245,8 @@ impl RepoMan {
             waker: None,
             toast: None,
             scan_now: false,
+            hovered_row: Cell::new(None),
+            preview_row: None,
         }
     }
 
@@ -246,6 +254,12 @@ impl RepoMan {
     pub fn with_log(mut self, log: Log) -> RepoMan {
         self.log = Some(log);
         self
+    }
+
+    /// Draws this row as hovered, for the offscreen preview, which has no pointer to hover it.
+    #[doc(hidden)]
+    pub fn preview_hover(&mut self, id: u64) {
+        self.preview_row = Some(id);
     }
 
     /// The first launch reads every repository's status once.
