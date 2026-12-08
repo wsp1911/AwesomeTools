@@ -215,9 +215,11 @@ impl RepoMan {
                     ui.spacer();
                     if ui
                         .button("更新本组")
-                        .small()
-                        .outline()
                         .icon(IconName::Sync)
+                        .icon_only()
+                        .small()
+                        .ghost()
+                        .tooltip("更新本组：逐个 fetch 后快进")
                         .disabled(busy || ids.is_empty())
                         .clicked()
                     {
@@ -329,9 +331,11 @@ impl RepoMan {
             ui.row().gap(4).items_center().children(|ui| {
                 if ui
                     .button("更新")
-                    .small()
-                    .outline()
                     .icon(IconName::Refresh)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip("更新这个仓库：fetch 后快进")
                     .disabled(running)
                     .clicked()
                 {
