@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use cpui::{App, Ui, Waker};
 
@@ -195,7 +196,20 @@ impl RepoMan {
             Ok(log) => app.log = Some(log),
             Err(error) => app.warnings.push(format!("打不开运行日志：{error}")),
         }
+        // A window opened from the Finder or the Dock inherits no shell environment, so the
+        // proxy is looked up here and handed to git; the line says which one, so a failing
+        // fetch can be explained by the log alone.
+        app.refresh_proxy();
         app
+    }
+
+    /// Looks for the proxy again and records what git will use. Cheap enough to run before
+    /// every batch: it means starting or stopping the proxy program takes effect without a
+    /// restart, and each batch's log starts by saying whether it went through one.
+    fn refresh_proxy(&mut self) {
+        let proxy = crate::proxy::detect();
+        git::set_proxy(proxy.url());
+        self.log(Level::Info, APP, &proxy.describe());
     }
 
     /// The same app on a list already in memory, without touching the disk or git. Previews
@@ -269,7 +283,7 @@ impl RepoMan {
                     self.view(id).phase = Phase::Failed(error);
                     self.batch_done += 1;
                 }
-                Event::Fetched(id, result) => self.fetched(id, result),
+                Event::Fetched(id, result, elapsed) => self.fetched(id, result, elapsed),
                 Event::Inspected(id, status) => self.view(id).status = Some(status),
                 Event::Done => self.finish_batch(),
             }
@@ -294,8 +308,9 @@ impl RepoMan {
     }
 
     /// A fetch finished: the row says what an update would now bring in, and the run log
-    /// keeps the same line.
-    fn fetched(&mut self, id: u64, result: Result<u32, String>) {
+    /// keeps the same line plus how long the network took, which is the number to look at when
+    /// a refresh feels stuck.
+    fn fetched(&mut self, id: u64, result: Result<u32, String>, elapsed: Duration) {
         let (phase, line) = match result {
             Ok(new) => {
                 let text = match new {
@@ -314,6 +329,7 @@ impl RepoMan {
             _ => Level::Info,
         };
         let source = self.source_of(id);
+        let line = format!("{line}（耗时 {:.1}s）", elapsed.as_secs_f64());
         self.log(level, &source, &line);
     }
 
@@ -438,6 +454,11 @@ impl RepoMan {
             APP,
             &format!("{started}，共 {} 个仓库", jobs.len()),
         );
+        if matches!(self.batch_work, Some(Work::Update | Work::Fetch)) {
+            // Only the jobs that touch the network need a proxy, and only they can be
+            // surprised by one that moved.
+            self.refresh_proxy();
+        }
         self.runner.start(jobs, waker);
     }
 
@@ -927,25 +948,25 @@ mod tests {
         let mut app = app_with_log(&["工作"], &sandbox);
         let id = app.config.repos[0].id;
 
-        app.fetched(id, Ok(0));
+        app.fetched(id, Ok(0), Duration::from_millis(1200));
         assert_eq!(
             app.sections()[0].rows[0].phase,
             Phase::Succeeded("远端没有新提交".into())
         );
 
-        app.fetched(id, Ok(1));
+        app.fetched(id, Ok(1), Duration::from_millis(1200));
         assert_eq!(
             app.sections()[0].rows[0].phase,
             Phase::Succeeded("远端有 1 个新提交".into())
         );
 
-        app.fetched(id, Ok(4));
+        app.fetched(id, Ok(4), Duration::from_millis(1200));
         assert_eq!(
             app.sections()[0].rows[0].phase,
             Phase::Succeeded("远端有 4 个新提交".into())
         );
 
-        app.fetched(id, Err("认证失败".into()));
+        app.fetched(id, Err("认证失败".into()), Duration::from_millis(1200));
         assert_eq!(
             app.sections()[0].rows[0].phase,
             Phase::Failed("认证失败".into())
@@ -960,10 +981,10 @@ mod tests {
         assert_eq!(
             messages,
             [
-                "远端没有新提交",
-                "远端有 1 个新提交",
-                "远端有 4 个新提交",
-                "失败：认证失败"
+                "远端没有新提交（耗时 1.2s）",
+                "远端有 1 个新提交（耗时 1.2s）",
+                "远端有 4 个新提交（耗时 1.2s）",
+                "失败：认证失败（耗时 1.2s）"
             ],
             "the log on disk keeps one line per fetch"
         );

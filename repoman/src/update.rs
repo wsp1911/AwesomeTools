@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use cpui::Waker;
 
@@ -65,8 +66,9 @@ pub enum Event {
     Line(u64, String),
     /// The update finished or refused.
     Updated(u64, Result<Report, String>),
-    /// The fetch finished or refused; the count is what an update would bring in.
-    Fetched(u64, Result<u32, String>),
+    /// The fetch finished or refused; the count is what an update would bring in, and the
+    /// duration says how long the network took.
+    Fetched(u64, Result<u32, String>, Duration),
     /// The repository as it stands after the job.
     Inspected(u64, Status),
     /// Every job of the batch has reported.
@@ -164,7 +166,9 @@ fn work(queue: &Arc<Mutex<VecDeque<Job>>>, sender: &mpsc::Sender<Event>, waker: 
                 let _ = sender.send(Event::Updated(job.id, result));
             }
             Work::Fetch => {
-                let _ = sender.send(Event::Fetched(job.id, git::fetch(&job.spec)));
+                let started = Instant::now();
+                let result = git::fetch(&job.spec);
+                let _ = sender.send(Event::Fetched(job.id, result, started.elapsed()));
             }
             Work::Inspect => {}
         }
@@ -314,7 +318,7 @@ mod tests {
         let fetched = events
             .iter()
             .find_map(|event| match event {
-                Event::Fetched(id, result) if *id == 3 => Some(result.clone()),
+                Event::Fetched(id, result, _) if *id == 3 => Some(result.clone()),
                 _ => None,
             })
             .expect("the fetch reported");

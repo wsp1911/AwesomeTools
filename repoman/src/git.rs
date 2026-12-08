@@ -8,6 +8,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{OnceLock, RwLock};
+
+/// The proxy git is told to use, refreshed at startup and before every batch by [`set_proxy`].
+static PROXY: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn proxy_cell() -> &'static RwLock<Option<String>> {
+    PROXY.get_or_init(|| RwLock::new(None))
+}
 
 /// The states that mean an update must not start, and how they read.
 const OPERATIONS: [(&str, &str); 7] = [
@@ -199,7 +207,7 @@ pub fn update(spec: &Spec, log: &mut dyn FnMut(&str)) -> Result<Report, String> 
 /// update would bring in.
 pub fn fetch(spec: &Spec) -> Result<u32, String> {
     check_clone(spec)?;
-    fetch_ref(spec)?;
+    fetch_ref(spec).map_err(network_hint)?;
     let short = format!("{}/{}", spec.remote, spec.branch.trim());
     Ok(count(spec.path.as_path(), &format!("HEAD..{short}")).unwrap_or(0))
 }
@@ -239,7 +247,7 @@ fn fast_forward(spec: &Spec, log: &mut dyn FnMut(&str)) -> Result<Report, String
     let branch = spec.branch.trim();
 
     log(&format!("拉取 {}/{}", spec.remote, branch));
-    fetch_ref(spec)?;
+    fetch_ref(spec).map_err(network_hint)?;
 
     let short = format!("{}/{}", spec.remote, branch);
     // Counted before the checkout, so a branch created from the remote still reports what it
@@ -436,6 +444,23 @@ fn count(dir: &Path, range: &str) -> Result<u32, String> {
         .map_err(|_| format!("读不出提交数：{text}"))
 }
 
+/// Tells every later git call which proxy to use, with what [`crate::proxy::detect`] found. A
+/// window started from Finder inherits no shell environment, so without this git would dial a
+/// blocked remote directly; it is set again before each batch so starting or stopping the
+/// proxy program does not need a restart.
+pub fn set_proxy(url: Option<&str>) {
+    *proxy_cell().write().expect("the proxy lock") = url.map(str::to_string);
+}
+
+fn proxy_url() -> Option<String> {
+    proxy_cell().read().expect("the proxy lock").clone()
+}
+
+/// Whether git is being told about a proxy, for the message a failed fetch gets.
+fn has_proxy() -> bool {
+    proxy_cell().read().expect("the proxy lock").is_some()
+}
+
 fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -443,6 +468,10 @@ fn command(dir: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null());
+    if let Some(proxy) = proxy_url() {
+        // Per invocation, so the user's git config is never written to.
+        command.arg("-c").arg(format!("http.proxy={proxy}"));
+    }
     command
 }
 
@@ -473,6 +502,19 @@ fn succeeded(dir: &Path, args: &[&str]) -> bool {
 
 /// The most useful line of a failed run: the `fatal:` or `error:` one if there is one,
 /// else the first with text.
+/// Adds the one thing the user needs when a fetch cannot reach the remote: it had no proxy, so
+/// the window's environment is the first thing to look at.
+fn network_hint(error: String) -> String {
+    let dialled = error.contains("Couldn't connect to server")
+        || error.contains("Failed to connect")
+        || error.contains("Could not resolve host");
+    if dialled && !has_proxy() {
+        format!("{error}（本次没有走代理，直连失败：检查系统代理设置，或给 git 配置 http.proxy）")
+    } else {
+        error
+    }
+}
+
 fn message(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -501,6 +543,26 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dial_out_failure_says_the_run_had_no_proxy() {
+        let error = "fatal: unable to access 'https://github.com/openai/codex.git/': Failed to connect to github.com port 443 after 75023 ms: Couldn't connect to server";
+        let hinted = network_hint(error.to_string());
+        assert!(
+            hinted.starts_with(error),
+            "the git message is kept as it was"
+        );
+        assert!(
+            hinted.contains("没有走代理"),
+            "and the likely cause is named"
+        );
+    }
+
+    #[test]
+    fn another_failure_is_left_alone() {
+        let error = "有未完成的合并，请先处理".to_string();
+        assert_eq!(network_hint(error.clone()), error);
+    }
 
     /// A directory under the system temporary folder, removed when the test ends.
     struct Sandbox {

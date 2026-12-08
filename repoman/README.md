@@ -15,6 +15,7 @@
 - **刷新远端（只 fetch）**：头部的下载图标按钮刷新全部仓库、组头的同款小图标刷新本组，只把远端分支拉进 `refs/remotes/<remote>/<branch>`，不 checkout、不合并、不动工作区。用途是先看清「远端到底有没有新提交」再决定要不要更新，不会像更新那样被脏工作区或分叉挡住。
 - **移除与删除**：移除只是从名单里去掉，目录不动；删除是把整个目录移到系统废纸篓（macOS `~/.Trash`、Windows 回收站、Linux `gio trash` / `trash-put`），移不动时才问是否永久删除。
 - **运行日志落盘**：每次批量运行的每一步（fetch / checkout / merge / stash）、刷新远端与检查状态的结果、增删改分组与仓库的操作都按仓库（或 `-` 表示程序本身）追加到磁盘上的 `logs/repoman.log`，失败原因带 `ERROR` 级别。两个文件轮转（`repoman.log` + `repoman.log.1`），每个最大 1 MB，所以最多占用 2 MB、也不会把最近的历史挤掉。底栏右下角的「日志」按钮直接打开这个文件夹，用任何编辑器或 `tail -f` 看都行。
+- **代理跟着系统走**：窗口进程（从 Finder / Dock / 资源管理器启动）拿不到 shell 里的 `https_proxy`，于是启动时按顺序找：git 配置里的 `http.proxy`（有就不插手）→ 环境变量 → 系统代理设置（macOS `scutil --proxy`、Windows 注册表、GNOME `gsettings`），找到的地址以 `-c http.proxy=…` 传给 git，只作用于这次调用，不改你的 git 配置。日志第一行会写清楚用的是哪个代理、从哪来，直连失败的错误里也会追加「本次没有走代理」的提示——挂在墙后的 github 直连要卡 75 秒才报错，以前只看这个错误根本猜不到原因。
 - **本地落盘**：名单存在应用数据目录的 `repos.json`，先写临时文件再 `rename`，写一半被打断不会截断原文件；文件损坏或缺失时从空表开始，只在底栏提示，不会卡启动。
 
 ## 架构
@@ -22,6 +23,7 @@
     src/
       model.rs     # Group/Repo/Config：分组增删改名、按 canonicalize 去重的添加、分组视图、~ 展开、原子保存与加载、坏文件修复（含单元测试）
       git.rs       # detect（识别分支与远程）、inspect（状态）、fetch（只拉远端索引）、update（fetch/checkout/ff-merge/stash）、trash、reveal（含集成测试，用临时 bare origin + clone 跑真实 git）
+      proxy.rs     # 替窗口进程找代理：git 配置 → 环境变量 → 系统设置，解析 macOS scutil 与 Windows 注册表（含单元测试）
       update.rs    # Runner：4 个 worker 线程跑一个批次的作业（Update / Fetch / Inspect），事件经 mpsc 回主线程并唤醒重绘（含单元测试）
       app.rs       # RepoMan：状态 + Action + 每帧流程 + 各对话框表单与提交逻辑（含单元测试）
       logs.rs      # 落盘的运行日志：tab 分隔的一行一条、两文件轮转、读回尾部（含单元测试）
@@ -79,7 +81,7 @@ macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑
     cargo test
     cargo clippy --all-targets
 
-`cargo test` 覆盖：分组重名（忽略大小写）、删组后仓库落到「未分组」、添加去重（`~` 展开与 canonicalize）、坏文件修复、保存往返；用临时 bare origin 与 clone 跑真实 git 的集成测试（快进、脏工作区拒绝、自动暂存、`pop` 冲突、本地分叉、远端新分支、非仓库目录、只 fetch 不动分支与工作区）；批处理、inspect 与 fetch 的事件流；日志的写入/读回、坏行跳过、轮转边界与尾部顺序；界面侧的搜索、移除后重加、编辑、分组、副标题、检查清空上一轮结果、取回文案与状态行文案。
+`cargo test` 覆盖：分组重名（忽略大小写）、删组后仓库落到「未分组」、添加去重（`~` 展开与 canonicalize）、坏文件修复、保存往返；用临时 bare origin 与 clone 跑真实 git 的集成测试（快进、脏工作区拒绝、自动暂存、`pop` 冲突、本地分叉、远端新分支、非仓库目录、只 fetch 不动分支与工作区）；批处理、inspect 与 fetch 的事件流；日志的写入/读回、坏行跳过、轮转边界与尾部顺序；代理来源的解析（scutil / 环境变量 / 注册表）、直连失败时追加的提示；界面侧的搜索、移除后重加、编辑、分组、副标题、检查清空上一轮结果、取回文案与状态行文案。
 
 不开窗口也能检查布局（生成 `target/preview-{light,dark}*.png`，含空状态、全部对话框与 940×620 的最小窗口）：
 
@@ -98,9 +100,10 @@ macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑
 5. 点组头「更新本组」：并行跑，进度与每行状态实时变；跑到一半点其他仓库的「更新」应排队而不是被打断。
 6. 对脏工作区没开「自动暂存」的仓库点更新，应失败并提示去打开自动暂存；打开后再更新应成功且改动还在。
 7. 移除后目录仍在；删除应弹「移到废纸篓」，确认后目录出现在废纸篓里。
-8. 更新几个仓库后点底栏「日志」：应打开系统文件管理器到 `logs/` 目录，`repoman.log` 里每行是 `时间 级别 仓库名 内容`；再手动把文件撑到 1 MB 以上，下一次写入应把它挪成 `repoman.log.1` 并重新开始写。
-9. 系统切深色外观，配色（状态色、按钮、对话框）应正常。
-10. 跑过 `./scripts/bundle-macos.sh` 后打开 `target/Repoman.app`：Dock 与 Finder 里应是蓝底白色分支图标。
+8. 从 Finder 双击 `target/Repoman.app`（不在终端里启动）点「刷新远端」：日志第一行应写明用的是哪个代理、来自系统代理设置；能连上的仓库应在几秒内出结果，连不上的错误里会带「本次没有走代理」。关掉系统代理再试，应能立刻看到这条提示而不是毫无线索。
+9. 更新几个仓库后点底栏「日志」：应打开系统文件管理器到 `logs/` 目录，`repoman.log` 里每行是 `时间 级别 仓库名 内容`；再手动把文件撑到 1 MB 以上，下一次写入应把它挪成 `repoman.log.1` 并重新开始写。
+10. 系统切深色外观，配色（状态色、按钮、对话框）应正常。
+11. 跑过 `./scripts/bundle-macos.sh` 后打开 `target/Repoman.app`：Dock 与 Finder 里应是蓝底白色分支图标。
 
 ## 已知限制
 
