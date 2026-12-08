@@ -1,0 +1,845 @@
+//! The app: the list on disk, the batch running in the background, and the actions the
+//! interface triggers.
+//!
+//! The frame is immediate, so a click sets a flag, the flag changes state here, and the
+//! next frame draws the result. Actions that take time — everything that touches git —
+//! are handed to [`Runner`] and report back through [`Event`]s.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use cpui::{App, Ui, Waker};
+
+use crate::git::{self, Report, Spec, Status};
+use crate::model::{self, AddError, Config, GroupError};
+use crate::update::{Event, Job, Runner, Work};
+
+/// The dialog the add form lives in.
+pub(crate) const ADD_DIALOG: &str = "add-repo";
+/// The dialog that edits one repository.
+pub(crate) const EDIT_DIALOG: &str = "edit-repo";
+/// The dialog that creates or renames a group.
+pub(crate) const GROUP_DIALOG: &str = "group";
+/// The confirmation before moving a repository to the trash.
+pub(crate) const DELETE_DIALOG: &str = "delete-repo";
+/// The confirmation after the trash refused, asking about a permanent delete.
+pub(crate) const PURGE_DIALOG: &str = "purge-repo";
+/// The confirmation before removing a group.
+pub(crate) const GROUP_DELETE_DIALOG: &str = "delete-group";
+/// The dialog that lists the batch's log.
+pub(crate) const LOG_DIALOG: &str = "run-log";
+/// The key of the folder picker the add form opens.
+pub(crate) const FOLDER_KEY: &str = "choose-folder";
+
+/// How many log lines one repository keeps.
+const MAX_LOG_LINES: usize = 200;
+
+/// What the last run did to one repository, shown in its row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// Not touched yet in this run.
+    #[default]
+    Idle,
+    Running,
+    Succeeded(String),
+    Failed(String),
+}
+
+/// A repository's row: what git last said about it, and what the run did.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub status: Status,
+    pub phase: Phase,
+}
+
+/// What the add dialog holds while it is open.
+#[derive(Clone, Debug, Default)]
+pub struct AddForm {
+    pub path: String,
+    pub group: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// What the settings dialog holds.
+#[derive(Clone, Debug)]
+pub struct EditForm {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    pub group: Option<u64>,
+    pub stash: bool,
+    pub updated: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What the group dialog holds, for a new group or a rename.
+#[derive(Clone, Debug)]
+pub struct GroupForm {
+    /// The group being renamed; `None` creates one.
+    pub id: Option<u64>,
+    pub name: String,
+    pub error: Option<String>,
+}
+
+/// One repository line as the row drawing sees it, copied out of the state.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub id: u64,
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+    pub stash: bool,
+    pub updated: Option<String>,
+    pub status: Status,
+    pub phase: Phase,
+}
+
+/// One group as the window draws it.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub group: Option<u64>,
+    pub name: String,
+    pub rows: Vec<Row>,
+}
+
+/// Something the interface asks for, applied once the frame has been declared.
+#[derive(Clone, Debug)]
+pub enum Action {
+    /// Update these repositories.
+    Update(Vec<u64>),
+    /// Refresh every repository's status.
+    Inspect,
+    AddRepo,
+    Edit(u64),
+    Reveal(u64),
+    NewGroup,
+    RenameGroup(u64),
+    DeleteGroup(u64),
+    Logs,
+}
+
+/// A dialog to open on the next frame, for previews and tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewDialog {
+    Add,
+    Edit(u64),
+    Group,
+    Delete(u64),
+    Purge(u64),
+    GroupDelete(u64),
+    Log,
+}
+
+/// The whole application.
+pub struct RepoMan {
+    pub(crate) config: Config,
+    pub(crate) storage: PathBuf,
+    pub(crate) views: HashMap<u64, View>,
+    pub(crate) runner: Runner,
+    /// Repositories waiting for the running batch to end.
+    pending: Vec<Job>,
+    /// The repositories of the running batch, for the summary when it ends.
+    batch: Vec<u64>,
+    batch_total: usize,
+    batch_done: usize,
+    batch_work: Option<Work>,
+    /// The log of the current batch, per repository.
+    pub(crate) logs: BTreeMap<u64, Vec<String>>,
+    /// What the search box holds.
+    pub(crate) search: String,
+    pub(crate) add: Option<AddForm>,
+    pub(crate) edit: Option<EditForm>,
+    pub(crate) group_form: Option<GroupForm>,
+    pub(crate) confirm_delete: Option<u64>,
+    /// A move to the trash failed; this asks whether to delete for good.
+    pub(crate) confirm_purge: Option<(u64, String)>,
+    pub(crate) confirm_group: Option<u64>,
+    pub(crate) show_log: bool,
+    /// A dialog to open at the start of the next frame.
+    queued_dialog: Option<&'static str>,
+    /// Problems worth telling the user about; the footer shows the first one.
+    pub(crate) warnings: Vec<String>,
+    waker: Option<Waker>,
+    toast: Option<(String, bool)>,
+    /// Set until the first frame has asked for every status.
+    scan_now: bool,
+}
+
+impl Default for RepoMan {
+    fn default() -> RepoMan {
+        RepoMan::new()
+    }
+}
+
+impl RepoMan {
+    /// Opens the list on disk.
+    pub fn new() -> RepoMan {
+        let storage = model::storage_path();
+        let config = model::load(&storage);
+        RepoMan::from_config(config, storage)
+    }
+
+    /// The same app on a list already in memory, without touching the disk or git. Previews
+    /// and tests use it.
+    pub fn from_config(config: Config, storage: PathBuf) -> RepoMan {
+        RepoMan {
+            config,
+            storage,
+            views: HashMap::new(),
+            runner: Runner::new(),
+            pending: Vec::new(),
+            batch: Vec::new(),
+            batch_total: 0,
+            batch_done: 0,
+            batch_work: None,
+            logs: BTreeMap::new(),
+            search: String::new(),
+            add: None,
+            edit: None,
+            group_form: None,
+            confirm_delete: None,
+            confirm_purge: None,
+            confirm_group: None,
+            show_log: false,
+            queued_dialog: None,
+            warnings: Vec::new(),
+            waker: None,
+            toast: None,
+            scan_now: false,
+        }
+    }
+
+    /// The first launch reads every repository's status once.
+    pub fn scanning_on_start(mut self) -> RepoMan {
+        self.scan_now = true;
+        self
+    }
+
+    /// Takes in everything the batch and the dialogs produced since the last frame.
+    fn drain(&mut self, ui: &mut Ui) {
+        if self.waker.is_none() {
+            self.waker = Some(ui.waker());
+        }
+        for event in self.runner.poll() {
+            match event {
+                Event::Started(id) => {
+                    self.logs.entry(id).or_default();
+                    self.view(id).phase = Phase::Running;
+                }
+                Event::Line(id, line) => {
+                    let lines = self.logs.entry(id).or_default();
+                    lines.push(line);
+                    if lines.len() > MAX_LOG_LINES {
+                        lines.remove(0);
+                    }
+                }
+                Event::Updated(id, Ok(report)) => {
+                    self.view(id).phase = Phase::Succeeded(report.summary());
+                    self.batch_done += 1;
+                    if let Some(repo) = self.config.repo_mut(id) {
+                        repo.updated = Some(stamp());
+                    }
+                    self.persist();
+                }
+                Event::Updated(id, Err(error)) => {
+                    self.view(id).phase = Phase::Failed(error);
+                    self.batch_done += 1;
+                }
+                Event::Inspected(id, status) => self.view(id).status = status,
+                Event::Done => self.finish_batch(),
+            }
+        }
+        if self.scan_now {
+            self.scan_now = false;
+            self.inspect_all();
+        }
+        self.start_pending();
+    }
+
+    /// Summarises the batch that just ended, then starts whatever queued up behind it.
+    fn finish_batch(&mut self) {
+        let (mut ok, mut failed) = (0, 0);
+        for id in &self.batch {
+            match self.views.get(id).map(|view| &view.phase) {
+                Some(Phase::Succeeded(_)) => ok += 1,
+                Some(Phase::Failed(_)) => failed += 1,
+                _ => {}
+            }
+        }
+        let work = self.batch_work.take();
+        let total = self.batch.len();
+        self.batch.clear();
+        self.batch_total = 0;
+        self.batch_done = 0;
+        if total == 0 || work != Some(Work::Update) {
+            return;
+        }
+        if failed == 0 {
+            self.notify(format!("更新结束：{ok} 个仓库都成功"), true);
+        } else {
+            self.notify(format!("更新结束：成功 {ok}，失败 {failed}"), false);
+        }
+    }
+
+    fn view(&mut self, id: u64) -> &mut View {
+        self.views.entry(id).or_default()
+    }
+
+    /// What updating repository `id` means.
+    fn spec(&self, id: u64) -> Option<Spec> {
+        self.config.repo(id).map(|repo| Spec {
+            path: repo.path.clone(),
+            remote: repo.remote.clone(),
+            branch: repo.branch.clone(),
+            stash: repo.stash,
+        })
+    }
+
+    fn jobs(&self, ids: Vec<u64>, work: Work) -> Vec<Job> {
+        ids.into_iter()
+            .filter_map(|id| self.spec(id).map(|spec| Job { id, spec, work }))
+            .collect()
+    }
+
+    /// Queues the jobs, or starts them when nothing else is running.
+    fn start(&mut self, jobs: Vec<Job>) {
+        if jobs.is_empty() {
+            return;
+        }
+        if self.runner.busy() {
+            self.pending.extend(jobs);
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            self.pending.extend(jobs);
+            return;
+        };
+        self.batch = jobs.iter().map(|job| job.id).collect();
+        self.batch_total = jobs.len();
+        self.batch_done = 0;
+        self.batch_work = jobs.first().map(|job| job.work);
+        self.logs.clear();
+        self.runner.start(jobs, waker);
+    }
+
+    fn start_pending(&mut self) {
+        if self.runner.busy() || self.pending.is_empty() {
+            return;
+        }
+        let jobs = std::mem::take(&mut self.pending);
+        self.start(jobs);
+    }
+
+    fn inspect_all(&mut self) {
+        let ids = self.config.ids(None);
+        let jobs = self.jobs(ids, Work::Inspect);
+        self.start(jobs);
+    }
+
+    /// How many repositories a batch is working on right now, without the queue behind it.
+    pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
+        (self.batch_total > 0).then_some((self.batch_done, self.batch_total))
+    }
+
+    /// The rows of the list, filtered by the search box.
+    pub(crate) fn sections(&self) -> Vec<Section> {
+        let needle = self.search.trim().to_lowercase();
+        let mut sections = Vec::new();
+        for section in self.config.sections() {
+            let mut rows = Vec::new();
+            for index in section.repos {
+                let repo = &self.config.repos[index];
+                let name = model::repo_name(&repo.path);
+                let path = repo.path.display().to_string();
+                let matches = needle.is_empty()
+                    || name.to_lowercase().contains(&needle)
+                    || path.to_lowercase().contains(&needle)
+                    || repo.branch.to_lowercase().contains(&needle);
+                if !matches {
+                    continue;
+                }
+                let view = self.views.get(&repo.id).cloned().unwrap_or_default();
+                rows.push(Row {
+                    id: repo.id,
+                    name,
+                    path,
+                    branch: repo.branch.clone(),
+                    stash: repo.stash,
+                    updated: repo.updated.clone(),
+                    status: view.status,
+                    phase: view.phase,
+                });
+            }
+            if !needle.is_empty() && rows.is_empty() {
+                continue;
+            }
+            sections.push(Section {
+                group: section.group,
+                name: section.name,
+                rows,
+            });
+        }
+        sections
+    }
+
+    /// The line under the title.
+    pub(crate) fn subtitle(&self) -> String {
+        let repos = self.config.repos.len();
+        let groups = self.config.groups.len();
+        match self.batch_progress() {
+            Some((done, total)) => format!("{repos} 个仓库 · 正在更新 {done}/{total}"),
+            None if repos == 0 => "还没有仓库".to_string(),
+            None => format!("{repos} 个仓库 · {groups} 个分组"),
+        }
+    }
+
+    /// The options the group selects offer, 未分组 first.
+    pub(crate) fn group_options(&self) -> Vec<(Option<u64>, String)> {
+        let mut options = vec![(None, model::UNGROUPED.to_string())];
+        options.extend(
+            self.config
+                .groups
+                .iter()
+                .map(|group| (Some(group.id), group.name.clone())),
+        );
+        options
+    }
+
+    pub(crate) fn edit_form(&self, id: u64) -> Option<EditForm> {
+        let repo = self.config.repo(id)?;
+        Some(EditForm {
+            id,
+            name: model::repo_name(&repo.path),
+            path: repo.path.display().to_string(),
+            branch: repo.branch.clone(),
+            group: repo.group,
+            stash: repo.stash,
+            updated: repo.updated.clone(),
+            error: None,
+        })
+    }
+
+    /// Writes the list, remembering a failure instead of hiding it.
+    fn persist(&mut self) {
+        if let Err(error) = model::save(&self.config, &self.storage) {
+            let message = format!("写入 {} 失败：{error}", self.storage.display());
+            if !self.warnings.contains(&message) {
+                self.warnings.push(message);
+            }
+        }
+    }
+
+    fn notify(&mut self, message: String, ok: bool) {
+        self.toast = Some((message, ok));
+    }
+
+    /// Adds the clone the add form points at, then asks git what state it is in.
+    pub(crate) fn submit_add(&mut self, form: &AddForm) -> Result<(), String> {
+        let path = model::expand_path(&form.path)?;
+        let detected = git::detect(&path)?;
+        let branch = detected.branch.clone();
+        let id = self
+            .config
+            .add_repo(
+                detected.root.clone(),
+                form.group,
+                detected.branch,
+                detected.remote,
+            )
+            .map_err(|error: AddError| error.message().to_string())?;
+        self.persist();
+        self.views.insert(id, View::default());
+        self.notify(
+            format!("已添加 {}（{branch}）", model::repo_name(&detected.root)),
+            true,
+        );
+        let jobs = self.jobs(vec![id], Work::Inspect);
+        self.start(jobs);
+        Ok(())
+    }
+
+    /// Saves the settings dialog for the repository it edits.
+    pub(crate) fn submit_edit(&mut self, form: &EditForm) -> Result<(), String> {
+        let branch = form.branch.trim();
+        if branch.is_empty() {
+            return Err("目标分支不能为空".to_string());
+        }
+        let group = form
+            .group
+            .filter(|id| self.config.groups.iter().any(|group| group.id == *id));
+        let Some(repo) = self.config.repo_mut(form.id) else {
+            return Err("这个仓库已经不在列表里了".to_string());
+        };
+        repo.branch = branch.to_string();
+        repo.group = group;
+        repo.stash = form.stash;
+        self.persist();
+        self.notify("设置已保存".to_string(), true);
+        let jobs = self.jobs(vec![form.id], Work::Inspect);
+        self.start(jobs);
+        Ok(())
+    }
+
+    /// Saves the group dialog: a new group, or a rename.
+    pub(crate) fn submit_group(&mut self, form: &GroupForm) -> Result<u64, String> {
+        let id = match form.id {
+            Some(id) => {
+                self.config
+                    .rename_group(id, &form.name)
+                    .map_err(|error: GroupError| error.message().to_string())?;
+                id
+            }
+            None => self
+                .config
+                .add_group(&form.name)
+                .map_err(|error: GroupError| error.message().to_string())?,
+        };
+        self.persist();
+        Ok(id)
+    }
+
+    /// Removes a group; its repositories stay in the list, under 未分组.
+    pub(crate) fn delete_group(&mut self, id: u64) {
+        let Some(name) = self.config.group(id).map(|group| group.name.clone()) else {
+            return;
+        };
+        self.config.remove_group(id);
+        self.persist();
+        self.notify(format!("已删除分组「{name}」，组里的仓库移到未分组"), true);
+    }
+
+    /// Puts a repository's state in place without running git, for previews and tests.
+    pub fn show(&mut self, id: u64, status: Status, phase: Phase) {
+        self.views.insert(id, View { status, phase });
+    }
+
+    /// The list as it is stored, for previews and tests.
+    pub fn groups(&self) -> &[model::Group] {
+        &self.config.groups
+    }
+
+    pub fn repos(&self) -> &[model::Repo] {
+        &self.config.repos
+    }
+
+    /// Opens one of the dialogs on the next frame, as a click would. Previews and tests use
+    /// it; the interface itself opens them through [`Action`]s.
+    #[doc(hidden)]
+    pub fn preview_dialog(&mut self, dialog: PreviewDialog) {
+        match dialog {
+            PreviewDialog::Add => {
+                self.add = Some(AddForm {
+                    path: "~/projects/repos/octos".to_string(),
+                    group: self.config.groups.first().map(|group| group.id),
+                    error: None,
+                });
+                self.queued_dialog = Some(ADD_DIALOG);
+            }
+            PreviewDialog::Edit(id) => {
+                if let Some(form) = self.edit_form(id) {
+                    self.edit = Some(form);
+                    self.queued_dialog = Some(EDIT_DIALOG);
+                }
+            }
+            PreviewDialog::Group => {
+                self.group_form = Some(GroupForm {
+                    id: None,
+                    name: "工作".to_string(),
+                    error: None,
+                });
+                self.queued_dialog = Some(GROUP_DIALOG);
+            }
+            PreviewDialog::Delete(id) => {
+                self.confirm_delete = Some(id);
+                self.queued_dialog = Some(DELETE_DIALOG);
+            }
+            PreviewDialog::Purge(id) => {
+                self.confirm_purge = Some((id, "该位置不能移入废纸篓".to_string()));
+                self.queued_dialog = Some(PURGE_DIALOG);
+            }
+            PreviewDialog::GroupDelete(id) => {
+                self.confirm_group = Some(id);
+                self.queued_dialog = Some(GROUP_DELETE_DIALOG);
+            }
+            PreviewDialog::Log => {
+                self.show_log = true;
+                self.queued_dialog = Some(LOG_DIALOG);
+            }
+        }
+    }
+
+    /// Drops the repository from the list, leaving the directory alone.
+    pub(crate) fn remove_repo(&mut self, id: u64) {
+        let Some(repo) = self.config.remove_repo(id) else {
+            return;
+        };
+        self.views.remove(&id);
+        self.logs.remove(&id);
+        self.pending.retain(|job| job.id != id);
+        self.persist();
+        self.notify(
+            format!(
+                "已从列表移除 {}，目录仍然保留",
+                model::repo_name(&repo.path)
+            ),
+            true,
+        );
+    }
+
+    /// Moves the repository's directory to the trash and drops it from the list.
+    pub(crate) fn trash_repo(&mut self, id: u64) {
+        let Some(repo) = self.config.repo(id).cloned() else {
+            return;
+        };
+        match git::trash(&repo.path) {
+            Ok(target) => {
+                self.config.remove_repo(id);
+                self.views.remove(&id);
+                self.logs.remove(&id);
+                self.pending.retain(|job| job.id != id);
+                self.persist();
+                self.notify(format!("已移到废纸篓：{}", target.display()), true);
+            }
+            Err(error) => self.confirm_purge = Some((id, error)),
+        }
+    }
+
+    /// Deletes the repository's directory for good, after the trash refused.
+    pub(crate) fn purge_repo(&mut self, id: u64) {
+        let Some(repo) = self.config.repo(id).cloned() else {
+            return;
+        };
+        match std::fs::remove_dir_all(&repo.path) {
+            Ok(()) => {
+                self.config.remove_repo(id);
+                self.views.remove(&id);
+                self.logs.remove(&id);
+                self.pending.retain(|job| job.id != id);
+                self.persist();
+                self.notify(format!("已删除 {}", repo.path.display()), true);
+            }
+            Err(error) => self.notify(format!("删除 {} 失败：{error}", repo.path.display()), false),
+        }
+    }
+
+    /// Carries out what the frame asked for.
+    pub(crate) fn apply(&mut self, ui: &mut Ui, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::Update(ids) => {
+                    if ids.is_empty() {
+                        self.notify("没有可更新的仓库".to_string(), false);
+                        continue;
+                    }
+                    let jobs = self.jobs(ids, Work::Update);
+                    self.start(jobs);
+                }
+                Action::Inspect => self.inspect_all(),
+                Action::AddRepo => {
+                    self.add = Some(AddForm::default());
+                    ui.open_dialog(ADD_DIALOG);
+                }
+                Action::Edit(id) => {
+                    if let Some(form) = self.edit_form(id) {
+                        self.edit = Some(form);
+                        ui.open_dialog(EDIT_DIALOG);
+                    }
+                }
+                Action::Reveal(id) => {
+                    if let Some(repo) = self.config.repo(id)
+                        && let Err(error) = git::reveal(&repo.path)
+                    {
+                        self.notify(error, false);
+                    }
+                }
+                Action::NewGroup => {
+                    self.group_form = Some(GroupForm {
+                        id: None,
+                        name: String::new(),
+                        error: None,
+                    });
+                    ui.open_dialog(GROUP_DIALOG);
+                }
+                Action::RenameGroup(id) => {
+                    if let Some(group) = self.config.group(id) {
+                        self.group_form = Some(GroupForm {
+                            id: Some(id),
+                            name: group.name.clone(),
+                            error: None,
+                        });
+                        ui.open_dialog(GROUP_DIALOG);
+                    }
+                }
+                Action::DeleteGroup(id) => {
+                    self.confirm_group = Some(id);
+                    ui.open_dialog(GROUP_DELETE_DIALOG);
+                }
+                Action::Logs => {
+                    self.show_log = true;
+                    ui.open_dialog(LOG_DIALOG);
+                }
+            }
+        }
+    }
+}
+
+/// The local time, minute precision, as the list shows it.
+fn stamp() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+impl App for RepoMan {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.drain(ui);
+        if let Some(key) = self.queued_dialog.take() {
+            ui.open_dialog(key);
+        }
+        let sections = self.sections();
+        let mut actions = Vec::new();
+        self.header(ui, &mut actions);
+        self.body(ui, &sections, &mut actions);
+        self.footer(ui, &mut actions);
+        self.apply(ui, actions);
+        self.dialogs(ui);
+        if let Some((message, ok)) = self.toast.take() {
+            let toast = ui.toast(message);
+            if ok {
+                toast.success();
+            } else {
+                toast.danger();
+            }
+        }
+    }
+}
+
+/// The report line a successful update shows.
+pub fn updated_summary(report: &Report) -> String {
+    report.summary()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn app_with(names: &[&str]) -> RepoMan {
+        let mut config = Config::new();
+        for name in names {
+            let group = config.add_group(name).expect("group");
+            config
+                .add_repo(
+                    PathBuf::from(format!("/tmp/{name}")),
+                    Some(group),
+                    "main".into(),
+                    "origin".into(),
+                )
+                .expect("repo");
+        }
+        RepoMan::from_config(config, PathBuf::from("/tmp/repoman-test.json"))
+    }
+
+    #[test]
+    fn sections_follow_the_groups_and_the_search_box() {
+        let mut app = app_with(&["工作", "开源"]);
+        assert_eq!(app.sections().len(), 2);
+
+        app.search = "工作".to_string();
+        let sections = app.sections();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].name, "工作");
+
+        app.search = "nothing matches".to_string();
+        assert!(app.sections().is_empty());
+    }
+
+    #[test]
+    fn a_repository_removed_from_the_list_can_be_added_again() {
+        let mut app = app_with(&["工作"]);
+        let id = app.config.repos[0].id;
+        app.remove_repo(id);
+        assert!(app.config.repos.is_empty());
+        assert!(app.views.is_empty());
+        assert!(
+            app.config
+                .add_repo("/tmp/工作".into(), None, "main".into(), "origin".into())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn submitting_an_edit_rewrites_branch_group_and_stash() {
+        let mut app = app_with(&["工作", "开源"]);
+        let id = app.config.repos[0].id;
+        let group = app.config.groups[1].id;
+        let form = EditForm {
+            id,
+            name: "工作".into(),
+            path: "/tmp/工作".into(),
+            branch: " dev ".into(),
+            group: Some(group),
+            stash: true,
+            updated: None,
+            error: None,
+        };
+        app.submit_edit(&form).expect("saved");
+        let repo = app.config.repo(id).expect("still there");
+        assert_eq!(repo.branch, "dev");
+        assert_eq!(repo.group, Some(group));
+        assert!(repo.stash);
+
+        let blank = EditForm {
+            branch: "  ".into(),
+            ..form.clone()
+        };
+        assert!(app.submit_edit(&blank).is_err());
+    }
+
+    #[test]
+    fn a_group_dialog_creates_then_renames() {
+        let mut app = app_with(&[]);
+        let form = GroupForm {
+            id: None,
+            name: " 工作 ".into(),
+            error: None,
+        };
+        let id = app.submit_group(&form).expect("created");
+        assert_eq!(app.config.group(id).map(|g| g.name.as_str()), Some("工作"));
+
+        let rename = GroupForm {
+            id: Some(id),
+            name: "工作项目".into(),
+            error: None,
+        };
+        app.submit_group(&rename).expect("renamed");
+        assert_eq!(
+            app.config.group(id).map(|g| g.name.as_str()),
+            Some("工作项目")
+        );
+
+        let duplicate = GroupForm {
+            id: None,
+            name: "工作项目".into(),
+            error: None,
+        };
+        assert!(app.submit_group(&duplicate).is_err());
+    }
+
+    #[test]
+    fn the_subtitle_counts_and_reports_progress() {
+        let mut app = app_with(&["工作", "开源"]);
+        assert_eq!(app.subtitle(), "2 个仓库 · 2 个分组");
+        app.batch_total = 4;
+        app.batch_done = 1;
+        assert_eq!(app.subtitle(), "2 个仓库 · 正在更新 1/4");
+    }
+
+    #[test]
+    fn group_options_start_with_ungrouped() {
+        let app = app_with(&["工作"]);
+        let options = app.group_options();
+        assert_eq!(options[0].0, None);
+        assert_eq!(options[1].1, "工作");
+    }
+}

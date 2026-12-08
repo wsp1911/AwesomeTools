@@ -10,6 +10,7 @@
 | [DiskSniffer (egui)](./disksniffer-egui) | 同一套扫描内核的纯 Rust 版本，无 webview | Rust + egui 0.37 | 0.1.0 |
 | [Clipboard](./clipboard) | 剪贴板历史：托盘常驻、全局热键、置顶与超限淘汰 | Rust + GPUI 0.2 | 0.1.0 |
 | [Payroll](./payroll) | 每月工资/五险一金/扣税/到手记账，按滚动区间（默认近一年）合计 | Rust + CPUI 0.1 | 0.1.0 |
+| [Repoman](./repoman) | 仓库管家：按组管理本地 Git 克隆，组内或单个快进更新 | Rust + CPUI 0.1 | 0.1.0 |
 | [VideoSeek](./videoskip) | Chrome 扩展：Shift + 方向键按步长跳转、输入时间点跳转 | Chrome Extension MV3 + JavaScript | 0.1.0 |
 
 ## 目录约定
@@ -29,6 +30,8 @@ AwesomeTools/
   clipboard/
     README.md
   payroll/
+    README.md
+  repoman/
     README.md
   videoskip/         # 浏览器扩展，无需构建
     README.md

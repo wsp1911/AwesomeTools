@@ -1,0 +1,109 @@
+# Repoman 仓库管家
+
+批量更新本地克隆的 Git 仓库：把仓库按组列出来，一键对整组（或单个）做 `fetch` + 快进合并。界面用 [CPUI](https://crates.io/crates/cpui) 0.1 绘制：纯 CPU 渲染的即时模式 Rust 原生 UI，没有 webview，也不用 GPU。
+
+原来的做法是一个 `update-repos.sh`，仓库名单硬编码在脚本里，加减仓库都要改脚本。这个工具把名单搬到一个 JSON 文件里，用界面增删改。
+
+## 功能
+
+- **仓库列表**：添加时用系统文件夹选择器，也可以直接粘路径（支持 `~`）。添加时自动识别当前分支与远程（优先 `origin`），之后可在设置里改。
+- **分组**：按组显示，组头给出「更新本组」。新建 / 重命名 / 删除分组；删除分组只是把里面的仓库移到「未分组」，目录和设置都不受影响。
+- **单个更新**：每行自带「更新」按钮，只更新那一个仓库。
+- **只快进，不合并历史**：更新流程是 `fetch → checkout（缺分支时 `-b --track` 建） → merge --ff-only`。分叉、有未完成操作（rebase/merge/cherry-pick 等）、目录不在、不是 Git 工作区都会直接失败并说明原因，不会悄悄改动历史。
+- **脏工作区两种态度**：默认拒绝更新并提示先提交；按仓库可选「自动暂存」（更新前 `stash` 已跟踪的改动，快进后 `pop` 恢复）。`pop` 冲突时改动留在 `git stash` 里，状态栏会说明。
+- **状态一眼看全**：「检查状态」并发读取每个仓库的分支、是否脏、落后/领先多少个提交、有没有未完成的操作、目录是否还在，用颜色区分。
+- **移除与删除**：移除只是从名单里去掉，目录不动；删除是把整个目录移到系统废纸篓（macOS `~/.Trash`、Windows 回收站、Linux `gio trash` / `trash-put`），移不动时才问是否永久删除。
+- **运行日志**：每次批量运行的每一步（fetch / checkout / merge / stash）按仓库记在日志对话框里，失败原因也留在那里，不用去翻终端。
+- **本地落盘**：名单存在应用数据目录的 `repos.json`，先写临时文件再 `rename`，写一半被打断不会截断原文件；文件损坏或缺失时从空表开始，只在底栏提示，不会卡启动。
+
+## 架构
+
+    src/
+      model.rs     # Group/Repo/Config：分组增删改名、按 canonicalize 去重的添加、分组视图、~ 展开、原子保存与加载、坏文件修复（含单元测试）
+      git.rs       # detect（识别分支与远程）、inspect（状态）、update（fetch/checkout/ff-merge/stash）、trash、reveal（含集成测试，用临时 bare origin + clone 跑真实 git）
+      update.rs    # Runner：4 个 worker 线程跑一个批次的作业，事件经 mpsc 回主线程并唤醒重绘（含单元测试）
+      app.rs       # RepoMan：状态 + Action + 每帧流程 + 各对话框表单与提交逻辑（含单元测试）
+      view.rs      # 头部（搜索/检查状态/更新全部/添加仓库/新建分组）、分组卡片与仓库行、底栏（进度/存储路径/日志）、7 个对话框
+      icon.rs      # 应用图标：按几何绘制成 RGBA（含单元测试），没有任何二进制图标资源
+      lib.rs       # 上面这些模块作为库导出，测试与离屏预览都能直接构建界面
+      main.rs      # 只负责建窗口：Options::new("仓库管家").icon(..) + cpui::run
+    build.rs       # Windows：由 src/icon.rs 生成多尺寸 .ico，编成 exe 的 ID 1 图标资源
+    scripts/
+      bundle-macos.sh  # 打成 target/Repoman.app：Info.plist + .icns + release 二进制
+    examples/
+      preview.rs   # 离屏渲染窗口成 PNG，不开窗也能看布局
+      icon.rs      # 把图标画成 PNG（.iconset 与单张预览）
+
+三个关键设计：
+
+1. **界面线程不碰 git**。点「更新」只是往 `Runner` 里塞作业；worker 线程跑 git 命令，把 `Started / Line / Updated / Inspected / Done` 事件经 mpsc 送回，主线程 `drain` 后改状态再重绘。所以批量更新时窗口不卡，进度是实时的。
+2. **一次只有一批在跑**。批次运行期间的点击会排进 `pending` 队列，等这一批结束后自动接着跑，避免同一目录被两个 `git` 进程同时改。
+3. **状态与「上次更新」分开存**。`repos.json` 只存用户意图（路径、远程、分支、暂存开关、上次成功更新的时间）；分支、脏、落后多少这类实时状态每帧从内存里的 `HashMap<u64, View>` 取，重启后重新检查一遍。
+
+存储位置：
+
+| 平台 | 路径 |
+| --- | --- |
+| macOS | `~/Library/Application Support/AwesomeTools/repoman/repos.json` |
+| Windows | `%APPDATA%\AwesomeTools\repoman\repos.json` |
+| Linux | `$XDG_DATA_HOME/awesome-tools/repoman/repos.json`（默认 `~/.local/share`） |
+
+## 构建
+
+    cargo build --release
+
+产物：`target/release/repoman`（macOS / Linux）、`target/release/repoman.exe`（Windows）。release profile 已开 LTO、`opt-level = "s"`、strip。需要 Rust ≥ 1.89 与 PATH 上的 `git`。
+
+macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑终端里的二进制时，Dock 只会显示通用图标）：
+
+    ./scripts/bundle-macos.sh
+
+产物：`target/Repoman.app`（`Contents/MacOS/repoman` + `Info.plist` + `Resources/Repoman.icns`）。
+
+## 图标
+
+图标是**画出来的**，不是仓库里的图片文件：`src/icon.rs` 用几何描述（蓝色渐变圆角方块 + 白色 git 分支）按 4×4 超采样渲染成任意尺寸的 RGBA，同一份代码喂给三处：
+
+| 平台 | 用法 |
+| --- | --- |
+| macOS | `scripts/bundle-macos.sh` → `examples/icon.rs` 写出 `target/Repoman.iconset` → `iconutil` 生成 `Repoman.icns` 放进 bundle |
+| Windows | `build.rs` 生成 16~128 的多尺寸 `.ico`，用 `embed-resource` 编成 exe 的 ID 1 图标资源（文件、任务栏、标题栏、Alt+Tab 共用） |
+| Linux | 运行时 `Options::icon(Bitmap)` 设置窗口图标 |
+
+改图标只需改 `src/icon.rs` 里的常量，然后 `cargo run --example icon` 看效果。
+
+## 校验
+
+    cargo test
+    cargo clippy --all-targets
+
+`cargo test` 覆盖：分组重名（忽略大小写）、删组后仓库落到「未分组」、添加去重（`~` 展开与 canonicalize）、坏文件修复、保存往返；用临时 bare origin 与 clone 跑真实 git 的集成测试（快进、脏工作区拒绝、自动暂存、`pop` 冲突、本地分叉、远端新分支、非仓库目录）；批处理与只读 inspect 的事件流；界面侧的搜索、移除后重加、编辑、分组与副标题逻辑。
+
+不开窗口也能检查布局（生成 `target/preview-{light,dark}*.png`，含空状态与全部对话框）：
+
+    cargo run --example preview
+
+图标同理（`target/icon.png` 与 `target/Repoman.iconset/`）：
+
+    cargo run --example icon
+
+需要真实交互的部分只能手动验证：
+
+1. 首次打开是空状态，点「添加仓库」→「选择文件夹…」应弹出系统目录选择器，选中一个克隆后列表里出现它，分支是它当前的分支。
+2. 加两三个仓库、建两个分组后再加一个仓库并选组，列表应分组显示，「未分组」排在最后。
+3. 点「检查状态」：落后、已同步、有未提交改动、目录不存在应各显示对应颜色与文案。
+4. 点组头「更新本组」：并行跑，进度与每行状态实时变；跑到一半点其他仓库的「更新」应排队而不是被打断。
+5. 对脏工作区没开「自动暂存」的仓库点更新，应失败并提示去打开自动暂存；打开后再更新应成功且改动还在。
+6. 移除后目录仍在；删除应弹「移到废纸篓」，确认后目录出现在废纸篓里。
+7. 系统切深色外观，配色（状态色、按钮、对话框）应正常。
+8. 跑过 `./scripts/bundle-macos.sh` 后打开 `target/Repoman.app`：Dock 与 Finder 里应是蓝底白色分支图标。
+
+## 已知限制
+
+- **只快进**。本地领先或与远端分叉时不会帮你 rebase / merge / reset，只在状态里提示，需要自己处理。
+- **不处理未跟踪文件**。脏检查用 `git status --porcelain --untracked-files=no`，自动暂存也只 stash 已跟踪的改动；未跟踪文件不算脏，但快进要覆盖它们时 git 会报错，更新即失败。
+- **macOS 移废纸篓是 `rename` 到 `~/.Trash`**，跨磁盘（例如仓库在另一块盘或外接盘）会失败并提示用 Finder 手动移动；失败后可以选择永久删除。
+- **Windows / Linux 未实测**：回收站走 PowerShell，Linux 走 `gio trash` 或 `trash-put`，代码路径都有，但只在 macOS 上跑过；存储路径与字体也未在这两个平台验证。
+- **不做定时更新**，也没有托盘常驻；想定时可以用 cron 调 `git` 或者自己包一层。
+- **认证交给 git 自己**：所有命令带 `GIT_TERMINAL_PROMPT=0`，需要输密码 / touch 确认时会失败而不是卡住，私有仓库请用 SSH key 或 git credential helper。
+- **不显示 diff**，也不支持多选批量移除；批量操作只按组来。
