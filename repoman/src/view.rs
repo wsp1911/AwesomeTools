@@ -33,12 +33,15 @@ impl Mood {
 }
 
 /// What one repository's status cell says, and how loudly.
-fn status_line(status: &Status, phase: &Phase) -> (String, Mood) {
+fn status_line(status: Option<&Status>, phase: &Phase) -> (String, Mood) {
     match phase {
         Phase::Running => ("更新中…".to_string(), Mood::Work),
         Phase::Failed(error) => (format!("失败：{error}"), Mood::Bad),
         Phase::Succeeded(summary) => (summary.clone(), Mood::Good),
         Phase::Idle => {
+            let Some(status) = status else {
+                return ("还没检查".to_string(), Mood::Calm);
+            };
             if let Some(problem) = &status.problem {
                 return (problem.clone(), Mood::Bad);
             }
@@ -245,7 +248,7 @@ impl RepoMan {
     /// One repository: what it is, where it stands, and what can be done to it.
     fn repo_row(&self, ui: &mut Ui, row: &Row, actions: &mut Vec<Action>) {
         let theme = ui.theme();
-        let (label, mood) = status_line(&row.status, &row.phase);
+        let (label, mood) = status_line(row.status.as_ref(), &row.phase);
         let running = matches!(row.phase, Phase::Running);
         let detail = label.clone();
 
@@ -340,7 +343,7 @@ impl RepoMan {
         let theme = ui.theme();
         let repos = self.config.repos.len();
         let groups = self.config.groups.len();
-        let progress = self.batch_progress();
+        let progress = self.batch_activity();
         let warning = self.warnings.first().cloned();
         let storage = short_path(&self.storage);
 
@@ -354,9 +357,10 @@ impl RepoMan {
                 .items_center()
                 .children(|ui| {
                     match progress {
-                        Some((done, total)) => {
+                        Some((work, done, total)) => {
                             ui.spinner().size(13);
-                            ui.text(format!("更新中 {done}/{total}")).text_sm();
+                            ui.text(format!("{} {done}/{total}", work.progressive()))
+                                .text_sm();
                         }
                         None => {
                             ui.text(format!("{repos} 个仓库 · {groups} 个分组"))
@@ -483,7 +487,10 @@ impl RepoMan {
         let theme = ui.theme();
         let options = self.group_options();
         let view = self.views.get(&form.id).cloned().unwrap_or_default();
-        let current = view.status.branch.clone();
+        let current = view
+            .status
+            .as_ref()
+            .and_then(|status| status.branch.clone());
         let mut save = false;
         let mut cancel = false;
         let mut use_current = false;
@@ -726,7 +733,7 @@ impl RepoMan {
             .filter_map(|(id, lines)| {
                 let repo = self.config.repo(*id)?;
                 let view = self.views.get(id).cloned().unwrap_or_default();
-                let (label, _) = status_line(&view.status, &view.phase);
+                let (label, _) = status_line(view.status.as_ref(), &view.phase);
                 Some((model::repo_name(&repo.path), label, lines.clone()))
             })
             .collect();
@@ -777,4 +784,63 @@ fn short_path(path: &Path) -> String {
         return format!("~/{}", rest.display());
     }
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_nobody_looked_at_says_so_instead_of_guessing_a_branch() {
+        let (label, _) = status_line(None, &Phase::Idle);
+        assert_eq!(label, "还没检查");
+    }
+
+    #[test]
+    fn the_status_line_reads_the_most_urgent_fact_first() {
+        let problem = Status {
+            problem: Some("目录不存在".into()),
+            dirty: true,
+            behind: 3,
+            ..Status::default()
+        };
+        assert_eq!(status_line(Some(&problem), &Phase::Idle).0, "目录不存在");
+
+        let dirty = Status {
+            dirty: true,
+            behind: 3,
+            ..Status::default()
+        };
+        assert_eq!(status_line(Some(&dirty), &Phase::Idle).0, "有未提交的改动");
+
+        let behind = Status {
+            branch: Some("main".into()),
+            behind: 3,
+            ..Status::default()
+        };
+        assert_eq!(status_line(Some(&behind), &Phase::Idle).0, "落后 3 个提交");
+
+        let clean = Status {
+            branch: Some("main".into()),
+            ..Status::default()
+        };
+        assert_eq!(status_line(Some(&clean), &Phase::Idle).0, "已同步");
+    }
+
+    #[test]
+    fn a_running_or_finished_update_hides_the_inspection_behind_it() {
+        let clean = Status {
+            branch: Some("main".into()),
+            ..Status::default()
+        };
+        assert_eq!(status_line(Some(&clean), &Phase::Running).0, "更新中…");
+        assert_eq!(
+            status_line(Some(&clean), &Phase::Succeeded("更新 2 个提交".into())).0,
+            "更新 2 个提交"
+        );
+        assert_eq!(
+            status_line(Some(&clean), &Phase::Failed("有未提交的改动".into())).0,
+            "失败：有未提交的改动"
+        );
+    }
 }

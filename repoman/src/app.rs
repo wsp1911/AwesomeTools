@@ -46,9 +46,12 @@ pub enum Phase {
 }
 
 /// A repository's row: what git last said about it, and what the run did.
+///
+/// `status` stays `None` until the first inspection, so a repository that was just added
+/// reads 「还没检查」 instead of guessing at a branch nobody looked at yet.
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    pub status: Status,
+    pub status: Option<Status>,
     pub phase: Phase,
 }
 
@@ -91,7 +94,7 @@ pub struct Row {
     pub branch: String,
     pub stash: bool,
     pub updated: Option<String>,
-    pub status: Status,
+    pub status: Option<Status>,
     pub phase: Phase,
 }
 
@@ -224,10 +227,7 @@ impl RepoMan {
         }
         for event in self.runner.poll() {
             match event {
-                Event::Started(id) => {
-                    self.logs.entry(id).or_default();
-                    self.view(id).phase = Phase::Running;
-                }
+                Event::Started(id, work) => self.started(id, work),
                 Event::Line(id, line) => {
                     let lines = self.logs.entry(id).or_default();
                     lines.push(line);
@@ -247,7 +247,7 @@ impl RepoMan {
                     self.view(id).phase = Phase::Failed(error);
                     self.batch_done += 1;
                 }
-                Event::Inspected(id, status) => self.view(id).status = status,
+                Event::Inspected(id, status) => self.view(id).status = Some(status),
                 Event::Done => self.finish_batch(),
             }
         }
@@ -256,6 +256,16 @@ impl RepoMan {
             self.inspect_all();
         }
         self.start_pending();
+    }
+
+    /// A job began. Only an update shows on the row: an inspection has no matching
+    /// [`Event::Updated`], so a spinner started for one would never stop and would keep the
+    /// row's buttons disabled for good.
+    fn started(&mut self, id: u64, work: Work) {
+        self.logs.entry(id).or_default();
+        if work == Work::Update {
+            self.view(id).phase = Phase::Running;
+        }
     }
 
     /// Summarises the batch that just ended, then starts whatever queued up behind it.
@@ -338,9 +348,15 @@ impl RepoMan {
         self.start(jobs);
     }
 
-    /// How many repositories a batch is working on right now, without the queue behind it.
-    pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
-        (self.batch_total > 0).then_some((self.batch_done, self.batch_total))
+    /// What the running batch is doing and how far it is, without the queue behind it.
+    pub(crate) fn batch_activity(&self) -> Option<(Work, usize, usize)> {
+        (self.batch_total > 0).then(|| {
+            (
+                self.batch_work.unwrap_or(Work::Update),
+                self.batch_done,
+                self.batch_total,
+            )
+        })
     }
 
     /// The rows of the list, filtered by the search box.
@@ -388,8 +404,10 @@ impl RepoMan {
     pub(crate) fn subtitle(&self) -> String {
         let repos = self.config.repos.len();
         let groups = self.config.groups.len();
-        match self.batch_progress() {
-            Some((done, total)) => format!("{repos} 个仓库 · 正在更新 {done}/{total}"),
+        match self.batch_activity() {
+            Some((work, done, total)) => {
+                format!("{repos} 个仓库 · {} {done}/{total}", work.verb())
+            }
             None if repos == 0 => "还没有仓库".to_string(),
             None => format!("{repos} 个仓库 · {groups} 个分组"),
         }
@@ -512,7 +530,13 @@ impl RepoMan {
 
     /// Puts a repository's state in place without running git, for previews and tests.
     pub fn show(&mut self, id: u64, status: Status, phase: Phase) {
-        self.views.insert(id, View { status, phase });
+        self.views.insert(
+            id,
+            View {
+                status: Some(status),
+                phase,
+            },
+        );
     }
 
     /// The list as it is stored, for previews and tests.
@@ -741,6 +765,23 @@ mod tests {
     }
 
     #[test]
+    fn an_inspection_leaves_the_row_idle_but_an_update_shows_as_running() {
+        let mut app = app_with(&["工作"]);
+        let id = app.config.repos[0].id;
+
+        app.started(id, Work::Inspect);
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Idle,
+            "an inspection has no update to finish, so it must not show a spinner"
+        );
+
+        app.started(id, Work::Update);
+        assert_eq!(app.sections()[0].rows[0].phase, Phase::Running);
+        assert!(app.logs.contains_key(&id), "the run log names the job");
+    }
+
+    #[test]
     fn sections_follow_the_groups_and_the_search_box() {
         let mut app = app_with(&["工作", "开源"]);
         assert_eq!(app.sections().len(), 2);
@@ -832,7 +873,10 @@ mod tests {
         assert_eq!(app.subtitle(), "2 个仓库 · 2 个分组");
         app.batch_total = 4;
         app.batch_done = 1;
+        app.batch_work = Some(Work::Update);
         assert_eq!(app.subtitle(), "2 个仓库 · 正在更新 1/4");
+        app.batch_work = Some(Work::Inspect);
+        assert_eq!(app.subtitle(), "2 个仓库 · 正在检查 1/4");
     }
 
     #[test]

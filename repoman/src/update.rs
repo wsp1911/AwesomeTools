@@ -25,6 +25,24 @@ pub enum Work {
     Inspect,
 }
 
+impl Work {
+    /// How the interface refers to it while it runs, as in 「正在更新 2/5」.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Work::Update => "正在更新",
+            Work::Inspect => "正在检查",
+        }
+    }
+
+    /// The same in the progressive form the footer uses.
+    pub fn progressive(self) -> &'static str {
+        match self {
+            Work::Update => "更新中",
+            Work::Inspect => "检查中",
+        }
+    }
+}
+
 /// One repository to work on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -36,8 +54,9 @@ pub struct Job {
 /// Something that happened to one repository, or to the whole batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The job started.
-    Started(u64),
+    /// The job started, carrying what it is going to do, since only an update is worth a
+    /// spinner: an inspection is silent and quick.
+    Started(u64, Work),
     /// A step of the job, for the run log.
     Line(u64, String),
     /// The update finished or refused.
@@ -127,7 +146,7 @@ fn work(queue: &Arc<Mutex<VecDeque<Job>>>, sender: &mpsc::Sender<Event>, waker: 
         let Some(job) = job else {
             return;
         };
-        let _ = sender.send(Event::Started(job.id));
+        let _ = sender.send(Event::Started(job.id, job.work));
         waker.wake();
 
         if job.work == Work::Update {
@@ -230,7 +249,7 @@ mod tests {
         }
         assert!(!runner.busy(), "the batch finished");
 
-        assert!(events.contains(&Event::Started(7)));
+        assert!(events.contains(&Event::Started(7, Work::Update)));
         assert!(
             events
                 .iter()
@@ -282,6 +301,10 @@ mod tests {
             events
                 .iter()
                 .any(|event| matches!(event, Event::Inspected(1, _)))
+        );
+        assert!(
+            events.contains(&Event::Started(1, Work::Inspect)),
+            "an inspection says so, so the row knows not to show a spinner"
         );
         assert!(
             !events
