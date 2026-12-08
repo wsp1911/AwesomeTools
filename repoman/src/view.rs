@@ -6,7 +6,7 @@ use cpui::{Color, FileDialog, IconName, Style, Theme, Ui};
 
 use crate::app::{
     ADD_DIALOG, Action, DELETE_DIALOG, EDIT_DIALOG, FOLDER_KEY, GROUP_DELETE_DIALOG, GROUP_DIALOG,
-    LOG_DIALOG, PURGE_DIALOG, Phase, RepoMan, Row, Section,
+    PURGE_DIALOG, Phase, RepoMan, Row, Section,
 };
 use crate::git::Status;
 use crate::model;
@@ -412,13 +412,14 @@ impl RepoMan {
                         }
                     }
                     if ui
-                        .button("运行日志")
+                        .button("日志")
                         .small()
                         .ghost()
-                        .icon(IconName::Terminal)
+                        .icon(IconName::Folder)
+                        .tooltip("打开日志文件夹")
                         .clicked()
                     {
-                        actions.push(Action::Logs);
+                        actions.push(Action::OpenLogs);
                     }
                 });
         });
@@ -432,7 +433,6 @@ impl RepoMan {
         self.delete_dialog(ui);
         self.purge_dialog(ui);
         self.group_delete_dialog(ui);
-        self.log_dialog(ui);
     }
 
     fn add_dialog(&mut self, ui: &mut Ui) {
@@ -746,58 +746,6 @@ impl RepoMan {
             self.delete_group(id);
         } else if !ui.is_dialog_open(GROUP_DELETE_DIALOG) {
             self.confirm_group = None;
-        }
-    }
-
-    fn log_dialog(&mut self, ui: &mut Ui) {
-        if !self.show_log {
-            return;
-        }
-        let entries: Vec<(String, String, Vec<String>)> = self
-            .logs
-            .iter()
-            .filter_map(|(id, lines)| {
-                let repo = self.config.repo(*id)?;
-                let view = self.views.get(id).cloned().unwrap_or_default();
-                let (label, _) = status_line(view.status.as_ref(), &view.phase);
-                Some((model::repo_name(&repo.path), label, lines.clone()))
-            })
-            .collect();
-        let empty = entries.is_empty();
-
-        let _ = ui.dialog(LOG_DIALOG).title("运行日志").children(|ui| {
-            if empty {
-                ui.text("还没有运行过。点「检查状态」或「更新」之后，这里会记下每一步。")
-                    .text_sm()
-                    .muted()
-                    .w_fill();
-            } else {
-                ui.text("最近一轮的记录，按仓库分组。")
-                    .text_sm()
-                    .muted()
-                    .w_fill();
-                ui.scroll().w(680).h(360).children(|ui| {
-                    ui.column().w_fill().gap(12).children(|ui| {
-                        for (name, status, lines) in &entries {
-                            ui.column().w_fill().gap(2).children(|ui| {
-                                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                    ui.text(name).font_semibold();
-                                    ui.text(status).text_sm().muted().truncate();
-                                });
-                                for line in lines {
-                                    ui.text(format!("· {line}")).text_sm().mono().muted();
-                                }
-                                if lines.is_empty() {
-                                    ui.text("· 没有输出").text_sm().mono().muted();
-                                }
-                            });
-                        }
-                    });
-                });
-            }
-        });
-        if !ui.is_dialog_open(LOG_DIALOG) {
-            self.show_log = false;
         }
     }
 }

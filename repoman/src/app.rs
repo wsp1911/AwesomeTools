@@ -5,12 +5,14 @@
 //! next frame draws the result. Actions that take time — everything that touches git —
 //! are handed to [`Runner`] and report back through [`Event`]s.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 
 use cpui::{App, Ui, Waker};
 
 use crate::git::{self, Report, Spec, Status};
+use crate::logs::{APP, Level, Log};
 use crate::model::{self, AddError, Config, GroupError};
 use crate::update::{Event, Job, Runner, Work};
 
@@ -26,13 +28,8 @@ pub(crate) const DELETE_DIALOG: &str = "delete-repo";
 pub(crate) const PURGE_DIALOG: &str = "purge-repo";
 /// The confirmation before removing a group.
 pub(crate) const GROUP_DELETE_DIALOG: &str = "delete-group";
-/// The dialog that lists the batch's log.
-pub(crate) const LOG_DIALOG: &str = "run-log";
 /// The key of the folder picker the add form opens.
 pub(crate) const FOLDER_KEY: &str = "choose-folder";
-
-/// How many log lines one repository keeps.
-const MAX_LOG_LINES: usize = 200;
 
 /// What the last run did to one repository, shown in its row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -129,7 +126,8 @@ pub enum Action {
     NewGroup,
     RenameGroup(u64),
     DeleteGroup(u64),
-    Logs,
+    /// Open the folder the run log is written to.
+    OpenLogs,
 }
 
 /// A dialog to open on the next frame, for previews and tests.
@@ -142,7 +140,6 @@ pub enum PreviewDialog {
     Delete(u64),
     Purge(u64),
     GroupDelete(u64),
-    Log,
 }
 
 /// The whole application.
@@ -158,8 +155,11 @@ pub struct RepoMan {
     batch_total: usize,
     batch_done: usize,
     batch_work: Option<Work>,
-    /// The log of the current batch, per repository.
-    pub(crate) logs: BTreeMap<u64, Vec<String>>,
+    /// The log on disk; `None` when it could not be opened, or in previews and tests that do
+    /// not care about it.
+    log: Option<Log>,
+    /// Set once, so a disk that refuses to take the log is reported once and not every line.
+    log_failed: bool,
     /// What the search box holds.
     pub(crate) search: String,
     pub(crate) add: Option<AddForm>,
@@ -169,7 +169,6 @@ pub struct RepoMan {
     /// A move to the trash failed; this asks whether to delete for good.
     pub(crate) confirm_purge: Option<(u64, String)>,
     pub(crate) confirm_group: Option<u64>,
-    pub(crate) show_log: bool,
     /// A dialog to open at the start of the next frame.
     queued_dialog: Option<&'static str>,
     /// Problems worth telling the user about; the footer shows the first one.
@@ -187,11 +186,16 @@ impl Default for RepoMan {
 }
 
 impl RepoMan {
-    /// Opens the list on disk.
+    /// Opens the list and the run log on disk.
     pub fn new() -> RepoMan {
         let storage = model::storage_path();
         let config = model::load(&storage);
-        RepoMan::from_config(config, storage)
+        let mut app = RepoMan::from_config(config, storage);
+        match Log::open(&model::log_dir()) {
+            Ok(log) => app.log = Some(log),
+            Err(error) => app.warnings.push(format!("打不开运行日志：{error}")),
+        }
+        app
     }
 
     /// The same app on a list already in memory, without touching the disk or git. Previews
@@ -207,7 +211,8 @@ impl RepoMan {
             batch_total: 0,
             batch_done: 0,
             batch_work: None,
-            logs: BTreeMap::new(),
+            log: None,
+            log_failed: false,
             search: String::new(),
             add: None,
             edit: None,
@@ -215,13 +220,18 @@ impl RepoMan {
             confirm_delete: None,
             confirm_purge: None,
             confirm_group: None,
-            show_log: false,
             queued_dialog: None,
             warnings: Vec::new(),
             waker: None,
             toast: None,
             scan_now: false,
         }
+    }
+
+    /// Writes the run log next to the list, so the window has somewhere to put it.
+    pub fn with_log(mut self, log: Log) -> RepoMan {
+        self.log = Some(log);
+        self
     }
 
     /// The first launch reads every repository's status once.
@@ -238,16 +248,24 @@ impl RepoMan {
         for event in self.runner.poll() {
             match event {
                 Event::Started(id, work) => self.started(id, work),
-                Event::Line(id, line) => self.log_line(id, line),
+                Event::Line(id, line) => {
+                    let source = self.source_of(id);
+                    self.log(Level::Info, &source, &line);
+                }
                 Event::Updated(id, Ok(report)) => {
-                    self.view(id).phase = Phase::Succeeded(report.summary());
+                    let summary = report.summary();
+                    let source = self.source_of(id);
+                    self.log(Level::Info, &source, &summary);
+                    self.view(id).phase = Phase::Succeeded(summary);
                     self.batch_done += 1;
-                    if let Some(repo) = self.config.repo_mut(id) {
-                        repo.updated = Some(stamp());
+                    if let Some(repository) = self.config.repo_mut(id) {
+                        repository.updated = Some(stamp());
                     }
                     self.persist();
                 }
                 Event::Updated(id, Err(error)) => {
+                    let source = self.source_of(id);
+                    self.log(Level::Error, &source, &format!("失败：{error}"));
                     self.view(id).phase = Phase::Failed(error);
                     self.batch_done += 1;
                 }
@@ -267,7 +285,6 @@ impl RepoMan {
     /// matching [`Event::Updated`] or [`Event::Fetched`], so a spinner started for one would
     /// never stop and would keep the row's buttons disabled for good.
     fn started(&mut self, id: u64, work: Work) {
-        self.logs.entry(id).or_default();
         self.view(id).phase = match work {
             Work::Update | Work::Fetch => Phase::Running(work),
             // An inspection replaces what the last run said with what git reports now, so
@@ -292,16 +309,56 @@ impl RepoMan {
         };
         self.batch_done += 1;
         self.view(id).phase = phase;
-        self.log_line(id, line);
+        let level = match self.view(id).phase {
+            Phase::Failed(_) => Level::Error,
+            _ => Level::Info,
+        };
+        let source = self.source_of(id);
+        self.log(level, &source, &line);
     }
 
-    /// Appends one step to a repository's run log, dropping the oldest past the cap.
-    fn log_line(&mut self, id: u64, line: String) {
-        let lines = self.logs.entry(id).or_default();
-        lines.push(line);
-        if lines.len() > MAX_LOG_LINES {
-            lines.remove(0);
+    /// Appends one line to the run log on disk. A log that cannot be written says so once.
+    fn log(&mut self, level: Level, source: &str, message: &str) {
+        let Some(log) = &mut self.log else {
+            return;
+        };
+        if let Err(error) = log.line(level, source, message)
+            && !self.log_failed
+        {
+            self.log_failed = true;
+            self.warnings.push(format!("写不进运行日志：{error}"));
         }
+    }
+
+    /// A repository's name for the log's source column; its id when it is gone already.
+    fn source_of(&self, id: u64) -> String {
+        self.config
+            .repo(id)
+            .map(|repo| model::repo_name(&repo.path))
+            .unwrap_or_else(|| format!("#{id}"))
+    }
+
+    /// Opens the folder holding the log files, so they can be read in a real editor. The folder
+    /// is made first: nothing else creates it, and a machine that never managed to write a log
+    /// would otherwise find nothing to open.
+    fn open_logs(&mut self) {
+        let dir = model::log_dir();
+        if let Err(error) = fs::create_dir_all(&dir) {
+            self.notify(format!("建不了日志文件夹：{error}"), false);
+            return;
+        }
+        if let Err(error) = git::reveal(&dir) {
+            self.notify(error, false);
+        }
+    }
+
+    /// The entries written so far, oldest first, so a test can read back what was logged.
+    #[cfg(test)]
+    pub fn log_entries(&self, count: usize) -> Vec<crate::logs::Entry> {
+        self.log
+            .as_ref()
+            .map(|log| log.tail(count))
+            .unwrap_or_default()
     }
 
     /// Summarises the batch that just ended, then starts whatever queued up behind it.
@@ -371,7 +428,16 @@ impl RepoMan {
         self.batch_total = jobs.len();
         self.batch_done = 0;
         self.batch_work = jobs.first().map(|job| job.work);
-        self.logs.clear();
+        let started = match self.batch_work {
+            Some(Work::Update) => "开始更新",
+            Some(Work::Fetch) => "开始刷新远端",
+            Some(Work::Inspect) | None => "开始检查状态",
+        };
+        self.log(
+            Level::Info,
+            APP,
+            &format!("{started}，共 {} 个仓库", jobs.len()),
+        );
         self.runner.start(jobs, waker);
     }
 
@@ -485,12 +551,13 @@ impl RepoMan {
         if let Err(error) = model::save(&self.config, &self.storage) {
             let message = format!("写入 {} 失败：{error}", self.storage.display());
             if !self.warnings.contains(&message) {
-                self.warnings.push(message);
+                self.warnings.push(message.clone());
             }
+            self.log(Level::Error, APP, &message);
         }
     }
 
-    fn notify(&mut self, message: String, ok: bool) {
+    pub(crate) fn notify(&mut self, message: String, ok: bool) {
         self.toast = Some((message, ok));
     }
 
@@ -510,10 +577,9 @@ impl RepoMan {
             .map_err(|error: AddError| error.message().to_string())?;
         self.persist();
         self.views.insert(id, View::default());
-        self.notify(
-            format!("已添加 {}（{branch}）", model::repo_name(&detected.root)),
-            true,
-        );
+        let name = model::repo_name(&detected.root);
+        self.log(Level::Info, APP, &format!("添加 {name}（分支 {branch}）"));
+        self.notify(format!("已添加 {name}（{branch}）"), true);
         let jobs = self.jobs(vec![id], Work::Inspect);
         self.start(jobs);
         Ok(())
@@ -531,10 +597,16 @@ impl RepoMan {
         let Some(repo) = self.config.repo_mut(form.id) else {
             return Err("这个仓库已经不在列表里了".to_string());
         };
+        let name = model::repo_name(&repo.path);
         repo.branch = branch.to_string();
         repo.group = group;
         repo.stash = form.stash;
         self.persist();
+        self.log(
+            Level::Info,
+            APP,
+            &format!("改 {name} 的设置：分支 {branch}，自动暂存 {}", form.stash),
+        );
         self.notify("设置已保存".to_string(), true);
         let jobs = self.jobs(vec![form.id], Work::Inspect);
         self.start(jobs);
@@ -556,6 +628,14 @@ impl RepoMan {
                 .map_err(|error: GroupError| error.message().to_string())?,
         };
         self.persist();
+        self.log(
+            Level::Info,
+            APP,
+            &format!(
+                "分组「{}」已保存",
+                self.config.group(id).map_or("", |group| &group.name)
+            ),
+        );
         Ok(id)
     }
 
@@ -566,6 +646,7 @@ impl RepoMan {
         };
         self.config.remove_group(id);
         self.persist();
+        self.log(Level::Info, APP, &format!("删除分组「{name}」"));
         self.notify(format!("已删除分组「{name}」，组里的仓库移到未分组"), true);
     }
 
@@ -628,10 +709,6 @@ impl RepoMan {
                 self.confirm_group = Some(id);
                 self.queued_dialog = Some(GROUP_DELETE_DIALOG);
             }
-            PreviewDialog::Log => {
-                self.show_log = true;
-                self.queued_dialog = Some(LOG_DIALOG);
-            }
         }
     }
 
@@ -640,17 +717,12 @@ impl RepoMan {
         let Some(repo) = self.config.remove_repo(id) else {
             return;
         };
+        let name = model::repo_name(&repo.path);
         self.views.remove(&id);
-        self.logs.remove(&id);
         self.pending.retain(|job| job.id != id);
         self.persist();
-        self.notify(
-            format!(
-                "已从列表移除 {}，目录仍然保留",
-                model::repo_name(&repo.path)
-            ),
-            true,
-        );
+        self.log(Level::Info, APP, &format!("从列表移除 {name}，目录保留"));
+        self.notify(format!("已从列表移除 {name}，目录仍然保留"), true);
     }
 
     /// Moves the repository's directory to the trash and drops it from the list.
@@ -662,9 +734,17 @@ impl RepoMan {
             Ok(target) => {
                 self.config.remove_repo(id);
                 self.views.remove(&id);
-                self.logs.remove(&id);
                 self.pending.retain(|job| job.id != id);
                 self.persist();
+                self.log(
+                    Level::Warn,
+                    APP,
+                    &format!(
+                        "把 {} 移到废纸篓：{}",
+                        repo.path.display(),
+                        target.display()
+                    ),
+                );
                 self.notify(format!("已移到废纸篓：{}", target.display()), true);
             }
             Err(error) => self.confirm_purge = Some((id, error)),
@@ -680,9 +760,13 @@ impl RepoMan {
             Ok(()) => {
                 self.config.remove_repo(id);
                 self.views.remove(&id);
-                self.logs.remove(&id);
                 self.pending.retain(|job| job.id != id);
                 self.persist();
+                self.log(
+                    Level::Warn,
+                    APP,
+                    &format!("永久删除 {}", repo.path.display()),
+                );
                 self.notify(format!("已删除 {}", repo.path.display()), true);
             }
             Err(error) => self.notify(format!("删除 {} 失败：{error}", repo.path.display()), false),
@@ -749,10 +833,7 @@ impl RepoMan {
                     self.confirm_group = Some(id);
                     ui.open_dialog(GROUP_DELETE_DIALOG);
                 }
-                Action::Logs => {
-                    self.show_log = true;
-                    ui.open_dialog(LOG_DIALOG);
-                }
+                Action::OpenLogs => self.open_logs(),
             }
         }
     }
@@ -795,6 +876,7 @@ pub fn updated_summary(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logs;
     use std::path::PathBuf;
 
     fn app_with(names: &[&str]) -> RepoMan {
@@ -811,6 +893,11 @@ mod tests {
                 .expect("repo");
         }
         RepoMan::from_config(config, PathBuf::from("/tmp/repoman-test.json"))
+    }
+
+    /// The same app, with a log of its own in a throwaway directory.
+    fn app_with_log(names: &[&str], sandbox: &logs::Sandbox) -> RepoMan {
+        app_with(names).with_log(Log::open(&sandbox.root).expect("the log"))
     }
 
     #[test]
@@ -836,7 +923,8 @@ mod tests {
 
     #[test]
     fn a_fetch_result_reads_as_a_count_and_keeps_the_counts_current() {
-        let mut app = app_with(&["工作"]);
+        let sandbox = logs::Sandbox::new("fetch");
+        let mut app = app_with_log(&["工作"], &sandbox);
         let id = app.config.repos[0].id;
 
         app.fetched(id, Ok(0));
@@ -863,21 +951,28 @@ mod tests {
             Phase::Failed("认证失败".into())
         );
 
+        let messages: Vec<String> = app
+            .log_entries(20)
+            .into_iter()
+            .filter(|entry| entry.source == "工作")
+            .map(|entry| entry.message)
+            .collect();
         assert_eq!(
-            app.logs[&id],
+            messages,
             [
                 "远端没有新提交",
                 "远端有 1 个新提交",
                 "远端有 4 个新提交",
                 "失败：认证失败"
             ],
-            "the run log keeps one line per fetch"
+            "the log on disk keeps one line per fetch"
         );
     }
 
     #[test]
     fn an_inspection_leaves_the_row_idle_but_an_update_shows_as_running() {
-        let mut app = app_with(&["工作"]);
+        let sandbox = logs::Sandbox::new("started");
+        let mut app = app_with_log(&["工作"], &sandbox);
         let id = app.config.repos[0].id;
 
         app.started(id, Work::Inspect);
@@ -892,7 +987,10 @@ mod tests {
             app.sections()[0].rows[0].phase,
             Phase::Running(Work::Update)
         );
-        assert!(app.logs.contains_key(&id), "the run log names the job");
+        assert!(
+            app.log_entries(20).is_empty(),
+            "starting a job writes nothing itself; the batch line comes from start()"
+        );
     }
 
     #[test]

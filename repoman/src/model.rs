@@ -339,6 +339,11 @@ pub fn storage_path() -> PathBuf {
     app_data_dir().join("repos.json")
 }
 
+/// Where the run log is kept, next to the list.
+pub fn log_dir() -> PathBuf {
+    app_data_dir().join("logs")
+}
+
 #[cfg(target_os = "macos")]
 fn app_data_dir() -> PathBuf {
     home_dir()

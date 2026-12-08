@@ -14,7 +14,7 @@
 - **状态一眼看全**：「检查状态」并发读取每个仓库的分支、是否脏、落后/领先多少个提交、有没有未完成的操作、目录是否还在，用颜色区分。它只读本地，落后数是**上次 fetch 时**的快照，重新检查会把上一轮的「更新了 N 个提交」换成当前真实状态。
 - **刷新远端（只 fetch）**：头部的下载图标按钮刷新全部仓库、组头的同款小图标刷新本组，只把远端分支拉进 `refs/remotes/<remote>/<branch>`，不 checkout、不合并、不动工作区。用途是先看清「远端到底有没有新提交」再决定要不要更新，不会像更新那样被脏工作区或分叉挡住。
 - **移除与删除**：移除只是从名单里去掉，目录不动；删除是把整个目录移到系统废纸篓（macOS `~/.Trash`、Windows 回收站、Linux `gio trash` / `trash-put`），移不动时才问是否永久删除。
-- **运行日志**：每次批量运行的每一步（fetch / checkout / merge / stash）按仓库记在日志对话框里，刷新远端的结果也在内，失败原因留在那里，不用去翻终端。
+- **运行日志落盘**：每次批量运行的每一步（fetch / checkout / merge / stash）、刷新远端与检查状态的结果、增删改分组与仓库的操作都按仓库（或 `-` 表示程序本身）追加到磁盘上的 `logs/repoman.log`，失败原因带 `ERROR` 级别。两个文件轮转（`repoman.log` + `repoman.log.1`），每个最大 1 MB，所以最多占用 2 MB、也不会把最近的历史挤掉。底栏右下角的「日志」按钮直接打开这个文件夹，用任何编辑器或 `tail -f` 看都行。
 - **本地落盘**：名单存在应用数据目录的 `repos.json`，先写临时文件再 `rename`，写一半被打断不会截断原文件；文件损坏或缺失时从空表开始，只在底栏提示，不会卡启动。
 
 ## 架构
@@ -24,7 +24,8 @@
       git.rs       # detect（识别分支与远程）、inspect（状态）、fetch（只拉远端索引）、update（fetch/checkout/ff-merge/stash）、trash、reveal（含集成测试，用临时 bare origin + clone 跑真实 git）
       update.rs    # Runner：4 个 worker 线程跑一个批次的作业（Update / Fetch / Inspect），事件经 mpsc 回主线程并唤醒重绘（含单元测试）
       app.rs       # RepoMan：状态 + Action + 每帧流程 + 各对话框表单与提交逻辑（含单元测试）
-      view.rs      # 头部（搜索/检查状态/刷新远端/更新全部/添加仓库/新建分组）、分组卡片与仓库行、底栏（进度/存储路径/日志）、7 个对话框
+      logs.rs      # 落盘的运行日志：tab 分隔的一行一条、两文件轮转、读回尾部（含单元测试）
+      view.rs      # 头部（搜索/检查状态/刷新远端/更新全部/添加仓库/新建分组）、分组卡片与仓库行、底栏（进度/存储路径/打开日志）、6 个对话框
       icon.rs      # 应用图标：按几何绘制成 RGBA（含单元测试），没有任何二进制图标资源
       lib.rs       # 上面这些模块作为库导出，测试与离屏预览都能直接构建界面
       main.rs      # 只负责建窗口：Options::new("仓库管家").icon(..) + cpui::run
@@ -41,13 +42,13 @@
 2. **一次只有一批在跑**。批次运行期间的点击会排进 `pending` 队列，等这一批结束后自动接着跑，避免同一目录被两个 `git` 进程同时改。
 3. **状态与「上次更新」分开存**。`repos.json` 只存用户意图（路径、远程、分支、暂存开关、上次成功更新的时间）；分支、脏、落后多少这类实时状态每帧从内存里的 `HashMap<u64, View>` 取，重启后重新检查一遍。
 
-存储位置：
+存储位置（同一目录下）：
 
-| 平台 | 路径 |
-| --- | --- |
-| macOS | `~/Library/Application Support/AwesomeTools/repoman/repos.json` |
-| Windows | `%APPDATA%\AwesomeTools\repoman\repos.json` |
-| Linux | `$XDG_DATA_HOME/awesome-tools/repoman/repos.json`（默认 `~/.local/share`） |
+| 平台 | 名单 | 日志 |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/AwesomeTools/repoman/repos.json` | `~/Library/Application Support/AwesomeTools/repoman/logs/repoman.log` |
+| Windows | `%APPDATA%\AwesomeTools\repoman\repos.json` | `%APPDATA%\AwesomeTools\repoman\logs\repoman.log` |
+| Linux | `$XDG_DATA_HOME/awesome-tools/repoman/repos.json`（默认 `~/.local/share`） | `$XDG_DATA_HOME/awesome-tools/repoman/logs/repoman.log` |
 
 ## 构建
 
@@ -78,7 +79,7 @@ macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑
     cargo test
     cargo clippy --all-targets
 
-`cargo test` 覆盖：分组重名（忽略大小写）、删组后仓库落到「未分组」、添加去重（`~` 展开与 canonicalize）、坏文件修复、保存往返；用临时 bare origin 与 clone 跑真实 git 的集成测试（快进、脏工作区拒绝、自动暂存、`pop` 冲突、本地分叉、远端新分支、非仓库目录、只 fetch 不动分支与工作区）；批处理、inspect 与 fetch 的事件流；界面侧的搜索、移除后重加、编辑、分组、副标题、检查清空上一轮结果、取回文案与状态行文案。
+`cargo test` 覆盖：分组重名（忽略大小写）、删组后仓库落到「未分组」、添加去重（`~` 展开与 canonicalize）、坏文件修复、保存往返；用临时 bare origin 与 clone 跑真实 git 的集成测试（快进、脏工作区拒绝、自动暂存、`pop` 冲突、本地分叉、远端新分支、非仓库目录、只 fetch 不动分支与工作区）；批处理、inspect 与 fetch 的事件流；日志的写入/读回、坏行跳过、轮转边界与尾部顺序；界面侧的搜索、移除后重加、编辑、分组、副标题、检查清空上一轮结果、取回文案与状态行文案。
 
 不开窗口也能检查布局（生成 `target/preview-{light,dark}*.png`，含空状态、全部对话框与 940×620 的最小窗口）：
 
@@ -97,8 +98,9 @@ macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑
 5. 点组头「更新本组」：并行跑，进度与每行状态实时变；跑到一半点其他仓库的「更新」应排队而不是被打断。
 6. 对脏工作区没开「自动暂存」的仓库点更新，应失败并提示去打开自动暂存；打开后再更新应成功且改动还在。
 7. 移除后目录仍在；删除应弹「移到废纸篓」，确认后目录出现在废纸篓里。
-8. 系统切深色外观，配色（状态色、按钮、对话框）应正常。
-9. 跑过 `./scripts/bundle-macos.sh` 后打开 `target/Repoman.app`：Dock 与 Finder 里应是蓝底白色分支图标。
+8. 更新几个仓库后点底栏「日志」：应打开系统文件管理器到 `logs/` 目录，`repoman.log` 里每行是 `时间 级别 仓库名 内容`；再手动把文件撑到 1 MB 以上，下一次写入应把它挪成 `repoman.log.1` 并重新开始写。
+9. 系统切深色外观，配色（状态色、按钮、对话框）应正常。
+10. 跑过 `./scripts/bundle-macos.sh` 后打开 `target/Repoman.app`：Dock 与 Finder 里应是蓝底白色分支图标。
 
 ## 已知限制
 

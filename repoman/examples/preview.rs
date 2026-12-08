@@ -85,14 +85,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             theme,
             &format!("target/preview-{name}-group-delete.png"),
         )?;
-
-        let mut dialog = sample();
-        dialog.preview_dialog(PreviewDialog::Log);
-        render(
-            &mut dialog,
-            theme,
-            &format!("target/preview-{name}-log.png"),
-        )?;
     }
     Ok(())
 }

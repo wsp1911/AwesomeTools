@@ -6,6 +6,7 @@
 pub mod app;
 pub mod git;
 pub mod icon;
+pub mod logs;
 pub mod model;
 pub mod update;
 
