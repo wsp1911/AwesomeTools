@@ -21,6 +21,8 @@ pub const WORKERS: usize = 4;
 pub enum Work {
     /// Fetch and fast-forward it, then look at it again.
     Update,
+    /// Fetch its remote branch without merging, then look at it again.
+    Fetch,
     /// Only look at it: no network, no writes.
     Inspect,
 }
@@ -30,6 +32,7 @@ impl Work {
     pub fn verb(self) -> &'static str {
         match self {
             Work::Update => "正在更新",
+            Work::Fetch => "正在刷新远端",
             Work::Inspect => "正在检查",
         }
     }
@@ -38,6 +41,7 @@ impl Work {
     pub fn progressive(self) -> &'static str {
         match self {
             Work::Update => "更新中",
+            Work::Fetch => "刷新中",
             Work::Inspect => "检查中",
         }
     }
@@ -61,6 +65,8 @@ pub enum Event {
     Line(u64, String),
     /// The update finished or refused.
     Updated(u64, Result<Report, String>),
+    /// The fetch finished or refused; the count is what an update would bring in.
+    Fetched(u64, Result<u32, String>),
     /// The repository as it stands after the job.
     Inspected(u64, Status),
     /// Every job of the batch has reported.
@@ -149,12 +155,18 @@ fn work(queue: &Arc<Mutex<VecDeque<Job>>>, sender: &mpsc::Sender<Event>, waker: 
         let _ = sender.send(Event::Started(job.id, job.work));
         waker.wake();
 
-        if job.work == Work::Update {
-            let result = git::update(&job.spec, &mut |line| {
-                let _ = sender.send(Event::Line(job.id, line.to_string()));
-                waker.wake();
-            });
-            let _ = sender.send(Event::Updated(job.id, result));
+        match job.work {
+            Work::Update => {
+                let result = git::update(&job.spec, &mut |line| {
+                    let _ = sender.send(Event::Line(job.id, line.to_string()));
+                    waker.wake();
+                });
+                let _ = sender.send(Event::Updated(job.id, result));
+            }
+            Work::Fetch => {
+                let _ = sender.send(Event::Fetched(job.id, git::fetch(&job.spec)));
+            }
+            Work::Inspect => {}
         }
         let _ = sender.send(Event::Inspected(job.id, git::inspect(&job.spec)));
         waker.wake();
@@ -273,6 +285,60 @@ mod tests {
         assert_eq!(status.behind, 0);
         assert_eq!(status.ahead, 0);
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_fetch_job_brings_the_count_in_without_moving_the_branch() {
+        let (root, repo) = behind_clone("fetch");
+        let waker = Waker::new(|| ());
+        let mut runner = Runner::new();
+        runner.start(
+            vec![Job {
+                id: 3,
+                spec: spec(repo.clone()),
+                work: Work::Fetch,
+            }],
+            waker,
+        );
+        let mut events = Vec::new();
+        for _ in 0..2000 {
+            events.extend(runner.poll());
+            if events.iter().any(|event| matches!(event, Event::Done)) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert!(events.contains(&Event::Started(3, Work::Fetch)));
+        let fetched = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Fetched(id, result) if *id == 3 => Some(result.clone()),
+                _ => None,
+            })
+            .expect("the fetch reported");
+        assert_eq!(fetched.expect("a fetch"), 1, "one commit to bring in");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Updated(..))),
+            "a fetch never merges"
+        );
+
+        let behind = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Inspected(id, status) if *id == 3 => Some(status.clone()),
+                _ => None,
+            })
+            .expect("the status came after the fetch");
+        assert_eq!(behind.behind, 1, "the numbers are current now");
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).expect("read"),
+            "one\n",
+            "the branch stayed where it was"
+        );
         let _ = fs::remove_dir_all(root);
     }
 

@@ -9,6 +9,7 @@ use cpui::{Context, Locale, Offscreen, Theme};
 use repoman::app::{Phase, PreviewDialog, RepoMan};
 use repoman::git::Status;
 use repoman::model::Config;
+use repoman::update::Work;
 
 const HOME: &str = "/Users/you/projects/repos";
 
@@ -16,6 +17,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, theme) in [("light", Theme::light()), ("dark", Theme::dark())] {
         let mut app = sample();
         render(&mut app, theme, &format!("target/preview-{name}.png"))?;
+
+        // The minimum window size, where the header is tightest.
+        let mut narrow = sample();
+        render_at(
+            &mut narrow,
+            theme,
+            940.0,
+            620.0,
+            &format!("target/preview-{name}-narrow.png"),
+        )?;
 
         let mut empty = RepoMan::from_config(Config::new(), storage());
         render(
@@ -130,7 +141,7 @@ fn sample() -> RepoMan {
         behind(0),
         Phase::Failed("有未完成的合并，请先处理".into()),
     );
-    show(6, behind(1), Phase::Running);
+    show(6, behind(1), Phase::Running(Work::Update));
     show(
         7,
         Status {
@@ -173,7 +184,17 @@ fn storage() -> PathBuf {
 }
 
 fn render(app: &mut RepoMan, theme: Theme, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let mut target = Offscreen::new(1120.0, 800.0, 2.0)?;
+    render_at(app, theme, 1120.0, 800.0, path)
+}
+
+fn render_at(
+    app: &mut RepoMan,
+    theme: Theme,
+    width: f32,
+    height: f32,
+    path: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut target = Offscreen::new(width, height, 2.0)?;
     let mut context = Context::new(theme);
     // The window installs the Chinese locale, so the previews must too.
     context.set_locale(Locale::zh_cn());

@@ -156,16 +156,7 @@ pub fn inspect(spec: &Spec) -> Status {
 /// `spec.stash` lets the dirty case stash and restore its tracked changes.
 pub fn update(spec: &Spec, log: &mut dyn FnMut(&str)) -> Result<Report, String> {
     let dir = spec.path.as_path();
-    let branch = spec.branch.trim();
-    if branch.is_empty() {
-        return Err("还没有设置目标分支".to_string());
-    }
-    if !dir.is_dir() {
-        return Err(format!("目录不存在：{}", dir.display()));
-    }
-    if run(dir, &["rev-parse", "--is-inside-work-tree"]).is_err() {
-        return Err("不是 Git 工作区".to_string());
-    }
+    check_clone(spec)?;
     if let Some(operation) = in_progress(dir) {
         return Err(format!("有未完成的{operation}，请先处理"));
     }
@@ -201,21 +192,54 @@ pub fn update(spec: &Spec, log: &mut dyn FnMut(&str)) -> Result<Report, String> 
     })
 }
 
+/// Brings the remote-tracking ref of the configured branch up to date without touching the
+/// branch or the working tree, so the behind count is what the remote holds right now.
+///
+/// Returns the commits the remote has that the local branch does not, that is the number an
+/// update would bring in.
+pub fn fetch(spec: &Spec) -> Result<u32, String> {
+    check_clone(spec)?;
+    fetch_ref(spec)?;
+    let short = format!("{}/{}", spec.remote, spec.branch.trim());
+    Ok(count(spec.path.as_path(), &format!("HEAD..{short}")).unwrap_or(0))
+}
+
+/// The checks every operation makes: a branch to work on, and a work tree to work in.
+fn check_clone(spec: &Spec) -> Result<(), String> {
+    if spec.branch.trim().is_empty() {
+        return Err("还没有设置目标分支".to_string());
+    }
+    let dir = spec.path.as_path();
+    if !dir.is_dir() {
+        return Err(format!("目录不存在：{}", dir.display()));
+    }
+    if run(dir, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+        return Err("不是 Git 工作区".to_string());
+    }
+    Ok(())
+}
+
+/// Fetches the configured branch into its remote-tracking ref.
+///
+/// The `+` lets a rewritten remote branch land here, as it would with a plain `git fetch`,
+/// so the status shows what really happened instead of a stale count; the fast-forward that
+/// may follow then refuses to merge it.
+fn fetch_ref(spec: &Spec) -> Result<(), String> {
+    let branch = spec.branch.trim();
+    let refspec = format!("+refs/heads/{branch}:{}", tracking_ref(spec));
+    run(
+        spec.path.as_path(),
+        &["fetch", "--no-tags", &spec.remote, &refspec],
+    )?;
+    Ok(())
+}
+
 fn fast_forward(spec: &Spec, log: &mut dyn FnMut(&str)) -> Result<Report, String> {
     let dir = spec.path.as_path();
     let branch = spec.branch.trim();
-    let tracking = tracking_ref(spec);
 
     log(&format!("拉取 {}/{}", spec.remote, branch));
-    run(
-        dir,
-        &[
-            "fetch",
-            "--no-tags",
-            &spec.remote,
-            &format!("refs/heads/{branch}:{tracking}"),
-        ],
-    )?;
+    fetch_ref(spec)?;
 
     let short = format!("{}/{}", spec.remote, branch);
     // Counted before the checkout, so a branch created from the remote still reports what it
@@ -640,6 +664,48 @@ mod tests {
         };
         assert!(inspect(&missing).missing);
         assert_eq!(inspect(&missing).problem.as_deref(), Some("目录不存在"));
+    }
+
+    #[test]
+    fn fetch_makes_the_behind_count_current_without_moving_anything() {
+        let (sandbox, _origin, repo) = fixture("fetch");
+        let seed = sandbox.join("seed");
+        advance_origin(&seed, "two\n", "two");
+
+        let before = branch_tip(&repo, "main");
+        assert_eq!(inspect(&spec(&repo)).behind, 0, "nothing fetched yet");
+        assert_eq!(fetch(&spec(&repo)).expect("the fetch"), 1);
+        assert_eq!(inspect(&spec(&repo)).behind, 1);
+        assert_eq!(
+            branch_tip(&repo, "main"),
+            before,
+            "the local branch did not move"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).expect("read"),
+            "one\n",
+            "the working tree is left alone"
+        );
+        assert_eq!(
+            fetch(&spec(&repo)).expect("a second fetch"),
+            1,
+            "an update would still bring one commit"
+        );
+
+        let missing = Spec {
+            path: sandbox.join("gone"),
+            ..spec(&repo)
+        };
+        assert!(
+            fetch(&missing)
+                .expect_err("no directory")
+                .starts_with("目录不存在")
+        );
+    }
+
+    /// The sha a branch points at.
+    fn branch_tip(dir: &Path, branch: &str) -> String {
+        git(dir, &["rev-parse", &format!("refs/heads/{branch}")])
     }
 
     #[test]

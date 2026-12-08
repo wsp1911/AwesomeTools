@@ -35,7 +35,7 @@ impl Mood {
 /// What one repository's status cell says, and how loudly.
 fn status_line(status: Option<&Status>, phase: &Phase) -> (String, Mood) {
     match phase {
-        Phase::Running => ("更新中…".to_string(), Mood::Work),
+        Phase::Running(work) => (format!("{}…", work.progressive()), Mood::Work),
         Phase::Failed(error) => (format!("失败：{error}"), Mood::Bad),
         Phase::Succeeded(summary) => (summary.clone(), Mood::Good),
         Phase::Idle => {
@@ -103,6 +103,20 @@ impl RepoMan {
                         .clicked()
                     {
                         actions.push(Action::Inspect);
+                    }
+                    // Icon only: the header has no room for another label at the minimum
+                    // window width, and the tooltip says the rest.
+                    if ui
+                        .button("刷新远端")
+                        .icon(IconName::Download)
+                        .icon_only()
+                        .small()
+                        .outline()
+                        .tooltip("刷新远端：只拉取最新索引，不合并、不动工作区")
+                        .disabled(busy || total == 0)
+                        .clicked()
+                    {
+                        actions.push(Action::Fetch(everything.clone()));
                     }
                     if ui
                         .button("更新全部")
@@ -209,6 +223,18 @@ impl RepoMan {
                     {
                         actions.push(Action::Update(ids.clone()));
                     }
+                    if ui
+                        .button("刷新本组远端")
+                        .icon(IconName::Download)
+                        .icon_only()
+                        .small()
+                        .ghost()
+                        .tooltip("刷新本组远端：只 fetch，不合并")
+                        .disabled(busy || ids.is_empty())
+                        .clicked()
+                    {
+                        actions.push(Action::Fetch(ids.clone()));
+                    }
                     if let Some(group) = section.group {
                         if ui
                             .button("重命名分组")
@@ -249,7 +275,7 @@ impl RepoMan {
     fn repo_row(&self, ui: &mut Ui, row: &Row, actions: &mut Vec<Action>) {
         let theme = ui.theme();
         let (label, mood) = status_line(row.status.as_ref(), &row.phase);
-        let running = matches!(row.phase, Phase::Running);
+        let running = row.phase.is_running();
         let detail = label.clone();
 
         ui.container(
@@ -789,6 +815,7 @@ fn short_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::Work;
 
     #[test]
     fn a_row_nobody_looked_at_says_so_instead_of_guessing_a_branch() {
@@ -833,7 +860,10 @@ mod tests {
             branch: Some("main".into()),
             ..Status::default()
         };
-        assert_eq!(status_line(Some(&clean), &Phase::Running).0, "更新中…");
+        let running = Phase::Running(Work::Update);
+        assert_eq!(status_line(Some(&clean), &running).0, "更新中…");
+        let fetching = Phase::Running(Work::Fetch);
+        assert_eq!(status_line(Some(&clean), &fetching).0, "刷新中…");
         assert_eq!(
             status_line(Some(&clean), &Phase::Succeeded("更新 2 个提交".into())).0,
             "更新 2 个提交"

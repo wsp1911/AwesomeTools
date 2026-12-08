@@ -37,12 +37,20 @@ const MAX_LOG_LINES: usize = 200;
 /// What the last run did to one repository, shown in its row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
-    /// Not touched yet in this run.
+    /// Not touched yet in this run, or looked at again since.
     #[default]
     Idle,
-    Running,
+    /// A job is working on it; the kind says whether it fetches or merges.
+    Running(Work),
     Succeeded(String),
     Failed(String),
+}
+
+impl Phase {
+    /// Whether a job is working on the row right now.
+    pub fn is_running(&self) -> bool {
+        matches!(self, Phase::Running(_))
+    }
 }
 
 /// A repository's row: what git last said about it, and what the run did.
@@ -111,6 +119,8 @@ pub struct Section {
 pub enum Action {
     /// Update these repositories.
     Update(Vec<u64>),
+    /// Fetch these repositories' remote branches without merging them.
+    Fetch(Vec<u64>),
     /// Refresh every repository's status.
     Inspect,
     AddRepo,
@@ -228,13 +238,7 @@ impl RepoMan {
         for event in self.runner.poll() {
             match event {
                 Event::Started(id, work) => self.started(id, work),
-                Event::Line(id, line) => {
-                    let lines = self.logs.entry(id).or_default();
-                    lines.push(line);
-                    if lines.len() > MAX_LOG_LINES {
-                        lines.remove(0);
-                    }
-                }
+                Event::Line(id, line) => self.log_line(id, line),
                 Event::Updated(id, Ok(report)) => {
                     self.view(id).phase = Phase::Succeeded(report.summary());
                     self.batch_done += 1;
@@ -247,6 +251,7 @@ impl RepoMan {
                     self.view(id).phase = Phase::Failed(error);
                     self.batch_done += 1;
                 }
+                Event::Fetched(id, result) => self.fetched(id, result),
                 Event::Inspected(id, status) => self.view(id).status = Some(status),
                 Event::Done => self.finish_batch(),
             }
@@ -258,13 +263,44 @@ impl RepoMan {
         self.start_pending();
     }
 
-    /// A job began. Only an update shows on the row: an inspection has no matching
-    /// [`Event::Updated`], so a spinner started for one would never stop and would keep the
-    /// row's buttons disabled for good.
+    /// A job began. Only work that reports back shows on the row: an inspection has no
+    /// matching [`Event::Updated`] or [`Event::Fetched`], so a spinner started for one would
+    /// never stop and would keep the row's buttons disabled for good.
     fn started(&mut self, id: u64, work: Work) {
         self.logs.entry(id).or_default();
-        if work == Work::Update {
-            self.view(id).phase = Phase::Running;
+        self.view(id).phase = match work {
+            Work::Update | Work::Fetch => Phase::Running(work),
+            // An inspection replaces what the last run said with what git reports now, so
+            // the row falls back to its status instead of keeping a stale summary.
+            Work::Inspect => Phase::Idle,
+        };
+    }
+
+    /// A fetch finished: the row says what an update would now bring in, and the run log
+    /// keeps the same line.
+    fn fetched(&mut self, id: u64, result: Result<u32, String>) {
+        let (phase, line) = match result {
+            Ok(new) => {
+                let text = match new {
+                    0 => "远端没有新提交".to_string(),
+                    1 => "远端有 1 个新提交".to_string(),
+                    count => format!("远端有 {count} 个新提交"),
+                };
+                (Phase::Succeeded(text.clone()), text)
+            }
+            Err(error) => (Phase::Failed(error.clone()), format!("失败：{error}")),
+        };
+        self.batch_done += 1;
+        self.view(id).phase = phase;
+        self.log_line(id, line);
+    }
+
+    /// Appends one step to a repository's run log, dropping the oldest past the cap.
+    fn log_line(&mut self, id: u64, line: String) {
+        let lines = self.logs.entry(id).or_default();
+        lines.push(line);
+        if lines.len() > MAX_LOG_LINES {
+            lines.remove(0);
         }
     }
 
@@ -283,13 +319,18 @@ impl RepoMan {
         self.batch.clear();
         self.batch_total = 0;
         self.batch_done = 0;
-        if total == 0 || work != Some(Work::Update) {
+        let noun = match work {
+            Some(Work::Update) => "更新",
+            Some(Work::Fetch) => "刷新远端",
+            Some(Work::Inspect) | None => return,
+        };
+        if total == 0 {
             return;
         }
         if failed == 0 {
-            self.notify(format!("更新结束：{ok} 个仓库都成功"), true);
+            self.notify(format!("{noun}结束：{ok} 个仓库都成功"), true);
         } else {
-            self.notify(format!("更新结束：成功 {ok}，失败 {failed}"), false);
+            self.notify(format!("{noun}结束：成功 {ok}，失败 {failed}"), false);
         }
     }
 
@@ -660,6 +701,14 @@ impl RepoMan {
                     let jobs = self.jobs(ids, Work::Update);
                     self.start(jobs);
                 }
+                Action::Fetch(ids) => {
+                    if ids.is_empty() {
+                        self.notify("没有可刷新的仓库".to_string(), false);
+                        continue;
+                    }
+                    let jobs = self.jobs(ids, Work::Fetch);
+                    self.start(jobs);
+                }
                 Action::Inspect => self.inspect_all(),
                 Action::AddRepo => {
                     self.add = Some(AddForm::default());
@@ -765,6 +814,68 @@ mod tests {
     }
 
     #[test]
+    fn an_inspection_clears_what_the_last_run_said() {
+        let mut app = app_with(&["工作"]);
+        let id = app.config.repos[0].id;
+        app.show(
+            id,
+            Status::default(),
+            Phase::Succeeded("更新 2 个提交".into()),
+        );
+
+        app.started(id, Work::Inspect);
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Idle,
+            "a fresh inspection replaces the summary instead of keeping a stale one"
+        );
+
+        app.started(id, Work::Fetch);
+        assert_eq!(app.sections()[0].rows[0].phase, Phase::Running(Work::Fetch));
+    }
+
+    #[test]
+    fn a_fetch_result_reads_as_a_count_and_keeps_the_counts_current() {
+        let mut app = app_with(&["工作"]);
+        let id = app.config.repos[0].id;
+
+        app.fetched(id, Ok(0));
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Succeeded("远端没有新提交".into())
+        );
+
+        app.fetched(id, Ok(1));
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Succeeded("远端有 1 个新提交".into())
+        );
+
+        app.fetched(id, Ok(4));
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Succeeded("远端有 4 个新提交".into())
+        );
+
+        app.fetched(id, Err("认证失败".into()));
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Failed("认证失败".into())
+        );
+
+        assert_eq!(
+            app.logs[&id],
+            [
+                "远端没有新提交",
+                "远端有 1 个新提交",
+                "远端有 4 个新提交",
+                "失败：认证失败"
+            ],
+            "the run log keeps one line per fetch"
+        );
+    }
+
+    #[test]
     fn an_inspection_leaves_the_row_idle_but_an_update_shows_as_running() {
         let mut app = app_with(&["工作"]);
         let id = app.config.repos[0].id;
@@ -777,7 +888,10 @@ mod tests {
         );
 
         app.started(id, Work::Update);
-        assert_eq!(app.sections()[0].rows[0].phase, Phase::Running);
+        assert_eq!(
+            app.sections()[0].rows[0].phase,
+            Phase::Running(Work::Update)
+        );
         assert!(app.logs.contains_key(&id), "the run log names the job");
     }
 
