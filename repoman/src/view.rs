@@ -11,10 +11,6 @@ use crate::app::{
 use crate::git::Status;
 use crate::model;
 
-/// The room a row keeps for its buttons, so hiding them moves nothing. Four buttons: the
-/// update pair on the left, then three icon-only ones.
-const ACTION_SLOT: u32 = 186;
-
 /// How a status line should read.
 enum Mood {
     Work,
@@ -157,8 +153,6 @@ impl RepoMan {
 
     /// The list of groups, or the empty state.
     pub(crate) fn body(&mut self, ui: &mut Ui, sections: &[Section], actions: &mut Vec<Action>) {
-        // What the pointer was over last frame tells each row whether to show its buttons.
-        let hovered = self.preview_row.or_else(|| self.hovered_row.take());
         if sections.is_empty() {
             let no_repos = self.config.repos.is_empty();
             let mut add = false;
@@ -192,20 +186,14 @@ impl RepoMan {
         ui.scroll().fill().px(20).py(14).children(|ui| {
             ui.column().w_fill().gap(14).children(|ui| {
                 for section in sections {
-                    self.group_card(ui, section, actions, hovered);
+                    self.group_card(ui, section, actions);
                 }
             });
         });
     }
 
     /// One group: its name, the batch button, and its repositories.
-    fn group_card(
-        &self,
-        ui: &mut Ui,
-        section: &Section,
-        actions: &mut Vec<Action>,
-        hovered: Option<u64>,
-    ) {
+    fn group_card(&self, ui: &mut Ui, section: &Section, actions: &mut Vec<Action>) {
         let theme = ui.theme();
         let busy = self.runner.busy();
         let ids: Vec<u64> = section.rows.iter().map(|row| row.id).collect();
@@ -278,127 +266,113 @@ impl RepoMan {
                     .muted();
             }
             for row in &section.rows {
-                self.repo_row(ui, row, actions, hovered == Some(row.id));
+                self.repo_row(ui, row, actions);
             }
         });
     }
 
-    /// One repository: what it is, where it stands, and what can be done to it. The buttons
-    /// stay hidden until the row is hovered, so a long list reads as names, branches and
-    /// status; the slot they sit in keeps its width either way, so nothing shifts when they
-    /// appear.
-    fn repo_row(&self, ui: &mut Ui, row: &Row, actions: &mut Vec<Action>, hovered: bool) {
+    /// One repository: what it is, where it stands, and what can be done to it.
+    fn repo_row(&self, ui: &mut Ui, row: &Row, actions: &mut Vec<Action>) {
         let theme = ui.theme();
         let (label, mood) = status_line(row.status.as_ref(), &row.phase);
         let running = row.phase.is_running();
         let detail = label.clone();
 
-        let (_, response) = ui
-            .container(
-                Style::row()
-                    .w_fill()
-                    .py(6)
-                    .px(4)
-                    .gap(10)
-                    .items_center()
-                    .rounded(theme.radius_sm),
-            )
-            .hover(|style| style.bg(theme.muted))
-            .children_with_response(|ui| {
-                ui.column().w_fill().gap(1).children(|ui| {
-                    ui.row().gap(6).items_center().children(|ui| {
-                        ui.text(&row.name).font_medium();
-                        if row.stash {
-                            ui.icon(IconName::Archive)
-                                .size(12)
-                                .text_color(theme.muted_foreground)
-                                .tooltip("更新前自动暂存改动");
-                        }
-                    });
-                    ui.text(&row.path).text_sm().muted().w_fill().truncate();
-                });
-                ui.row().w(126).gap(4).items_center().children(|ui| {
-                    ui.icon(IconName::GitBranch)
-                        .size(12)
-                        .text_color(theme.muted_foreground);
-                    ui.text(&row.branch).text_sm().truncate();
-                });
-                ui.row().w(210).gap(6).items_center().children(|ui| {
-                    if running {
-                        ui.spinner().size(12);
+        ui.container(
+            Style::row()
+                .w_fill()
+                .py(6)
+                .px(4)
+                .gap(10)
+                .items_center()
+                .rounded(theme.radius_sm),
+        )
+        .hover(|style| style.bg(theme.muted))
+        .children(|ui| {
+            ui.column().w_fill().gap(1).children(|ui| {
+                ui.row().gap(6).items_center().children(|ui| {
+                    ui.text(&row.name).font_medium();
+                    if row.stash {
+                        ui.icon(IconName::Archive)
+                            .size(12)
+                            .text_color(theme.muted_foreground)
+                            .tooltip("更新前自动暂存改动");
                     }
-                    ui.text(&label)
-                        .text_sm()
-                        .text_color(mood.color(&theme))
-                        .w_fill()
-                        .truncate()
-                        .tooltip(&detail);
                 });
-                ui.text(
-                    row.updated
-                        .clone()
-                        .unwrap_or_else(|| "从未更新".to_string()),
-                )
-                .text_sm()
-                .muted()
-                .w(104);
-                ui.row()
-                    .w(ACTION_SLOT)
-                    .gap(4)
-                    .items_center()
-                    .children(|ui| {
-                        if !hovered {
-                            return;
-                        }
-                        if ui
-                            .button("更新")
-                            .small()
-                            .outline()
-                            .icon(IconName::Refresh)
-                            .disabled(running)
-                            .clicked()
-                        {
-                            actions.push(Action::Update(vec![row.id]));
-                        }
-                        if ui
-                            .button("刷新远端")
-                            .icon(IconName::Download)
-                            .icon_only()
-                            .small()
-                            .ghost()
-                            .tooltip("刷新远端：只 fetch，不合并")
-                            .disabled(running)
-                            .clicked()
-                        {
-                            actions.push(Action::Fetch(vec![row.id]));
-                        }
-                        if ui
-                            .button("设置")
-                            .icon(IconName::Gear)
-                            .icon_only()
-                            .small()
-                            .ghost()
-                            .tooltip("分支、分组、自动暂存与删除")
-                            .clicked()
-                        {
-                            actions.push(Action::Edit(row.id));
-                        }
-                        if ui
-                            .button("打开")
-                            .icon(IconName::FolderOpen)
-                            .icon_only()
-                            .small()
-                            .ghost()
-                            .tooltip("在文件管理器中打开")
-                            .clicked()
-                        {
-                            actions.push(Action::Reveal(row.id));
-                        }
-                    });
+                ui.text(&row.path).text_sm().muted().w_fill().truncate();
             });
-        if response.hovered() {
-            self.hovered_row.set(Some(row.id));
-        }
+            ui.row().w(126).gap(4).items_center().children(|ui| {
+                ui.icon(IconName::GitBranch)
+                    .size(12)
+                    .text_color(theme.muted_foreground);
+                ui.text(&row.branch).text_sm().truncate();
+            });
+            ui.row().w(210).gap(6).items_center().children(|ui| {
+                if running {
+                    ui.spinner().size(12);
+                }
+                ui.text(&label)
+                    .text_sm()
+                    .text_color(mood.color(&theme))
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&detail);
+            });
+            ui.text(
+                row.updated
+                    .clone()
+                    .unwrap_or_else(|| "从未更新".to_string()),
+            )
+            .text_sm()
+            .muted()
+            .w(104);
+            ui.row().gap(4).items_center().children(|ui| {
+                if ui
+                    .button("更新")
+                    .small()
+                    .outline()
+                    .icon(IconName::Refresh)
+                    .disabled(running)
+                    .clicked()
+                {
+                    actions.push(Action::Update(vec![row.id]));
+                }
+                if ui
+                    .button("刷新远端")
+                    .icon(IconName::Download)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip("刷新远端：只 fetch，不合并")
+                    .disabled(running)
+                    .clicked()
+                {
+                    actions.push(Action::Fetch(vec![row.id]));
+                }
+                if ui
+                    .button("设置")
+                    .icon(IconName::Gear)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip("分支、分组、自动暂存与删除")
+                    .clicked()
+                {
+                    actions.push(Action::Edit(row.id));
+                }
+                if ui
+                    .button("打开")
+                    .icon(IconName::FolderOpen)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .tooltip("在文件管理器中打开")
+                    .clicked()
+                {
+                    actions.push(Action::Reveal(row.id));
+                }
+            });
+        });
         ui.separator();
     }
 

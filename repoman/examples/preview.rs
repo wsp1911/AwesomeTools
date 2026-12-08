@@ -18,15 +18,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut app = sample();
         render(&mut app, theme, &format!("target/preview-{name}.png"))?;
 
-        // One row hovered, where the buttons a row keeps hidden come out.
-        let mut hovered = sample();
-        hovered.preview_hover(hovered.repos()[1].id);
-        render(
-            &mut hovered,
-            theme,
-            &format!("target/preview-{name}-hover.png"),
-        )?;
-
         // The minimum window size, where the header is tightest.
         let mut narrow = sample();
         render_at(
