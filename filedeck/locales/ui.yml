@@ -1,0 +1,308 @@
+_version: 2
+sidebar:
+  remove_favorite:
+    zh-CN: "从收藏夹移除"
+    en: "Remove from Favorites"
+  delete_group:
+    zh-CN: "删除分组"
+    en: "Delete Group"
+  remove_from_group:
+    zh-CN: "从分组移除"
+    en: "Remove from Group"
+  drives:
+    zh-CN: "驱动器"
+    en: "Drives"
+  refresh_drives:
+    zh-CN: "刷新驱动器"
+    en: "Refresh drives"
+  free:
+    zh-CN: "%{size} 可用"
+    en: "%{size} free"
+  frequent:
+    zh-CN: "最常访问"
+    en: "Most Visited"
+  recent:
+    zh-CN: "最近访问"
+    en: "Recently Visited"
+  favorites:
+    zh-CN: "收藏夹"
+    en: "Favorites"
+  pin:
+    zh-CN: "收藏当前文件夹"
+    en: "Add current folder to Favorites"
+  no_favorites:
+    zh-CN: "暂无收藏"
+    en: "No favorites yet"
+  groups:
+    zh-CN: "自定义分组"
+    en: "Custom Groups"
+  new_group:
+    zh-CN: "新建分组并加入当前文件夹"
+    en: "Create a Group with This Folder"
+  add_to_group:
+    zh-CN: "将当前文件夹加入此组"
+    en: "Add current folder to this group"
+  system_volume:
+    zh-CN: "系统卷"
+    en: "System Volume"
+settings:
+  title:
+    zh-CN: "设置"
+    en: "Settings"
+  language:
+    zh-CN: "界面语言"
+    en: "Interface language"
+  new_tab_path:
+    zh-CN: "新标签路径"
+    en: "New tab path"
+  reset:
+    zh-CN: "恢复默认"
+    en: "Restore default"
+  path_hint:
+    zh-CN: "支持绝对路径或 ~/ 开头的路径。默认值为 ~（用户文件夹）。"
+    en: "Use an absolute path or start with ~/. The default is ~ (your home folder)."
+  sidebar:
+    zh-CN: "侧栏显示"
+    en: "Show in sidebar"
+dialog:
+  save:
+    zh-CN: "保存"
+    en: "Save"
+  cancel:
+    zh-CN: "取消"
+    en: "Cancel"
+  ok:
+    zh-CN: "确定"
+    en: "OK"
+  go_to:
+    zh-CN: "前往文件夹"
+    en: "Go to Folder"
+  new_file:
+    zh-CN: "新建文件"
+    en: "New File"
+  new_folder:
+    zh-CN: "新建文件夹"
+    en: "New Folder"
+  rename:
+    zh-CN: "重命名"
+    en: "Rename"
+  choose_app:
+    zh-CN: "选择打开文件的应用"
+    en: "Choose an application to open this file"
+menu:
+  open:
+    zh-CN: "打开"
+    en: "Open"
+  open_with:
+    zh-CN: "选择打开方式…"
+    en: "Open With…"
+  copy:
+    zh-CN: "复制"
+    en: "Copy"
+  copy_path:
+    zh-CN: "复制路径"
+    en: "Copy Path"
+  rename:
+    zh-CN: "重命名…"
+    en: "Rename…"
+  paste_current:
+    zh-CN: "粘贴到当前文件夹"
+    en: "Paste into Current Folder"
+  copy_folder:
+    zh-CN: "复制文件夹"
+    en: "Copy Folder"
+  paste_here:
+    zh-CN: "粘贴到此文件夹"
+    en: "Paste into This Folder"
+  new_file:
+    zh-CN: "新建文件…"
+    en: "New File…"
+  new_folder:
+    zh-CN: "新建文件夹…"
+    en: "New Folder…"
+  rename_folder:
+    zh-CN: "重命名文件夹…"
+    en: "Rename Folder…"
+preview:
+  loading:
+    zh-CN: "正在读取…"
+    en: "Loading…"
+  error:
+    zh-CN: "读取失败：%{error}"
+    en: "Could not read preview: %{error}"
+  unsupported:
+    zh-CN: "此文件类型暂不支持预览"
+    en: "No preview available for this file type"
+  empty_file:
+    zh-CN: "空文件"
+    en: "Empty file"
+  text_limit:
+    zh-CN: "仅显示前 16 KiB"
+    en: "Showing the first 16 KiB"
+  empty_folder:
+    zh-CN: "空文件夹"
+    en: "Empty folder"
+  folder_limit:
+    zh-CN: "仅显示前 32 项"
+    en: "Showing the first 32 items"
+  title:
+    zh-CN: "预览"
+    en: "Preview"
+tabs:
+  close:
+    zh-CN: "关闭标签"
+    en: "Close Tab"
+  close_named:
+    zh-CN: "关闭标签 %{name}"
+    en: "Close tab %{name}"
+  close_others:
+    zh-CN: "关闭其他标签"
+    en: "Close Other Tabs"
+  close_right:
+    zh-CN: "关闭右侧标签"
+    en: "Close Tabs to the Right"
+  new:
+    zh-CN: "新建标签"
+    en: "New tab"
+column:
+  name:
+    zh-CN: "名称"
+    en: "Name"
+  kind:
+    zh-CN: "类型"
+    en: "Type"
+  modified:
+    zh-CN: "修改时间"
+    en: "Modified"
+  size:
+    zh-CN: "大小"
+    en: "Size"
+folder:
+  loading:
+    zh-CN: "正在读取文件夹…"
+    en: "Loading folder…"
+  error:
+    zh-CN: "无法读取文件夹 · %{error}"
+    en: "Could not read folder · %{error}"
+  empty:
+    zh-CN: "文件夹为空"
+    en: "This folder is empty"
+  parent:
+    zh-CN: "上一级文件夹"
+    en: "Go to parent folder"
+  refresh:
+    zh-CN: "刷新文件夹"
+    en: "Refresh folder"
+file:
+  folder:
+    zh-CN: "文件夹"
+    en: "Folder"
+  generic:
+    zh-CN: "文件"
+    en: "File"
+age:
+  now:
+    zh-CN: "刚刚"
+    en: "now"
+  minutes:
+    zh-CN: "%{n} 分"
+    en: "%{n}m"
+  hours:
+    zh-CN: "%{n} 时"
+    en: "%{n}h"
+  days:
+    zh-CN: "%{n} 天"
+    en: "%{n}d"
+  months:
+    zh-CN: "%{n} 月"
+    en: "%{n}mo"
+  years:
+    zh-CN: "%{n} 年"
+    en: "%{n}y"
+layout:
+  single:
+    zh-CN: "单面板"
+    en: "Single pane"
+  side:
+    zh-CN: "左右分栏"
+    en: "Side by side"
+  stack:
+    zh-CN: "上下分栏"
+    en: "Stacked panes"
+  quad:
+    zh-CN: "四分栏"
+    en: "Four panes"
+notice:
+  sidebar_read:
+    zh-CN: "侧栏读取失败：%{error}"
+    en: "Could not load sidebar: %{error}"
+  settings_read:
+    zh-CN: "设置读取失败：%{error}"
+    en: "Could not load settings: %{error}"
+  tab_path:
+    zh-CN: "新标签路径不可用：%{error}"
+    en: "New tab path unavailable: %{error}"
+  sidebar_save:
+    zh-CN: "侧栏保存失败：%{error}"
+    en: "Could not save sidebar: %{error}"
+  opened:
+    zh-CN: "已打开文件"
+    en: "File opened"
+  path_copied:
+    zh-CN: "已复制路径"
+    en: "Path copied"
+  copied:
+    zh-CN: "已复制条目，可在目标文件夹粘贴"
+    en: "Item copied. Paste it into the destination folder."
+  copying:
+    zh-CN: "正在复制…"
+    en: "Copying…"
+  copy_done:
+    zh-CN: "复制完成"
+    en: "Copy complete"
+  clipboard_empty:
+    zh-CN: "剪贴板中没有可粘贴的文件"
+    en: "No files to paste from the clipboard"
+  operation_failed:
+    zh-CN: "操作失败：%{error}"
+    en: "Operation failed: %{error}"
+  cannot_save_sidebar:
+    zh-CN: "侧栏配置读取失败，无法保存更改"
+    en: "Could not load sidebar settings. Changes cannot be saved."
+  done:
+    zh-CN: "操作完成"
+    en: "Operation complete"
+error:
+  cannot_open:
+    zh-CN: "应用无法打开此文件"
+    en: "The application could not open this file"
+  app_picker:
+    zh-CN: "应用选择器意外退出"
+    en: "The application picker exited unexpectedly"
+  file_name:
+    zh-CN: "请输入单个文件名"
+    en: "Enter a single file name"
+  special_file:
+    zh-CN: "无法复制特殊文件"
+    en: "Cannot copy a special file"
+  volume:
+    zh-CN: "无法复制整个卷"
+    en: "Cannot copy an entire volume"
+  target_exists:
+    zh-CN: "目标已存在：%{path}"
+    en: "Destination already exists: %{path}"
+  copy_into_self:
+    zh-CN: "无法将文件夹复制到自身内部"
+    en: "Cannot copy a folder into itself"
+  config_dir:
+    zh-CN: "找不到配置目录"
+    en: "Could not find the configuration directory"
+  boolean:
+    zh-CN: "%{key} 应为布尔值"
+    en: "%{key} must be a boolean"
+  home:
+    zh-CN: "找不到用户文件夹"
+    en: "Could not find the home folder"
+  absolute_path:
+    zh-CN: "请输入绝对路径，或使用 ~ 表示用户文件夹"
+    en: "Enter an absolute path or use ~ for your home folder"

@@ -1,0 +1,1264 @@
+use crate::{
+    app::{CloseTabs, Deck, Edit, Layout, Tab},
+    config::{Language, SidebarSection},
+    files::{self, Column, Entry, Preview},
+    places::SidebarPlace,
+};
+use gpui_kit::{
+    component::{
+        Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
+        button::{Button, ButtonVariants},
+        input::{Input, InputState},
+        menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
+        popover::Popover,
+        radio::RadioGroup,
+        resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle, v_resizable},
+        scroll::{ScrollableElement, ScrollableMask},
+        switch::Switch,
+        tab::{Tab as TabButton, TabBar},
+    },
+    prelude::*,
+    *,
+};
+use rust_i18n::t;
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+const CANVAS: u32 = 0x181c20;
+const TAB_ROW_HEIGHT: Pixels = px(35.);
+const RAIL: u32 = 0x1d2226;
+const STRIP: u32 = 0x23292e;
+const LINE: u32 = 0x323a40;
+const INK: u32 = 0xe8edec;
+const SECOND: u32 = 0xaab6ba;
+const MUTED: u32 = 0x87969b;
+const MINT: u32 = 0x89ddbf;
+const PICK: u32 = 0x253e38;
+const FOLDER: u32 = 0xddba7d;
+const AGE_BACKGROUND: [u32; 6] = [0x784739, 0x695429, 0x425f3b, 0x305e57, 0x365572, 0x554968];
+const MIN_PANE_WIDTH: f32 = 300.;
+const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
+const MIN_LIST_HEIGHT: Pixels = px(34.);
+const MIN_PREVIEW_HEIGHT: Pixels = px(36.);
+
+struct ResizeSidebar;
+struct ResizePreview(usize);
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+fn window_header(controls: bool) -> TitleBar {
+    TitleBar::new()
+        .window_controls(controls)
+        .h(TAB_ROW_HEIGHT)
+        .pl_0()
+        .bg(rgb(RAIL))
+        .border_0()
+}
+
+fn column() -> Div {
+    div().flex().flex_col().min_h_0().min_w_0()
+}
+fn glyph(name: &'static str, n: f32, color: u32) -> Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(n))
+        .flex_shrink_0()
+        .text_color(rgb(color))
+}
+fn kit_icon(name: &'static str) -> Icon {
+    Icon::empty().path(format!("icons/{name}.svg"))
+}
+fn tool(id: impl Into<ElementId>, icon: &'static str, tip: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(kit_icon(icon))
+        .tooltip(tip)
+}
+fn text(value: impl Into<SharedString>, n: f32, color: u32) -> Div {
+    div()
+        .text_size(px(n))
+        .text_color(rgb(color))
+        .truncate()
+        .child(value.into())
+}
+fn section(title: impl Into<SharedString>) -> Div {
+    row()
+        .justify_between()
+        .mt(px(18.))
+        .mb(px(5.))
+        .h(px(24.))
+        .flex_shrink_0()
+        .px(px(8.))
+        .child(text(title, 12., MUTED).font_weight(FontWeight::SEMIBOLD))
+}
+fn cell(col: Column) -> Div {
+    let base = div().min_w_0().overflow_hidden();
+    match col {
+        Column::Name => base.flex_1(),
+        Column::Kind => base.w(relative(0.115)),
+        Column::Modified => base.w(px(150.)).flex_shrink_0(),
+        Column::Size => base.w(relative(0.14)).text_right(),
+    }
+}
+fn mark(entry: &Entry) -> (&'static str, u32) {
+    if entry.dir {
+        return ("folder", FOLDER);
+    }
+    match entry.extension.as_deref().unwrap_or_default() {
+        "RS" | "JS" | "TS" | "PY" | "HTML" | "CSS" | "JSON" | "TOML" | "YAML" | "SH" => {
+            ("file-code", 0x90c2c7)
+        }
+        "PNG" | "JPEG" | "JPG" | "GIF" | "SVG" | "WEBP" => ("file-image", 0xb2a0d0),
+        "ZIP" | "GZ" | "TAR" | "7Z" => ("file-archive", FOLDER),
+        "MD" | "TXT" | "RTF" => ("file-text", 0x9cbacc),
+        _ => ("file", SECOND),
+    }
+}
+
+struct PathMenu<'a> {
+    owner: WeakEntity<Deck>,
+    path: &'a Path,
+}
+
+impl PathMenu<'_> {
+    fn item(
+        &self,
+        label: impl Into<SharedString>,
+        action: impl Fn(&mut Deck, PathBuf, &mut Window, &mut Context<Deck>) + 'static,
+    ) -> PopupMenuItem {
+        let owner = self.owner.clone();
+        let path = self.path.to_owned();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |deck, cx| action(deck, path.clone(), window, cx));
+        })
+    }
+}
+
+impl Layout {
+    fn columns(self) -> usize {
+        match self {
+            Self::Side | Self::Quad => 2,
+            Self::Single | Self::Stack => 1,
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Single => "square",
+            Self::Side => "columns-2",
+            Self::Stack => "rows-2",
+            Self::Quad => "layout-grid",
+        }
+    }
+}
+
+impl Deck {
+    fn location(
+        &self,
+        id: ElementId,
+        path: PathBuf,
+        icon: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.panes[self.focused].tab().path == path;
+        row()
+            .id(id)
+            .h(px(29.))
+            .flex_shrink_0()
+            .gap(px(8.))
+            .px(px(10.))
+            .rounded_md()
+            .cursor_pointer()
+            .when(active, |s| s.bg(rgb(PICK)))
+            .hover(|s| s.bg(rgb(STRIP)))
+            .child(glyph(icon, 14., if active { MINT } else { MUTED }))
+            .child(text(
+                files::label(&path),
+                13.,
+                if active { MINT } else { INK },
+            ))
+            .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
+    }
+
+    fn with_removal_menu(
+        &self,
+        row: Stateful<Div>,
+        place: SidebarPlace,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let label = match &place {
+            SidebarPlace::Favorite(_) => t!("sidebar.remove_favorite"),
+            SidebarPlace::Group(_) => t!("sidebar.delete_group"),
+            SidebarPlace::GroupEntry { .. } => t!("sidebar.remove_from_group"),
+        };
+        let owner = cx.weak_entity();
+        row.context_menu(move |menu, _, _| {
+            let (owner, place) = (owner.clone(), place.clone());
+            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |deck, cx| deck.remove_place(&place, cx));
+            }))
+        })
+        .into_any_element()
+    }
+
+    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let workspace_min = px(self.layout.columns() as f32 * MIN_PANE_WIDTH);
+        let max_width = (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH);
+        let mut side = column()
+            .id("locations")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(10.))
+            .pb(px(16.));
+        if self.settings.shows(SidebarSection::Drives) {
+            side = side.child(
+                section(t!("sidebar.drives")).child(
+                    tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
+                        .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
+                ),
+            );
+            let mut volumes = column()
+                .id("volumes")
+                .max_h(px(210.))
+                .flex_shrink_0()
+                .overflow_y_scroll();
+            for (i, drive) in self.drives.iter().enumerate() {
+                let path = drive.path.clone();
+                let used = 1. - drive.free as f32 / drive.total.max(1) as f32;
+                let block = column()
+                    .id(("drive", i))
+                    .when(drive.total > 0, |s| s.h(px(70.)))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .gap(px(6.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(STRIP)))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(glyph("hard-drive", 16., MINT))
+                            .child(
+                                text(
+                                    drive
+                                        .name
+                                        .as_deref()
+                                        .map(SharedString::from)
+                                        .unwrap_or_else(|| t!("sidebar.system_volume").into()),
+                                    13.,
+                                    INK,
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            ),
+                    )
+                    .when(drive.total > 0, |s| {
+                        s.child(
+                            div()
+                                .ml(px(24.))
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(rgb(LINE))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(used.clamp(0., 1.)))
+                                        .rounded_full()
+                                        .bg(rgb(0x7ba899)),
+                                ),
+                        )
+                        .child(
+                            text(
+                                t!("sidebar.free", size = files::size(drive.free)),
+                                11.,
+                                MUTED,
+                            )
+                            .ml(px(24.)),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)),
+                    );
+                volumes = volumes.child(block);
+            }
+            side = side.child(volumes.overflow_y_scrollbar());
+        }
+        if self.settings.shows(SidebarSection::Frequent) {
+            let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
+            frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
+            side = side.child(section(t!("sidebar.frequent")));
+            for (i, v) in frequent.into_iter().take(5).enumerate() {
+                side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
+            }
+        }
+        if self.settings.shows(SidebarSection::Recent) {
+            side = side.child(section(t!("sidebar.recent")));
+            for (i, v) in self.places.visits.iter().take(5).enumerate() {
+                side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
+            }
+        }
+        side = side.child(
+            section(t!("sidebar.favorites")).child(
+                tool("pin", "plus", t!("sidebar.pin"))
+                    .on_click(cx.listener(|d, _, _, cx| d.pin(None, cx))),
+            ),
+        );
+        if self.places.favorites.is_empty() {
+            side = side.child(text(t!("sidebar.no_favorites"), 12., MUTED).px(px(10.)));
+        }
+        for (i, path) in self.places.favorites.iter().enumerate() {
+            let item = self.location(("star", i).into(), path.clone(), "star", cx);
+            side =
+                side.child(self.with_removal_menu(item, SidebarPlace::Favorite(path.clone()), cx));
+        }
+        side = side.child(
+            section(t!("sidebar.groups")).child(
+                tool("group", "plus", t!("sidebar.new_group"))
+                    .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
+            ),
+        );
+        for (g, group) in self.places.groups.iter().enumerate() {
+            let heading = row()
+                .id(("group-heading", g))
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(7.))
+                .child(glyph("folders", 14., FOLDER))
+                .child(text(group.name.clone(), 13., SECOND).flex_1())
+                .child(
+                    tool(("add-group", g), "plus", t!("sidebar.add_to_group"))
+                        .on_click(cx.listener(move |d, _, _, cx| d.pin(Some(g), cx))),
+                );
+            side = side.child(self.with_removal_menu(
+                heading,
+                SidebarPlace::Group(group.name.clone()),
+                cx,
+            ));
+            for (i, path) in group.paths.iter().enumerate() {
+                let item =
+                    self.location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
+                let place = SidebarPlace::GroupEntry {
+                    group: group.name.clone(),
+                    path: path.clone(),
+                };
+                side = side.child(
+                    div()
+                        .ml(px(8.))
+                        .child(self.with_removal_menu(item, place, cx)),
+                );
+            }
+        }
+        column()
+            .relative()
+            .w(self.sidebar_width.min(max_width))
+            .flex_shrink_0()
+            .bg(rgb(RAIL))
+            .on_drag_move(
+                cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
+                    let width = event.event.position.x - event.bounds.left();
+                    deck.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, max_width);
+                    cx.notify();
+                }),
+            )
+            .when(cfg!(any(target_os = "macos", windows)), |side| {
+                let inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
+                    px(80.)
+                } else {
+                    px(12.)
+                };
+                side.child(
+                    window_header(false)
+                        .pl(inset)
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child(text("FileDeck", 14., INK).font_weight(FontWeight::SEMIBOLD)),
+                )
+            })
+            .child(side.overflow_y_scrollbar())
+            .child(self.sidebar_tools(cx))
+            .child(
+                resize_handle("sidebar-edge", Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| EmptyView)),
+            )
+    }
+
+    fn sidebar_tools(&self, cx: &Context<Self>) -> Div {
+        let current = self.layout;
+        let deck = cx.entity();
+        let picker = Popover::new("layout-picker")
+            .anchor(Anchor::BottomLeft)
+            .p(px(4.))
+            .bg(rgb(STRIP))
+            .trigger(tool("layout", current.icon(), current.name()))
+            .content(move |_, _, cx| {
+                let mut choices = row().gap(px(3.));
+                for layout in [Layout::Single, Layout::Side, Layout::Stack, Layout::Quad] {
+                    let deck = deck.clone();
+                    choices = choices.child(
+                        tool(layout.icon(), layout.icon(), layout.name())
+                            .selected(layout == current)
+                            .on_click(cx.listener(move |popover, _, window, cx| {
+                                popover.dismiss(window, cx);
+                                deck.update(cx, |deck, cx| {
+                                    deck.set_layout(layout, cx);
+                                    deck.focus.focus(window, cx);
+                                });
+                            })),
+                    );
+                }
+                choices
+            });
+        row()
+            .h(px(42.))
+            .flex_shrink_0()
+            .px(px(12.))
+            .gap(px(4.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                tool("settings", "settings", t!("settings.title"))
+                    .on_click(cx.listener(|d, _, w, cx| d.open_settings(w, cx))),
+            )
+            .child(picker)
+    }
+
+    fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(self.settings.path_text().to_owned(), window, cx);
+            input.select_all(window, cx);
+            input
+        });
+        let language = Rc::new(Cell::new(self.settings.language));
+        let hidden = Rc::new(RefCell::new(self.settings.hidden.clone()));
+        let first = Cell::new(true);
+        let error = Rc::new(RefCell::new(String::new()));
+        let owner = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let draft = language.clone();
+            let languages = row()
+                .justify_between()
+                .gap(px(16.))
+                .child(text(t!("settings.language"), 13., INK).font_weight(FontWeight::MEDIUM))
+                .child(
+                    RadioGroup::horizontal("language")
+                        .children(Language::ALL.map(Language::native_name))
+                        .selected_index(Language::ALL.iter().position(|lang| *lang == draft.get()))
+                        .on_change(move |index, window, _| {
+                            draft.set(Language::ALL[*index]);
+                            window.refresh();
+                        }),
+                );
+            let reset = input.clone();
+            let field = column()
+                .gap(px(7.))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            text(t!("settings.new_tab_path"), 13., INK)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Button::new("reset-new-tab-path")
+                                .ghost()
+                                .small()
+                                .label(t!("settings.reset"))
+                                .on_click(move |_, w, cx| {
+                                    reset
+                                        .update(cx, |s, cx| s.set_value(crate::config::HOME, w, cx))
+                                }),
+                        ),
+                )
+                .child(Input::new(&input))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(SharedString::from(t!("settings.path_hint"))),
+                )
+                .when(!error.borrow().is_empty(), |s| {
+                    s.child(text(error.borrow().clone(), 12., 0xf3ae89))
+                });
+            let mut sections = column()
+                .mt(px(12.))
+                .pt(px(12.))
+                .gap(px(8.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(text(t!("settings.sidebar"), 13., INK).font_weight(FontWeight::MEDIUM));
+            for section in SidebarSection::ALL {
+                let hidden = hidden.clone();
+                let checked = !hidden.borrow().contains(&section);
+                sections = sections.child(
+                    Switch::new(section.key())
+                        .small()
+                        .checked(checked)
+                        .label(SharedString::from(section.label()))
+                        .on_change(move |on, window, _| {
+                            if *on {
+                                hidden.borrow_mut().remove(&section);
+                            } else {
+                                hidden.borrow_mut().insert(section);
+                            }
+                            window.refresh();
+                        }),
+                );
+            }
+            let language = language.clone();
+            let hidden = hidden.clone();
+            let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
+            dialog
+                .confirm()
+                .title(SharedString::from(t!("settings.title")))
+                .child(languages)
+                .child(field)
+                .child(sections)
+                .ok_text(t!("dialog.save"))
+                .cancel_text(t!("dialog.cancel"))
+                .on_ok(move |_, window, cx| {
+                    let value = input.read(cx).value();
+                    match owner.update(cx, |deck, cx| {
+                        let drives_visible = deck.settings.shows(SidebarSection::Drives);
+                        deck.settings
+                            .save(value.as_ref(), &hidden.borrow(), language.get())?;
+                        deck.settings.language.apply();
+                        window.refresh();
+                        if !drives_visible && deck.settings.shows(SidebarSection::Drives) {
+                            deck.refresh_drives(cx);
+                        }
+                        cx.notify();
+                        Ok::<_, std::io::Error>(())
+                    }) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            *error.borrow_mut() = e.to_string();
+                            window.refresh();
+                            false
+                        }
+                    }
+                })
+        });
+    }
+
+    fn item(
+        &self,
+        p: usize,
+        i: usize,
+        e: &Entry,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (icon, tint) = mark(e);
+        let age = e.modified.map(files::modified);
+        let modified = if let Some((age, tone, date)) = age {
+            row()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .w(px(40.))
+                        .h(px(18.))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .bg(rgb(AGE_BACKGROUND[tone]))
+                        .child(text(age, 11., INK)),
+                )
+                .child(text(date, 11., SECOND))
+        } else {
+            text("—", 12., MUTED)
+        };
+        let path = e.path.clone();
+        let dir = e.dir;
+        let owner = cx.weak_entity();
+        row()
+            .id(("entry", i))
+            .w_full()
+            .h(px(28.))
+            .px(px(12.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(rgb(0x22282c))
+            .when(selected, |s| s.bg(rgb(PICK)))
+            .when(!selected, |s| s.hover(|s| s.bg(rgb(STRIP))))
+            .child(cell(Column::Name).child(
+                row().gap(px(8.)).child(glyph(icon, 17., tint)).child(text(
+                    e.name.clone(),
+                    13.,
+                    INK,
+                )),
+            ))
+            .child(cell(Column::Kind).child(text(
+                if e.dir {
+                    t!("file.folder")
+                } else if let Some(extension) = &e.extension {
+                    extension.as_str().into()
+                } else {
+                    t!("file.generic")
+                },
+                11.,
+                SECOND,
+            )))
+            .child(cell(Column::Modified).child(modified))
+            .child(cell(Column::Size).child(text(
+                e.size.map(files::size).unwrap_or_else(|| "—".into()),
+                11.,
+                SECOND,
+            )))
+            .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, _, cx| {
+                if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                    d.select(p, i, cx);
+                }
+            }))
+            .on_click(cx.listener({
+                let path = path.clone();
+                move |d, event: &ClickEvent, w, cx| {
+                    if let ClickEvent::Mouse(click) = event
+                        && click.up.button == MouseButton::Left
+                    {
+                        d.focus.focus(w, cx);
+                        match event.click_count() {
+                            1 => d.preview_after_click(p, i, cx),
+                            2 => d.activate(p, path.clone(), dir, cx),
+                            _ => {}
+                        }
+                    }
+                }
+            }))
+            .context_menu(move |menu, _, _| {
+                let target = PathMenu {
+                    owner: owner.clone(),
+                    path: &path,
+                };
+                menu.item(target.item(t!("menu.open"), move |d, path, _, cx| {
+                    d.activate(p, path, dir, cx)
+                }))
+                .when(!dir, |menu| {
+                    menu.item(
+                        target.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx)),
+                    )
+                })
+                .separator()
+                .item(target.item(t!("menu.copy"), |d, path, _, cx| d.copy(path, cx)))
+                .item(target.item(t!("menu.copy_path"), |d, path, _, cx| {
+                    d.copy_path(&path, cx)
+                }))
+                .item(target.item(t!("menu.rename"), move |d, path, w, cx| {
+                    d.prompt(p, Edit::Rename(path), w, cx)
+                }))
+                .separator()
+                .item(target.item(t!("menu.paste_current"), move |d, _, _, cx| d.paste(p, cx)))
+            })
+            .into_any_element()
+    }
+
+    fn preview(&self, p: usize, tab: &Tab, e: &Entry) -> Div {
+        let (icon, color) = mark(e);
+        let body = match &tab.preview {
+            None => text(t!("preview.loading"), 12., MUTED),
+            Some(Err(error)) => text(t!("preview.error", error = error), 12., 0xf3ae89),
+            Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., MUTED),
+            Some(Ok(Preview::Text(s, clipped))) => column()
+                .child(if s.is_empty() {
+                    text(t!("preview.empty_file"), 12., MUTED)
+                } else {
+                    div()
+                        .font_family("monospace")
+                        .text_size(px(12.))
+                        .text_color(rgb(SECOND))
+                        .child(s.clone())
+                })
+                .when(*clipped, |s| {
+                    s.child(text(t!("preview.text_limit"), 11., MUTED))
+                }),
+            Some(Ok(Preview::Folder(children, more))) => {
+                let mut contents = column().gap(px(4.));
+                if children.is_empty() {
+                    contents = contents.child(text(t!("preview.empty_folder"), 12., MUTED));
+                }
+                for (name, dir) in children {
+                    contents = contents.child(
+                        row()
+                            .gap(px(8.))
+                            .child(glyph(
+                                if *dir { "folder" } else { "file" },
+                                13.,
+                                if *dir { FOLDER } else { MUTED },
+                            ))
+                            .child(text(name.clone(), 12., SECOND)),
+                    );
+                }
+                contents.when(*more, |s| {
+                    s.child(text(t!("preview.folder_limit"), 11., MUTED))
+                })
+            }
+        };
+        column()
+            .relative()
+            .map(|s| match self.panes[p].preview_height {
+                Some(height) => s.h(height),
+                None => s.h(relative(0.38)).max_h(px(210.)),
+            })
+            .min_h(MIN_PREVIEW_HEIGHT)
+            .bg(rgb(RAIL))
+            .child(
+                row()
+                    .h(px(31.))
+                    .px(px(12.))
+                    .gap(px(7.))
+                    .flex_shrink_0()
+                    .child(glyph("scan-eye", 14., MINT))
+                    .child(text(t!("preview.title"), 11., MINT))
+                    .child(div().w(px(1.)).h(px(11.)).bg(rgb(LINE)))
+                    .child(glyph(icon, 13., color))
+                    .child(text(e.name.clone(), 12., INK)),
+            )
+            .child(
+                div()
+                    .id(("preview", tab.id))
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(13.))
+                    .pb(px(8.))
+                    .child(body),
+            )
+            .child(
+                resize_handle(("preview-edge", p), Axis::Vertical)
+                    .inside(HandleEdge::Leading)
+                    .on_drag(ResizePreview(p), |_, _, _, cx| cx.new(|_| EmptyView)),
+            )
+    }
+
+    fn tab_menu(
+        owner: &Entity<Self>,
+        p: usize,
+        index: usize,
+        mut menu: PopupMenu,
+        cx: &App,
+    ) -> PopupMenu {
+        let pane = &owner.read(cx).panes[p];
+        let Some(tab) = pane.tabs.get(index) else {
+            return menu;
+        };
+        let path = &tab.path;
+        let id = tab.id;
+        for (name, scope, enabled) in [
+            (t!("tabs.close"), CloseTabs::One, pane.tabs.len() > 1),
+            (
+                t!("tabs.close_others"),
+                CloseTabs::Others,
+                pane.tabs.len() > 1,
+            ),
+            (
+                t!("tabs.close_right"),
+                CloseTabs::Right,
+                index + 1 < pane.tabs.len(),
+            ),
+        ] {
+            let owner = owner.clone();
+            menu = menu.item(PopupMenuItem::new(name).disabled(!enabled).on_click(
+                move |_, _, cx| {
+                    owner.update(cx, |deck, cx| {
+                        if let Some(index) = deck.panes[p].tabs.iter().position(|tab| tab.id == id)
+                        {
+                            deck.close_tabs(p, index, scope, cx);
+                        }
+                    });
+                },
+            ));
+        }
+        let target = PathMenu {
+            owner: owner.downgrade(),
+            path,
+        };
+        menu.separator()
+            .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| d.copy(path, cx)))
+            .item(target.item(t!("menu.copy_path"), |d, path, _, cx| {
+                d.copy_path(&path, cx)
+            }))
+            .item(target.item(t!("menu.paste_here"), |d, path, _, cx| {
+                d.paste_into(path, cx)
+            }))
+            .separator()
+            .item(target.item(t!("menu.new_file"), move |d, path, w, cx| {
+                d.prompt_in(p, Edit::File, path, w, cx)
+            }))
+            .item(target.item(t!("menu.new_folder"), move |d, path, w, cx| {
+                d.prompt_in(p, Edit::Folder, path, w, cx)
+            }))
+            .item(
+                target
+                    .item(t!("menu.rename_folder"), move |d, path, w, cx| {
+                        if let Some(parent) = path.parent().map(|dir| dir.to_owned()) {
+                            d.prompt_in(p, Edit::Rename(path), parent, w, cx);
+                        }
+                    })
+                    .disabled(path.parent().is_none()),
+            )
+    }
+
+    fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+        let ancestors: Vec<_> = tab
+            .path
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        let mut parents = row()
+            .id(("path-parents", tab.id))
+            .w_auto()
+            .h_full()
+            .min_w_0()
+            .flex_initial();
+        let last_chevron = (2 * ancestors.len()).checked_sub(1);
+        for (i, path) in ancestors.into_iter().rev().enumerate() {
+            let label = files::label(path);
+            let target = path.to_owned();
+            parents = parents
+                .child(
+                    row()
+                        .id(("ancestor", i))
+                        .role(Role::Link)
+                        .aria_label(label.clone())
+                        .h_full()
+                        .px(px(3.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_color(rgb(SECOND))
+                        .hover(|s| s.bg(rgb(RAIL)).text_color(rgb(MINT)))
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child(label)
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            cx.stop_propagation();
+                            d.navigate(p, target.clone(), cx);
+                        })),
+                )
+                .child(glyph("chevron-right", 10., MUTED));
+        }
+        let scroll = tab.address_scroll.clone();
+        let path = tab.path.clone();
+        let tab_id = tab.id;
+        row()
+            .id(("address", p))
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .pr(px(6.))
+            .cursor_text()
+            // Run before the scroll area lays out its visible children. Wheel scrolling
+            // stays under the user's control until the address or available width changes.
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let layout =
+                            window.use_keyed_state(("path-layout", tab_id), cx, |_, _| None);
+                        let next = Some((path, bounds.size.width));
+                        if layout.read(cx) != &next {
+                            if let Some(index) = last_chevron {
+                                scroll.scroll_to_item(index);
+                            }
+                            layout.update(cx, |previous, _| *previous = next);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+            .child(div().mr(px(4.)).child(glyph("route", 13., MUTED)))
+            .child(
+                parents
+                    .relative()
+                    .overflow_x_scroll()
+                    .track_scroll(&tab.address_scroll)
+                    .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
+            )
+            .child(
+                text(files::label(&tab.path), 12., INK)
+                    .text_ellipsis_start()
+                    .px(px(3.))
+                    .max_w(relative(0.6))
+                    .flex_shrink_0(),
+            )
+            .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)))
+    }
+
+    fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
+        let pane = &self.panes[p];
+        let active = p == self.focused;
+        let current = pane.active;
+        const MAX_TAB_WIDTH: Pixels = px(180.);
+        // A small underline TabBar inserts this gap between its tab wrappers.
+        const TAB_GAP: Pixels = px(12.);
+        let count = pane.tabs.len() as f32;
+        let strip_width = MAX_TAB_WIDTH * count + TAB_GAP * (count - 1.);
+        let top_right = self.layout.columns() - 1;
+        let tabs = TabBar::new(("tabs", p))
+            .small()
+            .underline()
+            .context_menu({
+                let owner = cx.entity();
+                move |index, menu, _, cx| Self::tab_menu(&owner, p, index, menu, cx)
+            })
+            .track_scroll(&pane.tab_scroll)
+            .last_empty_space(div().absolute())
+            .w_full()
+            .max_width(MAX_TAB_WIDTH)
+            .selected_index(current)
+            .children(pane.tabs.iter().enumerate().map(|(index, t)| {
+                let name = files::label(&t.path);
+                let content = row()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .child(glyph("folder", 14., FOLDER))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .when(pane.tabs.len() > 1, |row| {
+                        let close = tool(("close-tab", t.id), "x", t!("tabs.close"))
+                            .xsmall()
+                            .tab_stop(false)
+                            .accessibility_label(t!("tabs.close_named", name = name))
+                            .on_click(cx.listener(move |deck, _, _, cx| {
+                                cx.stop_propagation();
+                                deck.close_tabs(p, index, CloseTabs::One, cx);
+                            }));
+                        row.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .rounded_sm()
+                                .bg(rgb(RAIL))
+                                .invisible()
+                                .group_hover("file-tab", |s| s.visible())
+                                .child(close),
+                        )
+                    });
+                TabButton::new()
+                    .group("file-tab")
+                    .aria_label(name)
+                    .flex_basis(px(72.))
+                    .min_w(px(72.))
+                    .flex_grow(1.)
+                    .child(div().relative().size_full().child(content))
+            }))
+            .on_click(cx.listener(move |d, i: &usize, _, cx| {
+                d.panes[p].active = *i;
+                d.focused = p;
+                cx.notify();
+            }));
+        let plus = tool(("new-tab", p), "plus", t!("tabs.new"))
+            .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
+        row()
+            .h(TAB_ROW_HEIGHT)
+            .flex_shrink_0()
+            .min_w_0()
+            .bg(rgb(RAIL))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h_full()
+                    .bg(rgb(if active { MINT } else { LINE })),
+            )
+            .child(div().w(strip_width).min_w_0().overflow_hidden().child(tabs))
+            .child(div().flex_shrink_0().px(px(2.)).child(plus))
+            .when(
+                cfg!(any(target_os = "macos", windows)) && p <= top_right,
+                |row| {
+                    let controls = cfg!(windows) && p == top_right;
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w(if controls {
+                                TITLE_BAR_HEIGHT * 3.
+                            } else {
+                                px(0.)
+                            })
+                            .overflow_hidden()
+                            .child(window_header(controls)),
+                    )
+                },
+            )
+    }
+
+    fn column_headers(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+        let mut heads = row()
+            .h(px(27.))
+            .flex_shrink_0()
+            .px(px(12.))
+            .gap(px(6.))
+            .bg(rgb(RAIL))
+            .border_y_1()
+            .border_color(rgb(LINE));
+        for (index, (col, name)) in [
+            (Column::Name, t!("column.name")),
+            (Column::Kind, t!("column.kind")),
+            (Column::Modified, t!("column.modified")),
+            (Column::Size, t!("column.size")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = col == tab.sort.column;
+            heads = heads.child(
+                cell(col)
+                    .id(("sort", index))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(STRIP)))
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .when(col == Column::Size, |s| s.justify_end())
+                            .child(text(name, 11., if selected { MINT } else { SECOND }))
+                            .when(selected, |s| {
+                                s.child(glyph(
+                                    if tab.sort.reverse {
+                                        "arrow-down"
+                                    } else {
+                                        "arrow-up"
+                                    },
+                                    10.,
+                                    MINT,
+                                ))
+                            }),
+                    )
+                    .on_click(cx.listener(move |d, _, _, cx| d.sort(p, col, cx))),
+            );
+        }
+        heads
+    }
+
+    fn file_list(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> AnyElement {
+        let message = if tab.loading {
+            Some(("loader", t!("folder.loading").into()))
+        } else if let Some(e) = &tab.error {
+            Some(("circle-alert", t!("folder.error", error = e).into_owned()))
+        } else if tab.entries.is_empty() {
+            Some(("folder-open", t!("folder.empty").into()))
+        } else {
+            None
+        };
+        if let Some((icon, label)) = message {
+            return column()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(glyph(icon, 24., MUTED))
+                .child(text(label, 13., SECOND))
+                .into_any_element();
+        }
+        let owner = cx.entity();
+        uniform_list(("files", tab.id), tab.entries.len(), move |range, _, cx| {
+            owner.update(cx, |d, cx| {
+                let tab = d.panes[p].tab();
+                range
+                    .filter_map(|i| {
+                        tab.entries
+                            .get(i)
+                            .map(|e| d.item(p, i, e, tab.selected == Some(i), cx))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .track_scroll(&tab.scroll)
+        .size_full()
+        .into_any_element()
+    }
+
+    fn pane(&self, p: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let tab = self.panes[p].tab();
+        let parent = tab.path.parent().map(|it| it.to_owned());
+        column()
+            .id(("pane", p))
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(CANVAS))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |d, _, w, cx| {
+                    d.focused = p;
+                    d.focus.focus(w, cx);
+                    cx.notify();
+                }),
+            )
+            .child(self.tab_strip(p, cx))
+            .child(
+                row()
+                    .h(px(31.))
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .bg(rgb(STRIP))
+                    .child(
+                        tool(("up", p), "arrow-up", t!("folder.parent")).on_click(cx.listener(
+                            move |d, _, _, cx| {
+                                if let Some(path) = &parent {
+                                    d.navigate(p, path.clone(), cx);
+                                }
+                            },
+                        )),
+                    )
+                    .child(self.address(p, tab, cx))
+                    .child(
+                        tool(("refresh", p), "refresh-cw", t!("folder.refresh"))
+                            .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
+                    ),
+            )
+            .child(self.column_headers(p, tab, cx))
+            .child(
+                column()
+                    .flex_1()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h(MIN_LIST_HEIGHT)
+                            .overflow_hidden()
+                            .child(self.file_list(p, tab, cx))
+                            .when(!tab.loading && !tab.entries.is_empty(), |el| {
+                                el.vertical_scrollbar(&tab.scroll)
+                            }),
+                    )
+                    .when_some(
+                        tab.preview_index.and_then(|i| tab.entries.get(i)),
+                        |s, e| {
+                            s.on_drag_move(cx.listener(
+                                move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
+                                    if event.drag(cx).0 == p {
+                                        let height = event.bounds.bottom() - event.event.position.y;
+                                        let max_height = (event.bounds.size.height
+                                            - MIN_LIST_HEIGHT)
+                                            .max(MIN_PREVIEW_HEIGHT);
+                                        deck.panes[p].preview_height =
+                                            Some(height.clamp(MIN_PREVIEW_HEIGHT, max_height));
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(self.preview(p, tab, e))
+                        },
+                    ),
+            )
+    }
+
+    fn workspace(&self, cx: &Context<Self>) -> AnyElement {
+        let pane = |p, min| {
+            resizable_panel()
+                .size_range(px(min)..px(10000.))
+                .child(self.pane(p, cx))
+        };
+        match self.layout {
+            Layout::Single => self.pane(0, cx).into_any_element(),
+            Layout::Side => h_resizable("side")
+                .child(pane(0, MIN_PANE_WIDTH))
+                .child(pane(1, MIN_PANE_WIDTH))
+                .into_any_element(),
+            Layout::Stack => v_resizable("stack")
+                .child(pane(0, 215.))
+                .child(pane(1, 215.))
+                .into_any_element(),
+            Layout::Quad => {
+                let pair = |id, p| {
+                    resizable_panel().size_range(px(215.)..px(10000.)).child(
+                        h_resizable(id)
+                            .child(pane(p, MIN_PANE_WIDTH))
+                            .child(pane(p + 1, MIN_PANE_WIDTH)),
+                    )
+                };
+                v_resizable("quad")
+                    .child(pair("upper", 0))
+                    .child(pair("lower", 2))
+                    .into_any_element()
+            }
+        }
+    }
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let k = &event.keystroke;
+        let primary = if cfg!(target_os = "macos") {
+            k.modifiers.platform
+        } else {
+            k.modifiers.control
+        };
+        let p = self.focused;
+        let tab = self.panes[p].tab();
+        let entry = tab.selected.and_then(|i| tab.entries.get(i));
+        match (primary, k.key.as_str()) {
+            (true, "t") => self.new_tab(p, cx),
+            (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
+            (true, "l") => self.prompt(p, Edit::Path, window, cx),
+            (true, "v") => self.paste(p, cx),
+            (true, "c") => {
+                if let Some(e) = entry {
+                    self.copy(e.path.clone(), cx);
+                }
+            }
+            (false, "f2") => {
+                if let Some(e) = entry {
+                    self.prompt(p, Edit::Rename(e.path.clone()), window, cx);
+                }
+            }
+            (false, "enter") => {
+                if let Some(e) = entry {
+                    self.activate(p, e.path.clone(), e.dir, cx);
+                }
+            }
+            (false, "backspace") => {
+                if let Some(path) = tab.path.parent() {
+                    self.navigate(p, path.to_owned(), cx);
+                }
+            }
+            (false, "f5") => self.refresh(p, cx),
+            (false, "up" | "down") if !tab.entries.is_empty() => {
+                let i = tab
+                    .selected
+                    .map(|v| {
+                        if k.key == "up" {
+                            v.saturating_sub(1)
+                        } else {
+                            (v + 1).min(tab.entries.len() - 1)
+                        }
+                    })
+                    .unwrap_or(0);
+                tab.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                self.select(p, i, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Deck {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.notice.is_empty() {
+            let notice = std::mem::take(&mut self.notice);
+            window.defer(cx, move |window, cx| window.push_notification(notice, cx));
+        }
+        row()
+            .items_stretch()
+            .size_full()
+            .bg(rgb(CANVAS))
+            .text_color(rgb(INK))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(self.sidebar(window, cx))
+            .child(div().flex_1().min_w_0().child(self.workspace(cx)))
+    }
+}

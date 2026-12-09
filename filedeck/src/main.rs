@@ -1,0 +1,56 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+rust_i18n::i18n!("locales", fallback = "zh-CN");
+
+mod app;
+mod config;
+mod files;
+mod places;
+mod platform;
+mod view;
+
+use gpui_kit::{
+    component::{Theme, ThemeMode, TitleBar},
+    *,
+};
+
+fn main() {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let start = std::env::args_os()
+        .nth(1)
+        .map(|arg| cwd.join(arg))
+        .unwrap_or(cwd);
+    gpui_kit::application()
+        .with_assets(assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1400.), px(840.)), cx);
+            let chrome = if cfg!(any(target_os = "macos", windows)) {
+                TitleBar::window_options()
+            } else {
+                WindowOptions::default()
+            };
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(940.), px(590.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("FileDeck".into()),
+                        ..chrome.titlebar.unwrap_or_default()
+                    }),
+                    ..chrome
+                },
+                cx,
+                move |window, cx| cx.new(|cx| app::Deck::new(start, window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
