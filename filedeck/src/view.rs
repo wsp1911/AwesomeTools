@@ -160,13 +160,11 @@ impl Layout {
 
 impl Deck {
     fn location(
-        &self,
         id: ElementId,
         path: PathBuf,
         icon: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let active = self.panes[self.focused].tab().path == path;
         row()
             .id(id)
             .h(px(29.))
@@ -175,14 +173,9 @@ impl Deck {
             .px(px(10.))
             .rounded_md()
             .cursor_pointer()
-            .when(active, |s| s.bg(rgb(PICK)))
             .hover(|s| s.bg(rgb(STRIP)))
-            .child(glyph(icon, 14., if active { MINT } else { MUTED }))
-            .child(text(
-                files::label(&path),
-                13.,
-                if active { MINT } else { INK },
-            ))
+            .child(glyph(icon, 14., MUTED))
+            .child(text(files::label(&path), 13., INK))
             .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
     }
 
@@ -294,13 +287,23 @@ impl Deck {
             frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
             side = side.child(section(t!("sidebar.frequent")));
             for (i, v) in frequent.into_iter().take(5).enumerate() {
-                side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
+                side = side.child(Self::location(
+                    ("often", i).into(),
+                    v.path.clone(),
+                    "folder",
+                    cx,
+                ));
             }
         }
         if self.settings.shows(SidebarSection::Recent) {
             side = side.child(section(t!("sidebar.recent")));
             for (i, v) in self.places.visits.iter().take(5).enumerate() {
-                side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
+                side = side.child(Self::location(
+                    ("recent", i).into(),
+                    v.path.clone(),
+                    "clock",
+                    cx,
+                ));
             }
         }
         side = side.child(
@@ -313,7 +316,7 @@ impl Deck {
             side = side.child(text(t!("sidebar.no_favorites"), 12., MUTED).px(px(10.)));
         }
         for (i, path) in self.places.favorites.iter().enumerate() {
-            let item = self.location(("star", i).into(), path.clone(), "star", cx);
+            let item = Self::location(("star", i).into(), path.clone(), "star", cx);
             side =
                 side.child(self.with_removal_menu(item, SidebarPlace::Favorite(path.clone()), cx));
         }
@@ -342,7 +345,7 @@ impl Deck {
             ));
             for (i, path) in group.paths.iter().enumerate() {
                 let item =
-                    self.location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
+                    Self::location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
                 let place = SidebarPlace::GroupEntry {
                     group: group.name.clone(),
                     path: path.clone(),
