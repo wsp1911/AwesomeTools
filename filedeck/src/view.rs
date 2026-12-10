@@ -1,5 +1,5 @@
 use crate::{
-    app::{CloseTabs, Deck, Edit, Layout, Tab},
+    app::{CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab},
     config::{Language, SidebarSection},
     files::{self, Column, Entry, Preview},
     places::SidebarPlace,
@@ -42,7 +42,8 @@ const AGE_BACKGROUND: [u32; 6] = [0x784739, 0x695429, 0x425f3b, 0x305e57, 0x3655
 const MIN_PANE_WIDTH: f32 = 300.;
 const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
-const MIN_PREVIEW_HEIGHT: Pixels = px(36.);
+const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
+const MIN_OPEN_PREVIEW: Pixels = px(48.);
 
 struct ResizeSidebar;
 struct ResizePreview(usize);
@@ -661,9 +662,10 @@ impl Deck {
             .into_any_element()
     }
 
-    fn preview(&self, p: usize, tab: &Tab, e: &Entry) -> Div {
-        let (icon, color) = mark(e);
+    fn preview_contents(&self, tab: &Tab) -> Div {
+        let entry = tab.preview_index.and_then(|i| tab.entries.get(i));
         let body = match &tab.preview {
+            None if entry.is_none() => text(t!("preview.select_item"), 12., MUTED),
             None => text(t!("preview.loading"), 12., MUTED),
             Some(Err(error)) => text(t!("preview.error", error = error), 12., 0xf3ae89),
             Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., MUTED),
@@ -703,13 +705,8 @@ impl Deck {
             }
         };
         column()
-            .relative()
-            .map(|s| match self.panes[p].preview_height {
-                Some(height) => s.h(height),
-                None => s.h(relative(0.38)).max_h(px(210.)),
-            })
-            .min_h(MIN_PREVIEW_HEIGHT)
-            .bg(rgb(RAIL))
+            .flex_1()
+            .overflow_hidden()
             .child(
                 row()
                     .h(px(31.))
@@ -718,9 +715,12 @@ impl Deck {
                     .flex_shrink_0()
                     .child(glyph("scan-eye", 14., MINT))
                     .child(text(t!("preview.title"), 11., MINT))
-                    .child(div().w(px(1.)).h(px(11.)).bg(rgb(LINE)))
-                    .child(glyph(icon, 13., color))
-                    .child(text(e.name.clone(), 12., INK)),
+                    .when_some(entry, |row, entry| {
+                        let (icon, color) = mark(entry);
+                        row.child(div().w(px(1.)).h(px(11.)).bg(rgb(LINE)))
+                            .child(glyph(icon, 13., color))
+                            .child(text(entry.name.clone(), 12., INK))
+                    }),
             )
             .child(
                 div()
@@ -731,11 +731,58 @@ impl Deck {
                     .pb(px(8.))
                     .child(body),
             )
-            .child(
-                resize_handle(("preview-edge", p), Axis::Vertical)
-                    .inside(HandleEdge::Leading)
-                    .on_drag(ResizePreview(p), |_, _, _, cx| cx.new(|_| EmptyView)),
-            )
+    }
+
+    fn preview(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+        let height = self.panes[p].preview_height;
+        let collapsed = height == PreviewHeight::Collapsed;
+        let bar = row()
+            .id(("preview-edge", p))
+            .role(Role::Button)
+            .focusable()
+            .aria_expanded(!collapsed)
+            .h(PREVIEW_BAR_HEIGHT)
+            .w_full()
+            .flex_shrink_0()
+            .justify_center()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .cursor(CursorStyle::ResizeUpDown)
+            .hover(|s| s.bg(rgb(STRIP)))
+            .aria_label(if collapsed {
+                t!("preview.expand")
+            } else {
+                t!("preview.collapse")
+            })
+            .child(glyph(
+                if collapsed {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                12.,
+                SECOND,
+            ))
+            .on_drag(ResizePreview(p), |_, _, _, cx| cx.new(|_| EmptyView))
+            .on_click(cx.listener(move |d, _, _, cx| {
+                let height = if collapsed {
+                    PreviewHeight::Default
+                } else {
+                    PreviewHeight::Collapsed
+                };
+                d.set_preview_height(p, height, cx);
+            }));
+        column()
+            .bg(rgb(RAIL))
+            .map(|s| match height {
+                PreviewHeight::Collapsed => s.h(PREVIEW_BAR_HEIGHT).flex_shrink_0(),
+                PreviewHeight::Custom(h) => s.h(h).min_h(MIN_OPEN_PREVIEW),
+                PreviewHeight::Default => {
+                    s.h(relative(0.38)).max_h(px(210.)).min_h(MIN_OPEN_PREVIEW)
+                }
+            })
+            .child(bar)
+            .when(!collapsed, |s| s.child(self.preview_contents(tab)))
     }
 
     fn tab_menu(
@@ -955,11 +1002,7 @@ impl Deck {
                     .flex_grow(1.)
                     .child(div().relative().size_full().child(content))
             }))
-            .on_click(cx.listener(move |d, i: &usize, _, cx| {
-                d.panes[p].active = *i;
-                d.focused = p;
-                cx.notify();
-            }));
+            .on_click(cx.listener(move |d, i: &usize, _, cx| d.select_tab(p, *i, cx)));
         let plus = tool(("new-tab", p), "plus", t!("tabs.new"))
             .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
         row()
@@ -1133,25 +1176,23 @@ impl Deck {
                                 el.vertical_scrollbar(&tab.scroll)
                             }),
                     )
-                    .when_some(
-                        tab.preview_index.and_then(|i| tab.entries.get(i)),
-                        |s, e| {
-                            s.on_drag_move(cx.listener(
-                                move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
-                                    if event.drag(cx).0 == p {
-                                        let height = event.bounds.bottom() - event.event.position.y;
-                                        let max_height = (event.bounds.size.height
-                                            - MIN_LIST_HEIGHT)
-                                            .max(MIN_PREVIEW_HEIGHT);
-                                        deck.panes[p].preview_height =
-                                            Some(height.clamp(MIN_PREVIEW_HEIGHT, max_height));
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .child(self.preview(p, tab, e))
+                    .on_drag_move(cx.listener(
+                        move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
+                            if event.drag(cx).0 == p {
+                                let height = event.bounds.bottom() - event.event.position.y
+                                    + PREVIEW_BAR_HEIGHT * 0.5;
+                                let available =
+                                    height.min(event.bounds.size.height - MIN_LIST_HEIGHT);
+                                let height = if available < MIN_OPEN_PREVIEW {
+                                    PreviewHeight::Collapsed
+                                } else {
+                                    PreviewHeight::Custom(available)
+                                };
+                                deck.set_preview_height(p, height, cx);
+                            }
                         },
-                    ),
+                    ))
+                    .child(self.preview(p, tab, cx)),
             )
     }
 

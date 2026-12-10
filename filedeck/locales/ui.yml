@@ -124,6 +124,15 @@ menu:
     zh-CN: "重命名文件夹…"
     en: "Rename Folder…"
 preview:
+  select_item:
+    zh-CN: "单击文件或文件夹以预览"
+    en: "Click a file or folder to preview it"
+  expand:
+    zh-CN: "展开预览"
+    en: "Expand preview"
+  collapse:
+    zh-CN: "收起预览"
+    en: "Collapse preview"
   loading:
     zh-CN: "正在读取…"
     en: "Loading…"

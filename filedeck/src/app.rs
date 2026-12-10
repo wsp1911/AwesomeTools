@@ -56,7 +56,7 @@ pub struct Tab {
     pub scroll: UniformListScrollHandle,
     pub address_scroll: ScrollHandle,
     revision: u64,
-    preview_revision: u64,
+    preview_task: Option<Task<()>>,
     record_visit: bool,
 }
 
@@ -76,17 +76,24 @@ impl Tab {
             scroll: UniformListScrollHandle::new(),
             address_scroll: ScrollHandle::new(),
             revision: 0,
-            preview_revision: 0,
+            preview_task: None,
             record_visit: true,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum PreviewHeight {
+    Default,
+    Custom(Pixels),
+    Collapsed,
 }
 
 pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub tab_scroll: ScrollHandle,
-    pub preview_height: Option<Pixels>,
+    pub preview_height: PreviewHeight,
 }
 impl Pane {
     pub fn tab(&self) -> &Tab {
@@ -191,7 +198,7 @@ impl Deck {
             tabs: vec![tab],
             active: 0,
             tab_scroll: ScrollHandle::new(),
-            preview_height: None,
+            preview_height: PreviewHeight::Collapsed,
         });
         self.load(id, None, cx);
     }
@@ -207,7 +214,11 @@ impl Deck {
             self.add_pane(path, cx);
         }
         self.focused = self.focused.min(layout.count() - 1);
+        let previous_count = self.layout.count();
         self.layout = layout;
+        for p in previous_count.min(layout.count())..previous_count.max(layout.count()) {
+            self.sync_preview(p, cx);
+        }
         cx.notify();
     }
     fn new_tab_path(&mut self) -> PathBuf {
@@ -221,11 +232,23 @@ impl Deck {
         let tab = self.fresh(path);
         let id = tab.id;
         let p = &mut self.panes[pane];
-        p.active = p.tabs.len();
         p.tabs.push(tab);
-        p.tab_scroll.scroll_to_item(p.active);
-        self.focused = pane;
+        let index = p.tabs.len() - 1;
+        p.tab_scroll.scroll_to_item(index);
+        self.select_tab(pane, index, cx);
         self.load(id, None, cx);
+    }
+    pub fn select_tab(&mut self, p: usize, index: usize, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[p];
+        if pane.active != index {
+            let previous = pane.tab_mut();
+            previous.pending_click = None;
+            previous.preview_task = None;
+            pane.active = index;
+            self.sync_preview(p, cx);
+        }
+        self.focused = p;
+        cx.notify();
     }
     pub fn close_tabs(
         &mut self,
@@ -254,6 +277,7 @@ impl Deck {
         p.active = p.active.min(p.tabs.len() - 1);
         p.tab_scroll.scroll_to_item(p.active);
         self.focused = pane;
+        self.sync_preview(pane, cx);
         cx.notify();
     }
     fn persist(&mut self) {
@@ -276,7 +300,7 @@ impl Deck {
         tab.pending_click = None;
         tab.preview_index = None;
         tab.preview = None;
-        tab.preview_revision += 1;
+        tab.preview_task = None;
         let work = cx.background_spawn(async move {
             if let Some(mut entries) = cached {
                 sort.apply(&mut entries);
@@ -377,34 +401,56 @@ impl Deck {
             delay.await;
             let _ = this.update(cx, |deck, cx| {
                 if deck.panes[p].tab().id == id {
-                    deck.preview_entry(p, i, cx);
+                    let tab = deck.panes[p].tab_mut();
+                    tab.preview_task = None;
+                    tab.preview_index = Some(i);
+                    tab.preview = None;
+                    deck.sync_preview(p, cx);
+                    cx.notify();
                 }
             });
         }));
     }
-    fn preview_entry(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
-        let tab = self.panes[p].tab_mut();
-        let Some(entry) = tab.entries.get(i) else {
+    pub fn set_preview_height(&mut self, p: usize, height: PreviewHeight, cx: &mut Context<Self>) {
+        let previous = self.panes[p].preview_height;
+        if previous == height {
+            return;
+        }
+        self.panes[p].preview_height = height;
+        if previous == PreviewHeight::Collapsed || height == PreviewHeight::Collapsed {
+            self.sync_preview(p, cx);
+        }
+        cx.notify();
+    }
+
+    fn sync_preview(&mut self, p: usize, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[p];
+        let visible = p < self.layout.count() && pane.preview_height != PreviewHeight::Collapsed;
+        let tab = pane.tab_mut();
+        if !visible {
+            tab.preview_task = None;
+            return;
+        }
+        if tab.preview.is_some() || tab.preview_task.is_some() {
+            return;
+        }
+        let Some(entry) = tab.preview_index.and_then(|i| tab.entries.get(i)) else {
             return;
         };
         let path = entry.path.clone();
-        tab.preview_index = Some(i);
-        tab.preview = None;
-        tab.preview_revision += 1;
-        let (id, rev) = (tab.id, tab.preview_revision);
-        let work =
-            cx.background_spawn(async move { files::preview(&path).map_err(|e| e.to_string()) });
-        cx.spawn(async move |this, cx| {
-            let preview = work.await;
+        let id = tab.id;
+        // Keeping the task on the tab cancels its pending update when the target changes.
+        tab.preview_task = Some(cx.spawn(async move |this, cx| {
+            let preview = cx
+                .background_spawn(async move { files::preview(&path).map_err(|e| e.to_string()) })
+                .await;
             let _ = this.update(cx, |deck, cx| {
-                if let Some(tab) = deck.tab_by_id(id).filter(|t| t.preview_revision == rev) {
+                if let Some(tab) = deck.tab_by_id(id) {
                     tab.preview = Some(preview);
                     cx.notify();
                 }
             });
-        })
-        .detach();
-        cx.notify();
+        }));
     }
     pub fn activate(&mut self, p: usize, path: PathBuf, dir: bool, cx: &mut Context<Self>) {
         self.focused = p;
