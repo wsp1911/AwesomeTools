@@ -15,6 +15,17 @@ cargo run --release --locked
 
 macOS 需要 Xcode Command Line Tools。Windows 使用 MSVC 工具链、Windows SDK 和 CMake。Linux 需要图形桌面、可用的 Vulkan 驱动和相应的开发库，支持 Wayland 和 X11。各系统的依赖安装步骤见 [GPUI Kit 安装指南](https://gpui-kit.com/docs/installation/)。
 
+## macOS 应用包
+
+在 `filedeck` 目录下运行以下命令，生成适用于当前 Mac 架构的应用包并打开。
+
+```sh
+./scripts/bundle-macos.sh
+open target/FileDeck.app
+```
+
+可将 `target/FileDeck.app` 拖入「应用程序」长期使用。Finder 和 Dock 会显示 FileDeck 图标，直接运行 `cargo run --release` 时 Dock 也会显示同一图标。脚本使用适合本机运行的临时签名（ad hoc）。
+
 ## 使用
 
 - **布局与标签**　单击左侧栏底部的布局图标，在上方浮窗中切换单面板、左右分栏、上下分栏和四分栏。拖动分界线调整比例。每个面板可独立增删标签，切回先前的布局会保留已打开的标签。右键标签可操作其文件夹，或关闭本面板中的该标签、其他标签或右侧标签。

@@ -23,6 +23,8 @@ fn main() {
     gpui_kit::application()
         .with_assets(assets::AllAssets)
         .run(move |cx| {
+            #[cfg(target_os = "macos")]
+            platform::set_standalone_icon();
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| {

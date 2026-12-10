@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x2="0.85" y2="1">
+      <stop stop-color="#294947"/>
+      <stop offset="1" stop-color="#17292D"/>
+    </linearGradient>
+    <linearGradient id="folder" x2="0.45" y2="1">
+      <stop stop-color="#B9F1D7"/>
+      <stop offset="1" stop-color="#6BC4AE"/>
+    </linearGradient>
+  </defs>
+  <rect x="72" y="84" width="880" height="880" rx="200" fill="#102626" opacity=".16"/>
+  <rect x="72" y="72" width="880" height="880" rx="200" fill="url(#tile)"/>
+  <path d="M224 370a56 56 0 0 1 56-56h147q23 0 39 17l47 49h229a58 58 0 0 1 58 58v249a62 62 0 0 1-62 62H286a62 62 0 0 1-62-62Z" fill="url(#folder)"/>
+  <g fill="#244640">
+    <rect x="281" y="457" width="157" height="230" rx="24"/>
+    <rect x="474" y="457" width="267" height="230" rx="24"/>
+  </g>
+  <path d="M521 515h134m-134 58h85" fill="none" stroke="#96DCC4" stroke-width="20" stroke-linecap="round"/>
+</svg>
