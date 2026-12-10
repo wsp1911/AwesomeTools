@@ -5,6 +5,7 @@ use crate::{
     places::SidebarPlace,
 };
 use gpui_kit::{
+    base::{InteractiveElementExt as _, Tab as TabButton, Tabs},
     component::{
         Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
@@ -15,7 +16,6 @@ use gpui_kit::{
         resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle, v_resizable},
         scroll::{ScrollableElement, ScrollableMask},
         switch::Switch,
-        tab::{Tab as TabButton, TabBar},
     },
     prelude::*,
     *,
@@ -947,24 +947,19 @@ impl Deck {
         let active = p == self.focused;
         let current = pane.active;
         const MAX_TAB_WIDTH: Pixels = px(180.);
-        // A small underline TabBar inserts this gap between its tab wrappers.
         const TAB_GAP: Pixels = px(12.);
         let count = pane.tabs.len() as f32;
         let strip_width = MAX_TAB_WIDTH * count + TAB_GAP * (count - 1.);
         let top_right = self.layout.columns() - 1;
-        let tabs = TabBar::new(("tabs", p))
-            .small()
-            .underline()
-            .context_menu({
-                let owner = cx.entity();
-                move |index, menu, _, cx| Self::tab_menu(&owner, p, index, menu, cx)
-            })
+        let strip = row()
+            .id(("tab-scroll", p))
+            .size_full()
+            .gap(TAB_GAP)
+            .overflow_x_scroll()
+            .lock_scroll_axis()
             .track_scroll(&pane.tab_scroll)
-            .last_empty_space(div().absolute())
-            .w_full()
-            .max_width(MAX_TAB_WIDTH)
-            .selected_index(current)
             .children(pane.tabs.iter().enumerate().map(|(index, t)| {
+                let selected = index == current;
                 let name = files::label(&t.path);
                 let content = row()
                     .absolute()
@@ -994,15 +989,49 @@ impl Deck {
                                 .child(close),
                         )
                     });
-                TabButton::new()
+                let owner = cx.entity();
+                TabButton::new(("file-tab", t.id))
                     .group("file-tab")
-                    .aria_label(name)
+                    .selected(selected)
+                    .accessibility_label(name)
+                    .set_position(index + 1, pane.tabs.len())
+                    .relative()
+                    .h_full()
                     .flex_basis(px(72.))
                     .min_w(px(72.))
+                    .max_w(MAX_TAB_WIDTH)
                     .flex_grow(1.)
-                    .child(div().relative().size_full().child(content))
-            }))
-            .on_click(cx.listener(move |d, i: &usize, _, cx| d.select_tab(p, *i, cx)));
+                    .cursor_pointer()
+                    .text_sm()
+                    .focus_visible(|s| s.border_1().border_color(rgb(MUTED)))
+                    .text_color(rgb(if selected { INK } else { SECOND }))
+                    .hover(|s| s.text_color(rgb(INK)))
+                    .child(content)
+                    .when(selected, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(if active { 2. } else { 1. }))
+                                .bg(rgb(if active { MINT } else { MUTED })),
+                        )
+                    })
+                    .on_click(cx.listener(move |d, _, _, cx| {
+                        d.panes[p].tab_scroll.scroll_to_item(index);
+                        d.select_tab(p, index, cx);
+                    }))
+                    .context_menu(move |menu, _, cx| Self::tab_menu(&owner, p, index, menu, cx))
+            }));
+        let tabs = Tabs::new(("tabs", p))
+            .relative()
+            .w(strip_width)
+            .min_w_0()
+            .h(px(30.))
+            .overflow_hidden()
+            .child(strip)
+            .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
         let plus = tool(("new-tab", p), "plus", t!("tabs.new"))
             .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
         row()
@@ -1010,13 +1039,8 @@ impl Deck {
             .flex_shrink_0()
             .min_w_0()
             .bg(rgb(RAIL))
-            .child(
-                div()
-                    .w(px(3.))
-                    .h_full()
-                    .bg(rgb(if active { MINT } else { LINE })),
-            )
-            .child(div().w(strip_width).min_w_0().overflow_hidden().child(tabs))
+            .pl(px(6.))
+            .child(tabs)
             .child(div().flex_shrink_0().px(px(2.)).child(plus))
             .when(
                 cfg!(any(target_os = "macos", windows)) && p <= top_right,
