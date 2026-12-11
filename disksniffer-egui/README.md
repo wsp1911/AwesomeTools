@@ -2,6 +2,12 @@
 
 DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界面用 [egui](https://github.com/emilk/egui)/eframe 直接画在 GPU 上，没有 webview、没有 JS 运行时。
 
+## 快速开始
+
+1. 在本目录执行 `cargo run --release --locked` 打开窗口。请保留仓库中的 `../shared/disksniffer-core/`。
+2. 将文件夹拖进窗口，或输入目录路径并回车。扫描后点击树图中的文件夹查看内部占用，按 `Backspace` 返回上级。
+3. 在侧栏查看最大文件和文件类型分布。右键点击树图中的文件，可在系统文件管理器中定位或复制完整路径。
+
 ## 和 Tauri 版的区别
 
 | | Tauri 版（[`disksniffer`](../disksniffer)） | egui 版（本目录） |
@@ -24,20 +30,6 @@ DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界�
 - **实时进度**：扫描过程中显示文件数、目录数、累计字节与当前路径，可随时停止（`Esc`）。
 - **拖拽扫描**：把文件夹拖进窗口即可开始扫描；也可以在顶栏直接输入路径回车。
 
-## 架构
-
-    src/
-      layout.rs   # squarified treemap + 多层布局 + 命中测试（含单元测试）
-      app.rs      # eframe App：扫描线程、进度、面包屑、绘制、交互
-      fsops.rs    # 用系统 shell 打开/定位（第三方默认文件管理器可以接管）
-      theme.rs    # 按文件类型配色
-      format.rs   # 字节/计数/百分比/耗时格式化
-      main.rs     # run_native 入口，设置窗口图标
-    assets/       # 图标美术资源：icon.png（窗口图标源）、icon.ico（exe 图标资源）
-    build.rs      # 解码 icon.png 供 IconData，并把 icon.ico 编成 exe 的 ID 1 图标资源
-
-因为 egui 是立即模式，每帧都重画。布局结果按「聚焦节点 + 像素尺寸」缓存，只有下钻或窗口尺寸变化时才重新计算；一帧内最多画 220 个块（一级层面超出部分聚合成「其他 N 项」）。
-
 ## 构建
 
     cargo build --release
@@ -56,3 +48,17 @@ DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界�
     cargo test
 
 覆盖布局与格式化：面积守恒、边界、嵌套不越界、标题条不被覆盖、缝隙吸附、绘制顺序无关性、退化输入等。
+
+## 架构
+
+    src/
+      layout.rs   # squarified treemap + 多层布局 + 命中测试（含单元测试）
+      app.rs      # eframe App：扫描线程、进度、面包屑、绘制、交互
+      fsops.rs    # 用系统 shell 打开/定位（第三方默认文件管理器可以接管）
+      theme.rs    # 按文件类型配色
+      format.rs   # 字节/计数/百分比/耗时格式化
+      main.rs     # run_native 入口，设置窗口图标
+    assets/       # 图标美术资源：icon.png（窗口图标源）、icon.ico（exe 图标资源）
+    build.rs      # 解码 icon.png 供 IconData，并把 icon.ico 编成 exe 的 ID 1 图标资源
+
+因为 egui 是立即模式，每帧都重画。布局结果按「聚焦节点 + 像素尺寸」缓存，只有下钻或窗口尺寸变化时才重新计算；一帧内最多画 220 个块（一级层面超出部分聚合成「其他 N 项」）。

@@ -1,80 +1,56 @@
 # AwesomeTools
 
-一组自己写、自己用的小工具集合。每个工具都是独立可运行的程序，独立版本号、独立发布。
+AwesomeTools 是一组独立运行、独立发布的桌面工具和浏览器扩展。按下面的使用场景选择工具，点击名称可查看操作说明、快捷键和平台要求。
 
-## 工具
+## 工具与用法
 
-| 工具 | 说明 | 技术栈 | 版本 |
-| --- | --- | --- | --- |
-| [DiskSniffer](./disksniffer) | 磁盘空间扫描与树图可视化，SpaceSniffer 的替代品 | Tauri 2（Rust）+ React 19 + TypeScript | 0.1.0 |
-| [DiskSniffer (egui)](./disksniffer-egui) | 同一套扫描内核的纯 Rust 版本，无 webview | Rust + egui 0.37 | 0.1.0 |
-| [FileDeck](./filedeck) | 多面板、多标签文件管理器，支持目录和文本预览 | Rust + GPUI Kit 0.13 | 0.1.0 |
-| [Clipboard](./clipboard) | 剪贴板历史：托盘常驻、全局热键、置顶与超限淘汰 | Rust + GPUI 0.2 | 0.1.0 |
-| [Payroll](./payroll) | 每月工资/五险一金/扣税/到手记账，按滚动区间（默认近一年）合计 | Rust + CPUI 0.1 | 0.1.0 |
-| [Repoman](./repoman) | 仓库管家：按组管理本地 Git 克隆，组内或单个快进更新 | Rust + CPUI 0.1 | 0.1.0 |
-| [VideoSeek](./videoskip) | Chrome 扩展：Shift + 方向键按步长跳转、输入时间点跳转 | Chrome Extension MV3 + JavaScript | 0.1.0 |
+| 工具 | 适合做什么 | 第一次使用 |
+| --- | --- | --- |
+| [DiskSniffer](disksniffer/README.md) | 用树图查看磁盘实际占用，通过列表或全树搜索定位大文件 | 把文件夹拖进窗口，点击大色块逐层查看，在右键菜单中定位文件。 |
+| [DiskSniffer（egui）](disksniffer-egui/README.md) | 使用同一扫描内核，通过纯 Rust 桌面界面浏览树图 | 输入目录路径并回车，查看侧栏的最大文件排行，按 Backspace 返回上级。 |
+| [FileDeck](filedeck/README.md) | 在多个面板和标签页之间浏览、预览和复制文件 | 在左右面板打开源目录和目标目录，选中文件后复制，切换到目标面板粘贴。 |
+| [Clipboard](clipboard/README.md) | 在 Windows 托盘保存和置顶复制过的文本 | 复制几段文字，按 Ctrl+Shift+V 打开历史，选中一条按 Enter，再到目标窗口粘贴。 |
+| [Payroll 工资单](payroll/README.md) | 记录每月工资、五险一金和扣税，查看滚动区间的到手合计 | 到手金额留空即可自动计算，填好月份和金额后回车保存。 |
+| [Repoman 仓库管家](repoman/README.md) | 按组管理本地 Git 克隆，查看远端变化并快进更新 | 添加已有克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |
+| [VideoSeek](videoskip/README.md) | 在 Chrome 的 HTML5 视频中按步长或时间点跳转 | 按 Shift+→ 前进一个步长（默认 30 秒），或按 Shift+G 输入 `1:30` 跳到 1 分 30 秒处。 |
 
-## 目录约定
+## 获取与运行
 
-```
-AwesomeTools/
-  README.md          # 本文件：工具索引
-  .gitignore
-  shared/            # 被多个工具共用的 crate
-    disksniffer-core/   # 扫描器 + 节点池（两个 DiskSniffer 都用它）
-  disksniffer/       # 每个工具一个顶层目录
-    README.md        # 该工具自己的说明：功能、构建、校验
-    package.json
-    src-tauri/
-  disksniffer-egui/
-    README.md
-  filedeck/
-    README.md
-  clipboard/
-    README.md
-  payroll/
-    README.md
-  repoman/
-    README.md
-  videoskip/         # 浏览器扩展，无需构建
-    README.md
-  <下一个工具>/
+可在 [GitHub Releases](https://github.com/wsp1911/AwesomeTools/releases) 按工具名和版本查找发布产物。也可以从源码运行。以下示例均从仓库根目录开始。
+
+**Rust 桌面工具**使用 Cargo 启动。例如运行 FileDeck，可执行以下命令。首次构建所需的系统依赖见 [FileDeck 运行说明](filedeck/README.md#运行)。
+
+```sh
+cd filedeck
+cargo run --release --locked
 ```
 
-新增工具时：
+进入以下任一目录，也可用 `cargo run --release --locked` 启动对应工具： `clipboard/`（Windows）、`disksniffer-egui/`、`payroll/` 和 `repoman/`。Repoman 还需要在 PATH 中能找到 `git`。
 
-1. 在仓库根目录建同名目录，尽量**自包含**：单独把这个目录拷出去也能构建运行。
-2. 目录内放自己的 README，写清功能、构建方式、校验命令。
-3. 把新工具登记到上面的表格里。
-4. 不要跨工具共享代码，除非确有需要（真需要时放 `shared/` 并在 README 说明）。目前只有 `shared/disksniffer-core` 一处共享：它是 DiskSniffer 的扫描内核，被 Tauri 版和 egui 版同时 path 依赖。因此这两个工具不能只拷自己的目录。
+**DiskSniffer 的 Tauri 版**需要 Rust、Node.js、npm 和当前系统的 Tauri 桌面构建依赖。保留完整仓库目录，以便 Cargo 找到两个版本共用的扫描内核。
 
-## 版本管理
-
-每个工具**独立**演进版本，仓库整体不打版本号，也不使用同一个版本号串起所有工具。
-
-- 版本号写在工具自己的清单文件里，遵循语义化版本：
-  - Node 侧：`package.json` 的 `version`
-  - Rust 侧：`Cargo.toml` 的 `package.version`
-  - 浏览器扩展：`manifest.json` 的 `version`
-  - Tauri 还需同步 `tauri.conf.json` 的 `version`（三处必须一致）
-- 发布用带工具名前缀的 tag，格式 `<tool>/v<major>.<minor>.<patch>`：
-
-```bash
-git tag disksniffer-egui/v0.1.0
-git push origin main
-git push origin disksniffer-egui/v0.1.0
+```sh
+cd disksniffer
+npm ci
+npm run tauri dev
 ```
 
-- GitHub Release 基于该 tag 建立，标题写工具名 + 版本（例如 `DiskSniffer egui v0.1.0`），安装包等产物挂在该 Release 下。
-- 只改一个工具时，不要顺手动别的工具的版本号。
+**VideoSeek** 可直接加载。在 Chrome 打开 `chrome://extensions`，启用「开发者模式」，点击「加载已解压的扩展程序」并选择仓库中的 `videoskip/` 目录。打开或刷新视频页面即可使用。
 
-### 发版检查清单
+## 开发指南
 
-1. 三处版本号（或 Rust 项目对应清单）改成同一个新版本。
-2. 跑一遍该工具 README 里列出的校验命令，全绿再发。
-3. `git commit` → `git tag <tool>/vX.Y.Z` → 推送分支与 tag。
-4. 构建产物并上传到对应 Release。
+每个工具在自己的目录中构建和校验。根目录没有统一的 Cargo 工作区或 npm 项目。下表命令均在对应目录内执行。
+
+| 修改范围 | 开发与校验 |
+| --- | --- |
+| FileDeck | 在 `filedeck/` 中让 rustup 读取固定工具链。运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。 |
+| Clipboard、Payroll、Repoman | 运行 `cargo test` 和 `cargo clippy --all-targets`。Payroll 与 Repoman 还可运行 `cargo run --example preview` 生成界面预览。 |
+| DiskSniffer（Tauri） | 安装 npm 依赖后，运行 `npm run check:rust` 检查内核与后端，`npm run check:treemap` 检查布局，`npm run build` 检查类型并构建前端。桌面打包使用 `npm run tauri build`。 |
+| DiskSniffer（egui）及共享内核 | 在 `disksniffer-egui/` 运行 `cargo test` 检查原生界面逻辑。修改 `shared/disksniffer-core/` 时也要验证 Tauri 版，两者都通过相对路径引用该 crate。 |
+| VideoSeek | 在 `videoskip/` 运行 `node tests/time-check.mjs`。改动扩展后，在扩展管理页重新加载，再刷新视频页面验证按键。 |
+
+仓库结构、新增工具、版本发布和 AI 协作约定见 [AGENTS.md](AGENTS.md)。
 
 ## 许可
 
-[MIT](./LICENSE) © 2026 wsp1911
+[MIT](LICENSE) © 2026 wsp1911

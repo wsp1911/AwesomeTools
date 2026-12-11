@@ -2,7 +2,11 @@
 
 批量更新本地克隆的 Git 仓库：把仓库按组列出来，一键对整组（或单个）做 `fetch` + 快进合并。界面用 [CPUI](https://crates.io/crates/cpui) 0.1 绘制：纯 CPU 渲染的即时模式 Rust 原生 UI，没有 webview，也不用 GPU。
 
-原来的做法是一个 `update-repos.sh`，仓库名单硬编码在脚本里，加减仓库都要改脚本。这个工具把名单搬到一个 JSON 文件里，用界面增删改。
+## 快速开始
+
+1. 确认终端能运行 `git --version`，然后在本目录执行 `cargo run --release --locked`。
+2. 点击「添加仓库」，选择已有本地克隆的目录，确认远程和分支。管理多个项目时可建立分组。
+3. 点击仓库行的「刷新远端」获取最新的落后数。确认要同步后，点击「更新」执行快进更新。组头的更新按钮会处理整组仓库。失败时可从底栏「日志」查看 Git 的输出。
 
 ## 功能
 
@@ -18,33 +22,7 @@
 - **代理跟着系统走**：窗口进程（从 Finder / Dock / 资源管理器启动）拿不到 shell 里的 `https_proxy`，于是启动时按顺序找：git 配置里的 `http.proxy`（有就不插手）→ 环境变量 → 系统代理设置（macOS `scutil --proxy`、Windows 注册表、GNOME `gsettings`），找到的地址以 `-c http.proxy=…` 传给 git，只作用于这次调用，不改你的 git 配置。日志第一行会写清楚用的是哪个代理、从哪来，直连失败的错误里也会追加「本次没有走代理」的提示——挂在墙后的 github 直连要卡 75 秒才报错，以前只看这个错误根本猜不到原因。
 - **本地落盘**：名单存在应用数据目录的 `repos.json`，先写临时文件再 `rename`，写一半被打断不会截断原文件；文件损坏或缺失时从空表开始，只在底栏提示，不会卡启动。
 
-## 架构
-
-    src/
-      model.rs     # Group/Repo/Config：分组增删改名、按 canonicalize 去重的添加、分组视图、~ 展开、原子保存与加载、坏文件修复（含单元测试）
-      git.rs       # detect（识别分支与远程）、inspect（状态）、fetch（只拉远端索引）、update（fetch/checkout/ff-merge/stash）、trash、reveal（含集成测试，用临时 bare origin + clone 跑真实 git）
-      proxy.rs     # 替窗口进程找代理：git 配置 → 环境变量 → 系统设置，解析 macOS scutil 与 Windows 注册表（含单元测试）
-      update.rs    # Runner：4 个 worker 线程跑一个批次的作业（Update / Fetch / Inspect），事件经 mpsc 回主线程并唤醒重绘（含单元测试）
-      app.rs       # RepoMan：状态 + Action + 每帧流程 + 各对话框表单与提交逻辑（含单元测试）
-      logs.rs      # 落盘的运行日志：tab 分隔的一行一条、两文件轮转、读回尾部（含单元测试）
-      view.rs      # 头部（搜索/检查状态/刷新远端/更新全部/添加仓库/新建分组）、分组卡片与仓库行、底栏（进度/存储路径/打开日志）、6 个对话框
-      icon.rs      # 应用图标：按几何绘制成 RGBA（含单元测试），没有任何二进制图标资源
-      lib.rs       # 上面这些模块作为库导出，测试与离屏预览都能直接构建界面
-      main.rs      # 只负责建窗口：Options::new("仓库管家").icon(..) + cpui::run
-    build.rs       # Windows：由 src/icon.rs 生成多尺寸 .ico，编成 exe 的 ID 1 图标资源
-    scripts/
-      bundle-macos.sh  # 打成 target/Repoman.app：Info.plist + .icns + release 二进制
-    examples/
-      preview.rs   # 离屏渲染窗口成 PNG（含 940×620 最小窗口），不开窗也能看布局
-      icon.rs      # 把图标画成 PNG（.iconset 与单张预览）
-
-三个关键设计：
-
-1. **界面线程不碰 git**。点「更新」只是往 `Runner` 里塞作业；worker 线程跑 git 命令，把 `Started / Line / Updated / Fetched / Inspected / Done` 事件经 mpsc 送回，主线程 `drain` 后改状态再重绘。所以批量更新时窗口不卡，进度是实时的。
-2. **一次只有一批在跑**。批次运行期间的点击会排进 `pending` 队列，等这一批结束后自动接着跑，避免同一目录被两个 `git` 进程同时改。
-3. **状态与「上次更新」分开存**。`repos.json` 只存用户意图（路径、远程、分支、暂存开关、上次成功更新的时间）；分支、脏、落后多少这类实时状态每帧从内存里的 `HashMap<u64, View>` 取，重启后重新检查一遍。
-
-存储位置（同一目录下）：
+## 数据位置
 
 | 平台 | 名单 | 日志 |
 | --- | --- | --- |
@@ -116,3 +94,29 @@ macOS 想在 Dock / Finder 里看到图标，必须打成 app bundle（直接跑
 - **不做定时更新**，也没有托盘常驻；想定时可以用 cron 调 `git` 或者自己包一层。
 - **认证与代理交给 git 自己**：所有命令带 `GIT_TERMINAL_PROMPT=0`，需要输密码 / touch 确认时会失败而不是卡住；私有仓库请用 SSH key 或 git credential helper，需要代理请配 git 的配置，界面里没有这些设置。
 - **不显示 diff**，也不支持多选批量移除；批量操作只按组来。
+
+## 架构
+
+    src/
+      model.rs     # Group/Repo/Config：分组增删改名、按 canonicalize 去重的添加、分组视图、~ 展开、原子保存与加载、坏文件修复（含单元测试）
+      git.rs       # detect（识别分支与远程）、inspect（状态）、fetch（只拉远端索引）、update（fetch/checkout/ff-merge/stash）、trash、reveal（含集成测试，用临时 bare origin + clone 跑真实 git）
+      proxy.rs     # 替窗口进程找代理：git 配置 → 环境变量 → 系统设置，解析 macOS scutil 与 Windows 注册表（含单元测试）
+      update.rs    # Runner：4 个 worker 线程跑一个批次的作业（Update / Fetch / Inspect），事件经 mpsc 回主线程并唤醒重绘（含单元测试）
+      app.rs       # RepoMan：状态 + Action + 每帧流程 + 各对话框表单与提交逻辑（含单元测试）
+      logs.rs      # 落盘的运行日志：tab 分隔的一行一条、两文件轮转、读回尾部（含单元测试）
+      view.rs      # 头部（搜索/检查状态/刷新远端/更新全部/添加仓库/新建分组）、分组卡片与仓库行、底栏（进度/存储路径/打开日志）、6 个对话框
+      icon.rs      # 应用图标：按几何绘制成 RGBA（含单元测试），没有任何二进制图标资源
+      lib.rs       # 上面这些模块作为库导出，测试与离屏预览都能直接构建界面
+      main.rs      # 只负责建窗口：Options::new("仓库管家").icon(..) + cpui::run
+    build.rs       # Windows：由 src/icon.rs 生成多尺寸 .ico，编成 exe 的 ID 1 图标资源
+    scripts/
+      bundle-macos.sh  # 打成 target/Repoman.app：Info.plist + .icns + release 二进制
+    examples/
+      preview.rs   # 离屏渲染窗口成 PNG（含 940×620 最小窗口），不开窗也能看布局
+      icon.rs      # 把图标画成 PNG（.iconset 与单张预览）
+
+三个关键设计：
+
+1. **界面线程不碰 git**。点「更新」只是往 `Runner` 里塞作业；worker 线程跑 git 命令，把 `Started / Line / Updated / Fetched / Inspected / Done` 事件经 mpsc 送回，主线程 `drain` 后改状态再重绘。所以批量更新时窗口不卡，进度是实时的。
+2. **一次只有一批在跑**。批次运行期间的点击会排进 `pending` 队列，等这一批结束后自动接着跑，避免同一目录被两个 `git` 进程同时改。
+3. **状态与「上次更新」分开存**。`repos.json` 只存用户意图（路径、远程、分支、暂存开关、上次成功更新的时间）；分支、脏、落后多少这类实时状态每帧从内存里的 `HashMap<u64, View>` 取，重启后重新检查一遍。

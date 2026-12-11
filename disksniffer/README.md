@@ -2,6 +2,12 @@
 
 一个 SpaceSniffer 风格的磁盘空间分析与可视化工具，基于 **Tauri 2（Rust）+ React 19 + TypeScript**。
 
+## 快速开始
+
+1. 打开 DiskSniffer，或按下方开发命令启动桌面窗口。把要分析的文件夹拖进窗口，等待扫描完成。
+2. 从树图中面积最大的色块开始，点击文件夹逐层查看占用。按 `Backspace` 返回上级，也可切换到列表排序，或按名称搜索整棵目录树。
+3. 找到文件后，可从右键菜单在文件管理器中定位。选择移到回收站时，确认框会让你再次核对目标。
+
 ## 功能
 
 - **并行扫描**：Rust 端用 rayon 递归并发遍历目录，Windows 走 `GetFileInformationByHandleEx` 批量枚举（一次拿到占用空间 + 文件 ID），自动跳过符号链接/联接点以避免重复计数与死循环。
@@ -14,27 +20,9 @@
 - **实时进度**：扫描过程中持续推送文件数、目录数、累计字节与当前路径，可随时停止。
 - **拖拽扫描**：把文件夹拖进窗口即可开始扫描。
 
-## 架构
-
-后端不把整棵树序列化给前端。扫描结果被打包成定长记录（每个节点 40 字节：名字偏移、父子/兄弟指针、大小、类型标记），名字全部塞进一条共享的字符串区，然后写入临时文件并用 mmap 映射回来，进程堆里不再保留整棵树 —— 只有查询到某个节点时才把对应页读进内存：
-
-    src-tauri/src/
-      scan.rs   # 并行目录遍历 + 文件类型分类 + 路径规范化
-      tree.rs   # 节点池（落盘 + mmap）、分页/搜索/统计/回收站删除
-      fsops.rs  # 在资源管理器中定位与打开
-      lib.rs    # Tauri 命令与 scan:progress / scan:done 事件
-
-前端按需分页拉取数据（当前目录的子项 + 若干层嵌套），因此百万级文件的目录也能流畅渲染：
-
-    src/
-      lib/treemap.ts    # squarified treemap + 多层布局
-      lib/api.ts        # invoke 封装
-      components/       # Treemap / ListView / Sidebar / Toolbar ...
-      App.tsx           # 状态机与事件编排
-
 ## 开发
 
-    npm install
+    npm ci
     npm run tauri dev      # 开发模式（会启动 vite dev server）
     npm run tauri build    # 打包安装程序
 
@@ -63,3 +51,22 @@
   - 不包含 $MFT、$LogFile 等 NTFS 元数据，因此结果可能略小于资源管理器显示的“已用空间”。
 - 没有权限的目录会被跳过并计入“无法访问”。
 - “移到回收站”调用系统回收站，删除前会二次确认，可从回收站还原。
+
+## 架构
+
+后端不把整棵树序列化给前端。扫描结果被打包成定长记录（每个节点 40 字节：名字偏移、父子/兄弟指针、大小、类型标记），名字全部塞进一条共享的字符串区，然后写入临时文件并用 mmap 映射回来，进程堆里不再保留整棵树 —— 只有查询到某个节点时才把对应页读进内存：
+
+    ../shared/disksniffer-core/src/
+      scan.rs   # 并行目录遍历 + 文件类型分类 + 路径规范化
+      tree.rs   # 节点池（落盘 + mmap）、分页/搜索/统计/回收站删除
+    src-tauri/src/
+      fsops.rs  # 在资源管理器中定位与打开
+      lib.rs    # Tauri 命令与 scan:progress / scan:done 事件
+
+前端按需分页拉取数据（当前目录的子项 + 若干层嵌套），因此百万级文件的目录也能流畅渲染：
+
+    src/
+      lib/treemap.ts    # squarified treemap + 多层布局
+      lib/api.ts        # invoke 封装
+      components/       # Treemap / ListView / Sidebar / Toolbar ...
+      App.tsx           # 状态机与事件编排

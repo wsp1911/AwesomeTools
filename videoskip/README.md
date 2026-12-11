@@ -57,7 +57,9 @@
 
 ## 校验
 
-    node --check time.js content.js popup.js
+    node --check time.js
+    node --check content.js
+    node --check popup.js
     node tests/time-check.mjs
     node -e "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8'))"
 
