@@ -176,6 +176,12 @@ preview:
   error:
     zh-CN: "读取失败：%{error}"
     en: "Could not read preview: %{error}"
+  image_too_large:
+    zh-CN: "图片超出预览大小限制"
+    en: "Image exceeds the preview size limit"
+  invalid_image:
+    zh-CN: "无法解码此图片"
+    en: "Could not decode this image"
   unsupported:
     zh-CN: "此文件类型暂不支持预览"
     en: "No preview available for this file type"
@@ -191,9 +197,6 @@ preview:
   folder_limit:
     zh-CN: "仅显示前 32 项"
     en: "Showing the first 32 items"
-  title:
-    zh-CN: "预览"
-    en: "Preview"
 tabs:
   duplicate:
     zh-CN: "复制标签页"

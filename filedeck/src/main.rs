@@ -5,6 +5,7 @@ rust_i18n::i18n!("locales", fallback = "zh-CN");
 mod app;
 mod config;
 mod files;
+mod image_preview;
 mod places;
 mod platform;
 mod theme;

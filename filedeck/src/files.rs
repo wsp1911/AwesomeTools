@@ -132,6 +132,7 @@ pub fn modified(time: SystemTime) -> (String, usize, String) {
 pub enum Preview {
     Folder(Vec<(String, bool)>, bool),
     Text(String, bool),
+    Image(std::sync::Arc<gpui_kit::RenderImage>),
     Unsupported,
 }
 
@@ -152,6 +153,11 @@ pub fn preview(path: &Path) -> io::Result<Preview> {
     }
     if !meta.is_file() {
         return Ok(Preview::Unsupported);
+    }
+    if let Some(ext) = path.extension().and_then(OsStr::to_str)
+        && crate::image_preview::supported(ext)
+    {
+        return crate::image_preview::load(path, meta.len()).map(Preview::Image);
     }
     const LIMIT: usize = 16 * 1024;
     let mut bytes = Vec::new();
@@ -255,6 +261,51 @@ mod tests {
         assert!(paste(&src, &dst).is_err());
         assert_eq!(fs::read(dst.join("src/a")).unwrap(), b"first");
         assert!(child_path(&dst, "../escape").is_err());
+    }
+
+    #[test]
+    fn raster_preview_scales_to_fit_and_preserves_color_and_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.PNG");
+        image::RgbaImage::from_pixel(2048, 128, image::Rgba([255, 0, 0, 128]))
+            .save(&path)
+            .unwrap();
+        let Preview::Image(image) = preview(&path).unwrap() else {
+            panic!("expected image preview");
+        };
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (1536, 96));
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn svg_previews_as_an_image_with_its_original_aspect_ratio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("art.svg");
+        fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1"><rect width="2" height="1" fill="red"/></svg>"#).unwrap();
+        let Preview::Image(image) = preview(&path).unwrap() else {
+            panic!("expected SVG preview");
+        };
+        assert_eq!(image.size(0).width.0, 2 * image.size(0).height.0);
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn invalid_or_oversized_images_report_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        fs::write(&path, "broken image").unwrap();
+        assert!(preview(&path).is_err());
+
+        let path = dir.path().join("large.png");
+        image::RgbaImage::new(1, 1).save(&path).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(64 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(preview(&path).is_err());
     }
 
     #[test]

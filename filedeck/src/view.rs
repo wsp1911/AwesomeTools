@@ -129,7 +129,7 @@ fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
         "RS" | "JS" | "TS" | "PY" | "HTML" | "CSS" | "JSON" | "TOML" | "YAML" | "SH" => {
             ("file-code", colors.code)
         }
-        "PNG" | "JPEG" | "JPG" | "GIF" | "SVG" | "WEBP" => ("file-image", colors.image),
+        ext if crate::image_preview::supported(ext) => ("file-image", colors.image),
         "ZIP" | "GZ" | "TAR" | "7Z" => ("file-archive", colors.folder),
         "MD" | "TXT" | "RTF" => ("file-text", colors.document),
         _ => ("file", colors.secondary),
@@ -704,14 +704,27 @@ impl Deck {
             .into_any_element()
     }
 
-    fn preview_contents(&self, tab: &Tab) -> Div {
+    fn preview_contents(&self, tab: &Tab) -> impl IntoElement {
         let colors = self.palette;
-        let entry = tab.preview_index.and_then(|i| tab.entries.get(i));
         let body = match &tab.preview {
-            None if entry.is_none() => text(t!("preview.select_item"), 12., colors.muted),
+            None if tab.preview_index.is_none() => {
+                text(t!("preview.select_item"), 12., colors.muted)
+            }
             None => text(t!("preview.loading"), 12., colors.muted),
             Some(Err(error)) => text(t!("preview.error", error = error), 12., colors.error),
             Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., colors.muted),
+            Some(Ok(Preview::Image(image))) => div()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(
+                    img(image.clone())
+                        .size_full()
+                        .min_h_0()
+                        .max_h_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
             Some(Ok(Preview::Text(s, clipped))) => column()
                 .child(if s.is_empty() {
                     text(t!("preview.empty_file"), 12., colors.muted)
@@ -747,33 +760,17 @@ impl Deck {
                 })
             }
         };
-        column()
+        div()
+            .id(("preview", tab.id))
             .flex_1()
-            .overflow_hidden()
-            .child(
-                row()
-                    .h(px(31.))
-                    .px(px(12.))
-                    .gap(px(7.))
-                    .flex_shrink_0()
-                    .child(glyph("scan-eye", 14., colors.accent))
-                    .child(text(t!("preview.title"), 11., colors.accent))
-                    .when_some(entry, |row, entry| {
-                        let (icon, color) = mark(entry, colors);
-                        row.child(div().w(px(1.)).h(px(11.)).bg(colors.line))
-                            .child(glyph(icon, 13., color))
-                            .child(text(entry.name.clone(), 12., colors.ink))
-                    }),
-            )
-            .child(
-                div()
-                    .id(("preview", tab.id))
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px(px(13.))
-                    .pb(px(8.))
-                    .child(body),
-            )
+            .min_h_0()
+            .map(|s| match tab.preview {
+                Some(Ok(Preview::Image(_))) => s.flex().overflow_hidden(),
+                _ => s.overflow_y_scroll(),
+            })
+            .px(px(13.))
+            .pb(px(8.))
+            .child(body)
     }
 
     fn preview(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
