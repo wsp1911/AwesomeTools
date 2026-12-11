@@ -44,6 +44,63 @@ pub fn double_click_interval() -> Duration {
 }
 
 #[cfg(target_os = "macos")]
+pub fn open_in_terminal(path: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.Terminal", "."])
+        .current_dir(path)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(t!("error.terminal")))
+    }
+}
+
+#[cfg(windows)]
+pub fn open_in_terminal(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+    let windows =
+        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other(t!("error.terminal")))?;
+    let powershell = Path::new(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    std::process::Command::new(powershell)
+        .args(["-NoLogo", "-NoProfile"])
+        .current_dir(path)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn open_in_terminal(path: &Path) -> io::Result<()> {
+    use std::process::Command;
+
+    for (program, directory_flag) in [
+        ("xdg-terminal-exec", None),
+        ("x-terminal-emulator", None),
+        ("gnome-terminal", Some("--working-directory")),
+        ("konsole", Some("--workdir")),
+        ("xterm", None),
+    ] {
+        let mut command = Command::new(program);
+        command.current_dir(path);
+        if let Some(flag) = directory_flag {
+            command.arg(flag).arg(path);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other(t!("error.terminal")))
+}
+
+#[cfg(target_os = "macos")]
 pub fn open_with(path: &Path) -> io::Result<()> {
     use std::process::Command;
     let choice = Command::new("/usr/bin/osascript").args(["-e",

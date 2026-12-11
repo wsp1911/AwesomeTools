@@ -118,6 +118,12 @@ struct PathMenu<'a> {
 }
 
 impl PathMenu<'_> {
+    fn open_in_terminal(&self) -> PopupMenuItem {
+        self.item(t!("menu.open_in_terminal"), |d, path, _, cx| {
+            d.open_in_terminal(path, cx)
+        })
+    }
+
     fn item(
         &self,
         label: impl Into<SharedString>,
@@ -655,10 +661,10 @@ impl Deck {
                 menu.item(target.item(t!("menu.open"), move |d, path, _, cx| {
                     d.activate(p, path, dir, cx)
                 }))
-                .when(!dir, |menu| {
-                    menu.item(
-                        target.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx)),
-                    )
+                .item(if dir {
+                    target.open_in_terminal()
+                } else {
+                    target.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx))
                 })
                 .separator()
                 .item(target.item(t!("menu.copy"), |d, path, _, cx| d.copy(path, cx)))
@@ -842,6 +848,7 @@ impl Deck {
             path,
         };
         menu.separator()
+            .item(target.open_in_terminal())
             .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| d.copy(path, cx)))
             .item(target.item(t!("menu.copy_path"), |d, path, _, cx| {
                 d.copy_path(&path, cx)

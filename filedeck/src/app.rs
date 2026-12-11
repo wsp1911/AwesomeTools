@@ -468,6 +468,14 @@ impl Deck {
     pub fn open_with(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.operation(None, None, move || crate::platform::open_with(&path), cx);
     }
+    pub fn open_in_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.operation(
+            None,
+            None,
+            move || crate::platform::open_in_terminal(&path),
+            cx,
+        );
+    }
     pub fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
         self.notice = t!("notice.path_copied").into();

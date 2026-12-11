@@ -130,6 +130,9 @@ menu:
   open_with:
     zh-CN: "选择打开方式…"
     en: "Open With…"
+  open_in_terminal:
+    zh-CN: "在终端中打开"
+    en: "Open in Terminal"
   copy:
     zh-CN: "复制"
     en: "Copy"
@@ -316,6 +319,9 @@ notice:
     zh-CN: "操作完成"
     en: "Operation complete"
 error:
+  terminal:
+    zh-CN: "无法在此文件夹中打开终端"
+    en: "Could not open a terminal in this folder"
   cannot_open:
     zh-CN: "应用无法打开此文件"
     en: "The application could not open this file"
