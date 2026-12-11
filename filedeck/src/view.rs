@@ -3,6 +3,8 @@ use crate::{
     config::{Language, SidebarSection},
     files::{self, Column, Entry, Preview},
     places::SidebarPlace,
+    theme::Palette,
+    theme_editor::ThemeEditor,
 };
 use gpui_kit::{
     base::{InteractiveElementExt as _, Tab as TabButton, Tabs},
@@ -27,18 +29,7 @@ use std::{
     rc::Rc,
 };
 
-const CANVAS: u32 = 0x181c20;
 const TAB_ROW_HEIGHT: Pixels = px(35.);
-const RAIL: u32 = 0x1d2226;
-const STRIP: u32 = 0x23292e;
-const LINE: u32 = 0x323a40;
-const INK: u32 = 0xe8edec;
-const SECOND: u32 = 0xaab6ba;
-const MUTED: u32 = 0x87969b;
-const MINT: u32 = 0x89ddbf;
-const PICK: u32 = 0x253e38;
-const FOLDER: u32 = 0xddba7d;
-const AGE_BACKGROUND: [u32; 6] = [0x784739, 0x695429, 0x425f3b, 0x305e57, 0x365572, 0x554968];
 const MIN_PANE_WIDTH: f32 = 300.;
 const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
@@ -48,27 +39,27 @@ const MIN_OPEN_PREVIEW: Pixels = px(48.);
 struct ResizeSidebar;
 struct ResizePreview(usize);
 
-fn row() -> Div {
+pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
-fn window_header(controls: bool) -> TitleBar {
+fn window_header(controls: bool, colors: Palette) -> TitleBar {
     TitleBar::new()
         .window_controls(controls)
         .h(TAB_ROW_HEIGHT)
         .pl_0()
-        .bg(rgb(RAIL))
+        .bg(colors.rail)
         .border_0()
 }
 
-fn column() -> Div {
+pub(crate) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
-fn glyph(name: &'static str, n: f32, color: u32) -> Svg {
+pub(crate) fn glyph(name: &'static str, n: f32, color: Hsla) -> Svg {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(n))
         .flex_shrink_0()
-        .text_color(rgb(color))
+        .text_color(color)
 }
 fn kit_icon(name: &'static str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
@@ -80,14 +71,14 @@ fn tool(id: impl Into<ElementId>, icon: &'static str, tip: impl Into<SharedStrin
         .icon(kit_icon(icon))
         .tooltip(tip)
 }
-fn text(value: impl Into<SharedString>, n: f32, color: u32) -> Div {
+pub(crate) fn text(value: impl Into<SharedString>, n: f32, color: Hsla) -> Div {
     div()
         .text_size(px(n))
-        .text_color(rgb(color))
+        .text_color(color)
         .truncate()
         .child(value.into())
 }
-fn section(title: impl Into<SharedString>) -> Div {
+fn section(title: impl Into<SharedString>, colors: Palette) -> Div {
     row()
         .justify_between()
         .mt(px(18.))
@@ -95,7 +86,7 @@ fn section(title: impl Into<SharedString>) -> Div {
         .h(px(24.))
         .flex_shrink_0()
         .px(px(8.))
-        .child(text(title, 12., MUTED).font_weight(FontWeight::SEMIBOLD))
+        .child(text(title, 12., colors.muted).font_weight(FontWeight::SEMIBOLD))
 }
 fn cell(col: Column) -> Div {
     let base = div().min_w_0().overflow_hidden();
@@ -106,18 +97,18 @@ fn cell(col: Column) -> Div {
         Column::Size => base.w(relative(0.14)).text_right(),
     }
 }
-fn mark(entry: &Entry) -> (&'static str, u32) {
+fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
     if entry.dir {
-        return ("folder", FOLDER);
+        return ("folder", colors.folder);
     }
     match entry.extension.as_deref().unwrap_or_default() {
         "RS" | "JS" | "TS" | "PY" | "HTML" | "CSS" | "JSON" | "TOML" | "YAML" | "SH" => {
-            ("file-code", 0x90c2c7)
+            ("file-code", colors.code)
         }
-        "PNG" | "JPEG" | "JPG" | "GIF" | "SVG" | "WEBP" => ("file-image", 0xb2a0d0),
-        "ZIP" | "GZ" | "TAR" | "7Z" => ("file-archive", FOLDER),
-        "MD" | "TXT" | "RTF" => ("file-text", 0x9cbacc),
-        _ => ("file", SECOND),
+        "PNG" | "JPEG" | "JPG" | "GIF" | "SVG" | "WEBP" => ("file-image", colors.image),
+        "ZIP" | "GZ" | "TAR" | "7Z" => ("file-archive", colors.folder),
+        "MD" | "TXT" | "RTF" => ("file-text", colors.document),
+        _ => ("file", colors.secondary),
     }
 }
 
@@ -160,11 +151,13 @@ impl Layout {
 
 impl Deck {
     fn location(
+        &self,
         id: ElementId,
         path: PathBuf,
         icon: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let colors = self.palette;
         row()
             .id(id)
             .h(px(29.))
@@ -173,9 +166,9 @@ impl Deck {
             .px(px(10.))
             .rounded_md()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(STRIP)))
-            .child(glyph(icon, 14., MUTED))
-            .child(text(files::label(&path), 13., INK))
+            .hover(|s| s.bg(colors.strip))
+            .child(glyph(icon, 14., colors.muted))
+            .child(text(files::label(&path), 13., colors.ink))
             .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
     }
 
@@ -201,6 +194,7 @@ impl Deck {
     }
 
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.palette;
         let workspace_min = px(self.layout.columns() as f32 * MIN_PANE_WIDTH);
         let max_width = (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH);
         let mut side = column()
@@ -211,7 +205,7 @@ impl Deck {
             .pb(px(16.));
         if self.settings.shows(SidebarSection::Drives) {
             side = side.child(
-                section(t!("sidebar.drives")).child(
+                section(t!("sidebar.drives"), colors).child(
                     tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
                         .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
                 ),
@@ -233,11 +227,11 @@ impl Deck {
                     .gap(px(6.))
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(STRIP)))
+                    .hover(|s| s.bg(colors.strip))
                     .child(
                         row()
                             .gap(px(8.))
-                            .child(glyph("hard-drive", 16., MINT))
+                            .child(glyph("hard-drive", 16., colors.accent))
                             .child(
                                 text(
                                     drive
@@ -246,7 +240,7 @@ impl Deck {
                                         .map(SharedString::from)
                                         .unwrap_or_else(|| t!("sidebar.system_volume").into()),
                                     13.,
-                                    INK,
+                                    colors.ink,
                                 )
                                 .font_weight(FontWeight::MEDIUM),
                             ),
@@ -257,20 +251,20 @@ impl Deck {
                                 .ml(px(24.))
                                 .h(px(3.))
                                 .rounded_full()
-                                .bg(rgb(LINE))
+                                .bg(colors.line)
                                 .child(
                                     div()
                                         .h_full()
                                         .w(relative(used.clamp(0., 1.)))
                                         .rounded_full()
-                                        .bg(rgb(0x7ba899)),
+                                        .bg(colors.accent),
                                 ),
                         )
                         .child(
                             text(
                                 t!("sidebar.free", size = files::size(drive.free)),
                                 11.,
-                                MUTED,
+                                colors.muted,
                             )
                             .ml(px(24.)),
                         )
@@ -285,43 +279,33 @@ impl Deck {
         if self.settings.shows(SidebarSection::Frequent) {
             let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
             frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
-            side = side.child(section(t!("sidebar.frequent")));
+            side = side.child(section(t!("sidebar.frequent"), colors));
             for (i, v) in frequent.into_iter().take(5).enumerate() {
-                side = side.child(Self::location(
-                    ("often", i).into(),
-                    v.path.clone(),
-                    "folder",
-                    cx,
-                ));
+                side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
             }
         }
         if self.settings.shows(SidebarSection::Recent) {
-            side = side.child(section(t!("sidebar.recent")));
+            side = side.child(section(t!("sidebar.recent"), colors));
             for (i, v) in self.places.visits.iter().take(5).enumerate() {
-                side = side.child(Self::location(
-                    ("recent", i).into(),
-                    v.path.clone(),
-                    "clock",
-                    cx,
-                ));
+                side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
             }
         }
         side = side.child(
-            section(t!("sidebar.favorites")).child(
+            section(t!("sidebar.favorites"), colors).child(
                 tool("pin", "plus", t!("sidebar.pin"))
                     .on_click(cx.listener(|d, _, _, cx| d.pin(None, cx))),
             ),
         );
         if self.places.favorites.is_empty() {
-            side = side.child(text(t!("sidebar.no_favorites"), 12., MUTED).px(px(10.)));
+            side = side.child(text(t!("sidebar.no_favorites"), 12., colors.muted).px(px(10.)));
         }
         for (i, path) in self.places.favorites.iter().enumerate() {
-            let item = Self::location(("star", i).into(), path.clone(), "star", cx);
+            let item = self.location(("star", i).into(), path.clone(), "star", cx);
             side =
                 side.child(self.with_removal_menu(item, SidebarPlace::Favorite(path.clone()), cx));
         }
         side = side.child(
-            section(t!("sidebar.groups")).child(
+            section(t!("sidebar.groups"), colors).child(
                 tool("group", "plus", t!("sidebar.new_group"))
                     .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
             ),
@@ -332,8 +316,8 @@ impl Deck {
                 .h(px(28.))
                 .px(px(8.))
                 .gap(px(7.))
-                .child(glyph("folders", 14., FOLDER))
-                .child(text(group.name.clone(), 13., SECOND).flex_1())
+                .child(glyph("folders", 14., colors.folder))
+                .child(text(group.name.clone(), 13., colors.secondary).flex_1())
                 .child(
                     tool(("add-group", g), "plus", t!("sidebar.add_to_group"))
                         .on_click(cx.listener(move |d, _, _, cx| d.pin(Some(g), cx))),
@@ -345,7 +329,7 @@ impl Deck {
             ));
             for (i, path) in group.paths.iter().enumerate() {
                 let item =
-                    Self::location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
+                    self.location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
                 let place = SidebarPlace::GroupEntry {
                     group: group.name.clone(),
                     path: path.clone(),
@@ -361,7 +345,7 @@ impl Deck {
             .relative()
             .w(self.sidebar_width.min(max_width))
             .flex_shrink_0()
-            .bg(rgb(RAIL))
+            .bg(colors.rail)
             .on_drag_move(
                 cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
                     let width = event.event.position.x - event.bounds.left();
@@ -376,11 +360,11 @@ impl Deck {
                     px(12.)
                 };
                 side.child(
-                    window_header(false)
+                    window_header(false, colors)
                         .pl(inset)
                         .border_b_1()
-                        .border_color(rgb(LINE))
-                        .child(text("FileDeck", 14., INK).font_weight(FontWeight::SEMIBOLD)),
+                        .border_color(colors.line)
+                        .child(text("FileDeck", 14., colors.ink).font_weight(FontWeight::SEMIBOLD)),
                 )
             })
             .child(side.overflow_y_scrollbar())
@@ -393,12 +377,13 @@ impl Deck {
     }
 
     fn sidebar_tools(&self, cx: &Context<Self>) -> Div {
+        let colors = self.palette;
         let current = self.layout;
         let deck = cx.entity();
         let picker = Popover::new("layout-picker")
             .anchor(Anchor::BottomLeft)
             .p(px(4.))
-            .bg(rgb(STRIP))
+            .bg(colors.strip)
             .trigger(tool("layout", current.icon(), current.name()))
             .content(move |_, _, cx| {
                 let mut choices = row().gap(px(3.));
@@ -424,7 +409,7 @@ impl Deck {
             .px(px(12.))
             .gap(px(4.))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.line)
             .child(
                 tool("settings", "settings", t!("settings.title"))
                     .on_click(cx.listener(|d, _, w, cx| d.open_settings(w, cx))),
@@ -433,12 +418,16 @@ impl Deck {
     }
 
     fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = self.palette;
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
             input.set_value(self.settings.path_text().to_owned(), window, cx);
             input.select_all(window, cx);
             input
         });
+        let folder_name = files::label(&self.panes[self.focused].tab().path);
+        let theme_editor =
+            cx.new(|cx| ThemeEditor::new(self.settings.appearance, folder_name, window, cx));
         let language = Rc::new(Cell::new(self.settings.language));
         let hidden = Rc::new(RefCell::new(self.settings.hidden.clone()));
         let first = Cell::new(true);
@@ -452,7 +441,9 @@ impl Deck {
             let languages = row()
                 .justify_between()
                 .gap(px(16.))
-                .child(text(t!("settings.language"), 13., INK).font_weight(FontWeight::MEDIUM))
+                .child(
+                    text(t!("settings.language"), 13., colors.ink).font_weight(FontWeight::MEDIUM),
+                )
                 .child(
                     RadioGroup::horizontal("language")
                         .children(Language::ALL.map(Language::native_name))
@@ -469,7 +460,7 @@ impl Deck {
                     row()
                         .justify_between()
                         .child(
-                            text(t!("settings.new_tab_path"), 13., INK)
+                            text(t!("settings.new_tab_path"), 13., colors.ink)
                                 .font_weight(FontWeight::MEDIUM),
                         )
                         .child(
@@ -487,19 +478,21 @@ impl Deck {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(colors.muted)
                         .child(SharedString::from(t!("settings.path_hint"))),
                 )
                 .when(!error.borrow().is_empty(), |s| {
-                    s.child(text(error.borrow().clone(), 12., 0xf3ae89))
+                    s.child(text(error.borrow().clone(), 12., colors.error))
                 });
             let mut sections = column()
                 .mt(px(12.))
                 .pt(px(12.))
                 .gap(px(8.))
                 .border_t_1()
-                .border_color(rgb(LINE))
-                .child(text(t!("settings.sidebar"), 13., INK).font_weight(FontWeight::MEDIUM));
+                .border_color(colors.line)
+                .child(
+                    text(t!("settings.sidebar"), 13., colors.ink).font_weight(FontWeight::MEDIUM),
+                );
             for section in SidebarSection::ALL {
                 let hidden = hidden.clone();
                 let checked = !hidden.borrow().contains(&section);
@@ -521,9 +514,12 @@ impl Deck {
             let language = language.clone();
             let hidden = hidden.clone();
             let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
+            let theme_editor = theme_editor.clone();
             dialog
                 .confirm()
+                .width(px(510.))
                 .title(SharedString::from(t!("settings.title")))
+                .child(theme_editor.clone())
                 .child(languages)
                 .child(field)
                 .child(sections)
@@ -531,10 +527,22 @@ impl Deck {
                 .cancel_text(t!("dialog.cancel"))
                 .on_ok(move |_, window, cx| {
                     let value = input.read(cx).value();
+                    let Some(appearance) = theme_editor.read(cx).appearance(cx) else {
+                        return false;
+                    };
                     match owner.update(cx, |deck, cx| {
                         let drives_visible = deck.settings.shows(SidebarSection::Drives);
-                        deck.settings
-                            .save(value.as_ref(), &hidden.borrow(), language.get())?;
+                        let previous = deck.settings.appearance;
+                        deck.settings.save(
+                            value.as_ref(),
+                            &hidden.borrow(),
+                            language.get(),
+                            appearance,
+                        )?;
+                        if previous != deck.settings.appearance {
+                            deck.palette = deck.settings.appearance.palette();
+                            deck.palette.apply(cx);
+                        }
                         deck.settings.language.apply();
                         window.refresh();
                         if !drives_visible && deck.settings.shows(SidebarSection::Drives) {
@@ -562,7 +570,8 @@ impl Deck {
         selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (icon, tint) = mark(e);
+        let colors = self.palette;
+        let (icon, tint) = mark(e, colors);
         let age = e.modified.map(files::modified);
         let modified = if let Some((age, tone, date)) = age {
             row()
@@ -574,12 +583,12 @@ impl Deck {
                         .flex_shrink_0()
                         .justify_center()
                         .rounded(px(3.))
-                        .bg(rgb(AGE_BACKGROUND[tone]))
-                        .child(text(age, 11., INK)),
+                        .bg(colors.age[tone])
+                        .child(text(age, 11., colors.ink)),
                 )
-                .child(text(date, 11., SECOND))
+                .child(text(date, 11., colors.secondary))
         } else {
-            text("—", 12., MUTED)
+            text("—", 12., colors.muted)
         };
         let path = e.path.clone();
         let dir = e.dir;
@@ -591,14 +600,14 @@ impl Deck {
             .px(px(12.))
             .gap(px(6.))
             .border_b_1()
-            .border_color(rgb(0x22282c))
-            .when(selected, |s| s.bg(rgb(PICK)))
-            .when(!selected, |s| s.hover(|s| s.bg(rgb(STRIP))))
+            .border_color(colors.row_line)
+            .when(selected, |s| s.bg(colors.selection))
+            .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
             .child(cell(Column::Name).child(
                 row().gap(px(8.)).child(glyph(icon, 17., tint)).child(text(
                     e.name.clone(),
                     13.,
-                    INK,
+                    colors.ink,
                 )),
             ))
             .child(cell(Column::Kind).child(text(
@@ -610,13 +619,13 @@ impl Deck {
                     t!("file.generic")
                 },
                 11.,
-                SECOND,
+                colors.secondary,
             )))
             .child(cell(Column::Modified).child(modified))
             .child(cell(Column::Size).child(text(
                 e.size.map(files::size).unwrap_or_else(|| "—".into()),
                 11.,
-                SECOND,
+                colors.secondary,
             )))
             .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, _, cx| {
                 if matches!(event.button, MouseButton::Left | MouseButton::Right) {
@@ -666,29 +675,30 @@ impl Deck {
     }
 
     fn preview_contents(&self, tab: &Tab) -> Div {
+        let colors = self.palette;
         let entry = tab.preview_index.and_then(|i| tab.entries.get(i));
         let body = match &tab.preview {
-            None if entry.is_none() => text(t!("preview.select_item"), 12., MUTED),
-            None => text(t!("preview.loading"), 12., MUTED),
-            Some(Err(error)) => text(t!("preview.error", error = error), 12., 0xf3ae89),
-            Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., MUTED),
+            None if entry.is_none() => text(t!("preview.select_item"), 12., colors.muted),
+            None => text(t!("preview.loading"), 12., colors.muted),
+            Some(Err(error)) => text(t!("preview.error", error = error), 12., colors.error),
+            Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., colors.muted),
             Some(Ok(Preview::Text(s, clipped))) => column()
                 .child(if s.is_empty() {
-                    text(t!("preview.empty_file"), 12., MUTED)
+                    text(t!("preview.empty_file"), 12., colors.muted)
                 } else {
                     div()
                         .font_family("monospace")
                         .text_size(px(12.))
-                        .text_color(rgb(SECOND))
+                        .text_color(colors.secondary)
                         .child(s.clone())
                 })
                 .when(*clipped, |s| {
-                    s.child(text(t!("preview.text_limit"), 11., MUTED))
+                    s.child(text(t!("preview.text_limit"), 11., colors.muted))
                 }),
             Some(Ok(Preview::Folder(children, more))) => {
                 let mut contents = column().gap(px(4.));
                 if children.is_empty() {
-                    contents = contents.child(text(t!("preview.empty_folder"), 12., MUTED));
+                    contents = contents.child(text(t!("preview.empty_folder"), 12., colors.muted));
                 }
                 for (name, dir) in children {
                     contents = contents.child(
@@ -697,13 +707,13 @@ impl Deck {
                             .child(glyph(
                                 if *dir { "folder" } else { "file" },
                                 13.,
-                                if *dir { FOLDER } else { MUTED },
+                                if *dir { colors.folder } else { colors.muted },
                             ))
-                            .child(text(name.clone(), 12., SECOND)),
+                            .child(text(name.clone(), 12., colors.secondary)),
                     );
                 }
                 contents.when(*more, |s| {
-                    s.child(text(t!("preview.folder_limit"), 11., MUTED))
+                    s.child(text(t!("preview.folder_limit"), 11., colors.muted))
                 })
             }
         };
@@ -716,13 +726,13 @@ impl Deck {
                     .px(px(12.))
                     .gap(px(7.))
                     .flex_shrink_0()
-                    .child(glyph("scan-eye", 14., MINT))
-                    .child(text(t!("preview.title"), 11., MINT))
+                    .child(glyph("scan-eye", 14., colors.accent))
+                    .child(text(t!("preview.title"), 11., colors.accent))
                     .when_some(entry, |row, entry| {
-                        let (icon, color) = mark(entry);
-                        row.child(div().w(px(1.)).h(px(11.)).bg(rgb(LINE)))
+                        let (icon, color) = mark(entry, colors);
+                        row.child(div().w(px(1.)).h(px(11.)).bg(colors.line))
                             .child(glyph(icon, 13., color))
-                            .child(text(entry.name.clone(), 12., INK))
+                            .child(text(entry.name.clone(), 12., colors.ink))
                     }),
             )
             .child(
@@ -737,6 +747,7 @@ impl Deck {
     }
 
     fn preview(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+        let colors = self.palette;
         let height = self.panes[p].preview_height;
         let collapsed = height == PreviewHeight::Collapsed;
         let bar = row()
@@ -749,9 +760,9 @@ impl Deck {
             .flex_shrink_0()
             .justify_center()
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.line)
             .cursor(CursorStyle::ResizeUpDown)
-            .hover(|s| s.bg(rgb(STRIP)))
+            .hover(|s| s.bg(colors.strip))
             .aria_label(if collapsed {
                 t!("preview.expand")
             } else {
@@ -764,7 +775,7 @@ impl Deck {
                     "chevron-down"
                 },
                 12.,
-                SECOND,
+                colors.secondary,
             ))
             .on_drag(ResizePreview(p), |_, _, _, cx| cx.new(|_| EmptyView))
             .on_click(cx.listener(move |d, _, _, cx| {
@@ -776,7 +787,7 @@ impl Deck {
                 d.set_preview_height(p, height, cx);
             }));
         column()
-            .bg(rgb(RAIL))
+            .bg(colors.rail)
             .map(|s| match height {
                 PreviewHeight::Collapsed => s.h(PREVIEW_BAR_HEIGHT).flex_shrink_0(),
                 PreviewHeight::Custom(h) => s.h(h).min_h(MIN_OPEN_PREVIEW),
@@ -857,6 +868,7 @@ impl Deck {
     }
 
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.palette;
         let ancestors: Vec<_> = tab
             .path
             .ancestors()
@@ -883,8 +895,8 @@ impl Deck {
                         .px(px(3.))
                         .flex_shrink_0()
                         .cursor_pointer()
-                        .text_color(rgb(SECOND))
-                        .hover(|s| s.bg(rgb(RAIL)).text_color(rgb(MINT)))
+                        .text_color(colors.secondary)
+                        .hover(|s| s.bg(colors.rail).text_color(colors.accent))
                         .text_size(px(12.))
                         .whitespace_nowrap()
                         .child(label)
@@ -893,7 +905,7 @@ impl Deck {
                             d.navigate(p, target.clone(), cx);
                         })),
                 )
-                .child(glyph("chevron-right", 10., MUTED));
+                .child(glyph("chevron-right", 10., colors.muted));
         }
         let scroll = tab.address_scroll.clone();
         let path = tab.path.clone();
@@ -927,7 +939,7 @@ impl Deck {
                 .inset_0()
                 .size_full(),
             )
-            .child(div().mr(px(4.)).child(glyph("route", 13., MUTED)))
+            .child(div().mr(px(4.)).child(glyph("route", 13., colors.muted)))
             .child(
                 parents
                     .relative()
@@ -936,7 +948,7 @@ impl Deck {
                     .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
             )
             .child(
-                text(files::label(&tab.path), 12., INK)
+                text(files::label(&tab.path), 12., colors.ink)
                     .text_ellipsis_start()
                     .px(px(3.))
                     .max_w(relative(0.6))
@@ -946,6 +958,7 @@ impl Deck {
     }
 
     fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
+        let colors = self.palette;
         let pane = &self.panes[p];
         let active = p == self.focused;
         let current = pane.active;
@@ -970,7 +983,7 @@ impl Deck {
                     .size_full()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(glyph("folder", 14., FOLDER))
+                    .child(glyph("folder", 14., colors.folder))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .when(pane.tabs.len() > 1, |row| {
                         let close = tool(("close-tab", t.id), "x", t!("tabs.close"))
@@ -986,7 +999,7 @@ impl Deck {
                                 .absolute()
                                 .right_0()
                                 .rounded_sm()
-                                .bg(rgb(RAIL))
+                                .bg(colors.rail)
                                 .invisible()
                                 .group_hover("file-tab", |s| s.visible())
                                 .child(close),
@@ -1006,9 +1019,13 @@ impl Deck {
                     .flex_grow(1.)
                     .cursor_pointer()
                     .text_sm()
-                    .focus_visible(|s| s.border_1().border_color(rgb(MUTED)))
-                    .text_color(rgb(if selected { INK } else { SECOND }))
-                    .hover(|s| s.text_color(rgb(INK)))
+                    .focus_visible(|s| s.border_1().border_color(colors.muted))
+                    .text_color(if selected {
+                        colors.ink
+                    } else {
+                        colors.secondary
+                    })
+                    .hover(|s| s.text_color(colors.ink))
                     .child(content)
                     .when(selected, |tab| {
                         tab.child(
@@ -1018,7 +1035,7 @@ impl Deck {
                                 .left_0()
                                 .right_0()
                                 .h(px(if active { 2. } else { 1. }))
-                                .bg(rgb(if active { MINT } else { MUTED })),
+                                .bg(if active { colors.accent } else { colors.muted }),
                         )
                     })
                     .on_click(cx.listener(move |d, _, _, cx| {
@@ -1041,7 +1058,7 @@ impl Deck {
             .h(TAB_ROW_HEIGHT)
             .flex_shrink_0()
             .min_w_0()
-            .bg(rgb(RAIL))
+            .bg(colors.rail)
             .pl(px(6.))
             .child(tabs)
             .child(div().flex_shrink_0().px(px(2.)).child(plus))
@@ -1058,21 +1075,22 @@ impl Deck {
                                 px(0.)
                             })
                             .overflow_hidden()
-                            .child(window_header(controls)),
+                            .child(window_header(controls, colors)),
                     )
                 },
             )
     }
 
     fn column_headers(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+        let colors = self.palette;
         let mut heads = row()
             .h(px(27.))
             .flex_shrink_0()
             .px(px(12.))
             .gap(px(6.))
-            .bg(rgb(RAIL))
+            .bg(colors.rail)
             .border_y_1()
-            .border_color(rgb(LINE));
+            .border_color(colors.line);
         for (index, (col, name)) in [
             (Column::Name, t!("column.name")),
             (Column::Kind, t!("column.kind")),
@@ -1087,12 +1105,20 @@ impl Deck {
                 cell(col)
                     .id(("sort", index))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(STRIP)))
+                    .hover(|s| s.bg(colors.strip))
                     .child(
                         row()
                             .gap(px(4.))
                             .when(col == Column::Size, |s| s.justify_end())
-                            .child(text(name, 11., if selected { MINT } else { SECOND }))
+                            .child(text(
+                                name,
+                                11.,
+                                if selected {
+                                    colors.accent
+                                } else {
+                                    colors.secondary
+                                },
+                            ))
                             .when(selected, |s| {
                                 s.child(glyph(
                                     if tab.sort.reverse {
@@ -1101,7 +1127,7 @@ impl Deck {
                                         "arrow-up"
                                     },
                                     10.,
-                                    MINT,
+                                    colors.accent,
                                 ))
                             }),
                     )
@@ -1112,6 +1138,7 @@ impl Deck {
     }
 
     fn file_list(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> AnyElement {
+        let colors = self.palette;
         let message = if tab.loading {
             Some(("loader", t!("folder.loading").into()))
         } else if let Some(e) = &tab.error {
@@ -1127,8 +1154,8 @@ impl Deck {
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
-                .child(glyph(icon, 24., MUTED))
-                .child(text(label, 13., SECOND))
+                .child(glyph(icon, 24., colors.muted))
+                .child(text(label, 13., colors.secondary))
                 .into_any_element();
         }
         let owner = cx.entity();
@@ -1150,13 +1177,14 @@ impl Deck {
     }
 
     fn pane(&self, p: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.palette;
         let tab = self.panes[p].tab();
         let parent = tab.path.parent().map(|it| it.to_owned());
         column()
             .id(("pane", p))
             .size_full()
             .overflow_hidden()
-            .bg(rgb(CANVAS))
+            .bg(colors.canvas)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |d, _, w, cx| {
@@ -1172,7 +1200,7 @@ impl Deck {
                     .flex_shrink_0()
                     .px(px(6.))
                     .gap(px(5.))
-                    .bg(rgb(STRIP))
+                    .bg(colors.strip)
                     .child(
                         tool(("up", p), "arrow-up", t!("folder.parent")).on_click(cx.listener(
                             move |d, _, _, cx| {
@@ -1315,6 +1343,7 @@ impl Deck {
 
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.palette;
         if !self.notice.is_empty() {
             let notice = std::mem::take(&mut self.notice);
             window.defer(cx, move |window, cx| window.push_notification(notice, cx));
@@ -1322,8 +1351,8 @@ impl Render for Deck {
         row()
             .items_stretch()
             .size_full()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(INK))
+            .bg(colors.canvas)
+            .text_color(colors.ink)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .child(self.sidebar(window, cx))

@@ -64,6 +64,40 @@ settings:
   sidebar:
     zh-CN: "侧栏显示"
     en: "Show in sidebar"
+theme:
+  title:
+    zh-CN: "界面主题"
+    en: "Theme"
+  mint:
+    zh-CN: "薄荷夜色"
+    en: "Mint"
+  midnight:
+    zh-CN: "深蓝"
+    en: "Midnight"
+  paper:
+    zh-CN: "暖纸"
+    en: "Paper"
+  glacier:
+    zh-CN: "冰川"
+    en: "Glacier"
+  custom:
+    zh-CN: "自定义"
+    en: "Custom"
+  background:
+    zh-CN: "背景"
+    en: "Background"
+  text:
+    zh-CN: "文字"
+    en: "Text"
+  accent:
+    zh-CN: "强调色"
+    en: "Accent"
+  folder:
+    zh-CN: "文件夹"
+    en: "Folder"
+  invalid:
+    zh-CN: "请输入六位十六进制颜色，例如 #89DDBF。"
+    en: "Enter a six-digit hex color, such as #89DDBF."
 dialog:
   save:
     zh-CN: "保存"

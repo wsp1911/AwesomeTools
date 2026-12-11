@@ -1,3 +1,4 @@
+use crate::theme::Appearance;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -93,6 +94,7 @@ impl Language {
 #[derive(Default)]
 pub struct Settings {
     pub language: Language,
+    pub appearance: Appearance,
     new_tab_path: Option<String>,
     pub hidden: BTreeSet<SidebarSection>,
 }
@@ -125,7 +127,18 @@ impl Settings {
                 }
             }
         }
+        let appearance = Appearance {
+            choice: overrides
+                .get("theme")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+            custom: overrides
+                .get("customTheme")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+        };
         Ok(Self {
+            appearance,
             language,
             new_tab_path,
             hidden,
@@ -149,12 +162,14 @@ impl Settings {
         value: &str,
         hidden: &BTreeSet<SidebarSection>,
         language: Language,
+        appearance: Appearance,
     ) -> io::Result<()> {
         self.save_at(
             &file("settings.json")?,
             value,
             hidden,
             language,
+            appearance,
             dirs::home_dir().as_deref(),
         )
     }
@@ -165,12 +180,30 @@ impl Settings {
         value: &str,
         hidden: &BTreeSet<SidebarSection>,
         language: Language,
+        appearance: Appearance,
         home: Option<&Path>,
     ) -> io::Result<()> {
         let path = expand(value, home)?;
         let new_path = (Some(path.as_path()) != home).then(|| value.to_owned());
         let stored: Map<String, Value> = read(file)?;
         let mut overrides = stored.clone();
+        if appearance.choice != self.appearance.choice {
+            if appearance.choice == Default::default() {
+                overrides.remove("theme");
+            } else {
+                overrides.insert("theme".into(), serde_json::to_value(appearance.choice)?);
+            }
+        }
+        if appearance.custom != self.appearance.custom {
+            if appearance.custom == Default::default() {
+                overrides.remove("customTheme");
+            } else {
+                overrides.insert(
+                    "customTheme".into(),
+                    serde_json::to_value(appearance.custom)?,
+                );
+            }
+        }
         if language != self.language
             || (language == Language::default()
                 && overrides.get("language").and_then(Value::as_str) == Some("zh-CN"))
@@ -237,7 +270,14 @@ mod tests {
         let file = home.join("settings.json");
         let mut settings = Settings::default();
         settings
-            .save_at(&file, "~", &BTreeSet::new(), Language::Chinese, Some(home))
+            .save_at(
+                &file,
+                "~",
+                &BTreeSet::new(),
+                Language::Chinese,
+                Appearance::default(),
+                Some(home),
+            )
             .unwrap();
         assert!(!file.exists());
         settings
@@ -246,6 +286,7 @@ mod tests {
                 "~/projects",
                 &BTreeSet::new(),
                 Language::Chinese,
+                Appearance::default(),
                 Some(home),
             )
             .unwrap();
@@ -259,6 +300,7 @@ mod tests {
                 home.to_str().unwrap(),
                 &BTreeSet::new(),
                 Language::Chinese,
+                Appearance::default(),
                 Some(home),
             )
             .unwrap();
@@ -270,17 +312,75 @@ mod tests {
                 "~/work",
                 &BTreeSet::new(),
                 Language::Chinese,
+                Appearance::default(),
                 Some(home),
             )
             .unwrap();
         settings
-            .save_at(&file, "~", &BTreeSet::new(), Language::Chinese, Some(home))
+            .save_at(
+                &file,
+                "~",
+                &BTreeSet::new(),
+                Language::Chinese,
+                Appearance::default(),
+                Some(home),
+            )
             .unwrap();
         assert_eq!(
             read::<Value>(&file).unwrap(),
             serde_json::json!({"theme":"dark"})
         );
         assert_eq!(expand("~/work", Some(home)).unwrap(), home.join("work"));
+    }
+
+    #[test]
+    fn switching_presets_preserves_custom_colors_and_other_settings() {
+        use crate::theme::{Colors, ThemeChoice};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        let hidden = BTreeSet::new();
+        let mut appearance = Appearance {
+            choice: ThemeChoice::Custom,
+            custom: Colors {
+                accent: "#AD87F0".parse().unwrap(),
+                ..Colors::default()
+            },
+        };
+        write(&file, &serde_json::json!({"language": "en", "other": 1})).unwrap();
+        for choice in [ThemeChoice::Custom, ThemeChoice::Paper, ThemeChoice::Mint] {
+            appearance.choice = choice;
+            settings
+                .save_at(
+                    &file,
+                    HOME,
+                    &hidden,
+                    settings.language,
+                    appearance,
+                    Some(dir.path()),
+                )
+                .unwrap();
+            let stored: Map<String, Value> = read(&file).unwrap();
+            assert_eq!(
+                Settings::from_overrides(&stored).unwrap().appearance,
+                appearance
+            );
+            assert_eq!(stored["customTheme"]["accent"], "#AD87F0");
+            assert_eq!(stored["language"], "en");
+            assert_eq!(stored["other"], 1);
+            assert_eq!(stored.contains_key("theme"), choice != ThemeChoice::Mint);
+        }
+    }
+
+    #[test]
+    fn invalid_theme_data_falls_back_without_losing_other_preferences() {
+        let overrides = serde_json::from_value(serde_json::json!({
+            "theme": "unknown", "language": "en",
+            "customTheme": {"background": "#2D2930", "text": "#FAFAFA", "accent": "blue", "folder": "#FFCC80"}
+        })).unwrap();
+        let settings = Settings::from_overrides(&overrides).unwrap();
+        assert_eq!(settings.appearance, Appearance::default());
+        assert_eq!(settings.language, Language::English);
     }
 
     #[test]
@@ -291,7 +391,14 @@ mod tests {
         let mut settings = Settings::default();
         assert_eq!(settings.language, Language::Chinese);
         settings
-            .save_at(&file, HOME, &hidden, Language::English, Some(dir.path()))
+            .save_at(
+                &file,
+                HOME,
+                &hidden,
+                Language::English,
+                Appearance::default(),
+                Some(dir.path()),
+            )
             .unwrap();
         let stored = read(&file).unwrap();
         assert_eq!(
@@ -303,7 +410,14 @@ mod tests {
             serde_json::json!({"language": "en"})
         );
         settings
-            .save_at(&file, HOME, &hidden, Language::Chinese, Some(dir.path()))
+            .save_at(
+                &file,
+                HOME,
+                &hidden,
+                Language::Chinese,
+                Appearance::default(),
+                Some(dir.path()),
+            )
             .unwrap();
         assert!(!file.exists());
 
@@ -314,6 +428,7 @@ mod tests {
                 "~/work",
                 &hidden,
                 Language::Chinese,
+                Appearance::default(),
                 Some(dir.path()),
             )
             .unwrap();
@@ -341,6 +456,7 @@ mod tests {
                     "~/work",
                     &hidden,
                     Language::Chinese,
+                    Appearance::default(),
                     Some(temp.path()),
                 )
                 .unwrap();
@@ -362,6 +478,7 @@ mod tests {
                 "~",
                 &BTreeSet::new(),
                 Language::Chinese,
+                Appearance::default(),
                 Some(temp.path()),
             )
             .unwrap();
@@ -388,6 +505,7 @@ mod tests {
                 HOME,
                 &BTreeSet::from([SidebarSection::Drives]),
                 Language::Chinese,
+                Appearance::default(),
                 Some(dir.path()),
             )
             .unwrap();
@@ -413,6 +531,7 @@ mod tests {
                 "~/first",
                 &BTreeSet::new(),
                 Language::Chinese,
+                Appearance::default(),
                 Some(temp.path()),
             )
             .unwrap();
@@ -423,6 +542,7 @@ mod tests {
                     "relative",
                     &BTreeSet::new(),
                     Language::Chinese,
+                    Appearance::default(),
                     Some(temp.path())
                 )
                 .is_err()
@@ -436,6 +556,7 @@ mod tests {
                     "~",
                     &BTreeSet::new(),
                     Language::Chinese,
+                    Appearance::default(),
                     Some(temp.path())
                 )
                 .is_err()

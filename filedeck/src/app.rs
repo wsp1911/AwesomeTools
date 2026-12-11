@@ -134,6 +134,7 @@ pub struct Deck {
     pub drives: Vec<Drive>,
     pub notice: String,
     pub settings: Settings,
+    pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
     next_id: usize,
     clipboard: Option<arboard::Clipboard>,
@@ -165,13 +166,17 @@ impl Deck {
         .join(" · ");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let settings = settings.unwrap_or_default();
+        let palette = settings.appearance.palette();
+        palette.apply(cx);
         let mut deck = Self {
             panes: vec![],
             sidebar_width: px(196.),
             layout: Layout::Side,
             focused: 0,
             notice,
-            settings: settings.unwrap_or_default(),
+            settings,
+            palette,
             can_save: saved.is_ok(),
             places: saved.unwrap_or_default(),
             drives: vec![],

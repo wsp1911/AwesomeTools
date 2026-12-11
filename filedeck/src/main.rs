@@ -7,12 +7,11 @@ mod config;
 mod files;
 mod places;
 mod platform;
+mod theme;
+mod theme_editor;
 mod view;
 
-use gpui_kit::{
-    component::{Theme, ThemeMode, TitleBar},
-    *,
-};
+use gpui_kit::{component::TitleBar, *};
 
 fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
@@ -26,7 +25,6 @@ fn main() {
             #[cfg(target_os = "macos")]
             platform::set_standalone_icon();
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
