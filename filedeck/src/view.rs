@@ -39,6 +39,30 @@ const MIN_OPEN_PREVIEW: Pixels = px(48.);
 struct ResizeSidebar;
 struct ResizePreview(usize);
 
+#[derive(Clone)]
+struct DraggedTab {
+    pane: usize,
+    id: usize,
+    name: SharedString,
+    colors: Palette,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .h(px(30.))
+            .max_w(px(180.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded_sm()
+            .border_1()
+            .border_color(self.colors.accent)
+            .bg(self.colors.rail)
+            .child(glyph("folder", 14., self.colors.folder))
+            .child(text(self.name.clone(), 13., self.colors.ink))
+    }
+}
+
 pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
@@ -818,6 +842,12 @@ impl Deck {
         };
         let path = &tab.path;
         let id = tab.id;
+        let deck = owner.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t!("tabs.duplicate")).on_click(move |_, _, cx| {
+                deck.update(cx, |deck, cx| deck.duplicate_tab(p, id, cx));
+            }),
+        );
         for (name, scope, enabled) in [
             (t!("tabs.close"), CloseTabs::One, pane.tabs.len() > 1),
             (
@@ -1016,7 +1046,7 @@ impl Deck {
                 TabButton::new(("file-tab", t.id))
                     .group("file-tab")
                     .selected(selected)
-                    .accessibility_label(name)
+                    .accessibility_label(name.clone())
                     .set_position(index + 1, pane.tabs.len())
                     .relative()
                     .h_full()
@@ -1049,6 +1079,17 @@ impl Deck {
                         d.panes[p].tab_scroll.scroll_to_item(index);
                         d.select_tab(p, index, cx);
                     }))
+                    .when(self.layout.count() > 1, |tab| {
+                        tab.on_drag(
+                            DraggedTab {
+                                pane: p,
+                                id: t.id,
+                                name: name.into(),
+                                colors,
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        )
+                    })
                     .context_menu(move |menu, _, cx| Self::tab_menu(&owner, p, index, menu, cx))
             }));
         let tabs = Tabs::new(("tabs", p))
@@ -1192,6 +1233,16 @@ impl Deck {
             .size_full()
             .overflow_hidden()
             .bg(colors.canvas)
+            .can_drop(move |value, _, _| {
+                value
+                    .downcast_ref::<DraggedTab>()
+                    .is_some_and(|drag| drag.pane != p)
+            })
+            .drag_over::<DraggedTab>(move |s, _, _, _| s.border_2().border_color(colors.accent))
+            .on_drop(cx.listener(move |deck, drag: &DraggedTab, w, cx| {
+                deck.move_tab(drag.pane, p, drag.id, cx);
+                deck.focus.focus(w, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |d, _, w, cx| {

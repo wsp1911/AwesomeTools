@@ -195,6 +195,9 @@ preview:
     zh-CN: "预览"
     en: "Preview"
 tabs:
+  duplicate:
+    zh-CN: "复制标签页"
+    en: "Duplicate Tab"
   close:
     zh-CN: "关闭标签"
     en: "Close Tab"

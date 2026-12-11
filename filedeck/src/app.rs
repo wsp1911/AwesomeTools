@@ -102,6 +102,15 @@ impl Pane {
     fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
     }
+    fn remove_tab(&mut self, index: usize) -> Tab {
+        debug_assert!(self.tabs.len() > 1);
+        let tab = self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        tab
+    }
 }
 
 #[derive(Clone)]
@@ -236,12 +245,49 @@ impl Deck {
         let path = self.new_tab_path();
         let tab = self.fresh(path);
         let id = tab.id;
+        self.insert_tab(pane, self.panes[pane].tabs.len(), tab, cx);
+        self.load(id, None, cx);
+    }
+    pub fn duplicate_tab(&mut self, pane: usize, id: usize, cx: &mut Context<Self>) {
+        let Some(index) = self.panes[pane].tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let original = &self.panes[pane].tabs[index];
+        let sort = original.sort;
+        let mut tab = self.fresh(original.path.clone());
+        tab.sort = sort;
+        let id = tab.id;
+        self.insert_tab(pane, index + 1, tab, cx);
+        self.load(id, None, cx);
+    }
+    fn insert_tab(&mut self, pane: usize, index: usize, tab: Tab, cx: &mut Context<Self>) {
         let p = &mut self.panes[pane];
-        p.tabs.push(tab);
-        let index = p.tabs.len() - 1;
+        if index <= p.active {
+            p.active += 1;
+        }
+        p.tabs.insert(index, tab);
         p.tab_scroll.scroll_to_item(index);
         self.select_tab(pane, index, cx);
-        self.load(id, None, cx);
+    }
+    pub fn move_tab(&mut self, from: usize, to: usize, id: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.layout.count() || to >= self.layout.count() {
+            return;
+        }
+        let Some(index) = self.panes[from].tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if self.panes[from].tabs.len() == 1 {
+            let path = self.new_tab_path();
+            let replacement = self.fresh(path);
+            let replacement_id = replacement.id;
+            self.panes[from].tabs.push(replacement);
+            self.load(replacement_id, None, cx);
+        }
+        let source = &mut self.panes[from];
+        let tab = source.remove_tab(index);
+        source.tab_scroll.scroll_to_item(source.active);
+        self.sync_preview(from, cx);
+        self.insert_tab(to, self.panes[to].tabs.len(), tab, cx);
     }
     pub fn select_tab(&mut self, p: usize, index: usize, cx: &mut Context<Self>) {
         let pane = &mut self.panes[p];
@@ -268,10 +314,7 @@ impl Deck {
         }
         match scope {
             CloseTabs::One => {
-                p.tabs.remove(index);
-                if index < p.active {
-                    p.active -= 1;
-                }
+                p.remove_tab(index);
             }
             CloseTabs::Others => {
                 let keep = p.tabs[index].id;
@@ -405,7 +448,7 @@ impl Deck {
         tab.pending_click = Some(cx.spawn(async move |this, cx| {
             delay.await;
             let _ = this.update(cx, |deck, cx| {
-                if deck.panes[p].tab().id == id {
+                if let Some(p) = deck.panes.iter().position(|pane| pane.tab().id == id) {
                     let tab = deck.panes[p].tab_mut();
                     tab.preview_task = None;
                     tab.preview_index = Some(i);
