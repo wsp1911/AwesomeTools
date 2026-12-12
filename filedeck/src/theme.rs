@@ -5,7 +5,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use std::{borrow::Cow, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,14 +106,42 @@ impl Colors {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BackgroundImage {
+    pub path: PathBuf,
+    #[serde(
+        default = "default_opacity",
+        skip_serializing_if = "is_default_opacity"
+    )]
+    pub opacity: u8,
+}
+
+fn default_opacity() -> u8 {
+    BackgroundImage::DEFAULT_OPACITY
+}
+
+fn is_default_opacity(value: &u8) -> bool {
+    *value == default_opacity()
+}
+
+impl BackgroundImage {
+    pub const DEFAULT_OPACITY: u8 = 15;
+    pub const MAX_OPACITY: u8 = 50;
+
+    pub fn valid(&self) -> bool {
+        self.path.is_absolute() && (1..=Self::MAX_OPACITY).contains(&self.opacity)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Appearance {
     pub choice: ThemeChoice,
     pub custom: Colors,
+    pub background_image: Option<BackgroundImage>,
 }
 
 impl Appearance {
-    pub fn palette(self) -> Palette {
+    pub fn palette(&self) -> Palette {
         Palette::from(self.choice.colors(self.custom))
     }
 }

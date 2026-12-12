@@ -11,6 +11,7 @@ mod platform;
 mod theme;
 mod theme_editor;
 mod view;
+mod wallpaper;
 
 use gpui_kit::{component::TitleBar, *};
 

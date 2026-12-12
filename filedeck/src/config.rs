@@ -1,4 +1,4 @@
-use crate::theme::Appearance;
+use crate::theme::{Appearance, BackgroundImage};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -128,6 +128,10 @@ impl Settings {
             }
         }
         let appearance = Appearance {
+            background_image: overrides
+                .get("backgroundImage")
+                .and_then(|v| serde_json::from_value::<BackgroundImage>(v.clone()).ok())
+                .filter(BackgroundImage::valid),
             choice: overrides
                 .get("theme")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -187,6 +191,13 @@ impl Settings {
         let new_path = (Some(path.as_path()) != home).then(|| value.to_owned());
         let stored: Map<String, Value> = read(file)?;
         let mut overrides = stored.clone();
+        if appearance.background_image != self.appearance.background_image {
+            if let Some(image) = &appearance.background_image {
+                overrides.insert("backgroundImage".into(), serde_json::to_value(image)?);
+            } else {
+                overrides.remove("backgroundImage");
+            }
+        }
         if appearance.choice != self.appearance.choice {
             if appearance.choice == Default::default() {
                 overrides.remove("theme");
@@ -342,6 +353,7 @@ mod tests {
         let hidden = BTreeSet::new();
         let mut appearance = Appearance {
             choice: ThemeChoice::Custom,
+            background_image: None,
             custom: Colors {
                 accent: "#AD87F0".parse().unwrap(),
                 ..Colors::default()
@@ -356,7 +368,7 @@ mod tests {
                     HOME,
                     &hidden,
                     settings.language,
-                    appearance,
+                    appearance.clone(),
                     Some(dir.path()),
                 )
                 .unwrap();
@@ -369,6 +381,65 @@ mod tests {
             assert_eq!(stored["language"], "en");
             assert_eq!(stored["other"], 1);
             assert_eq!(stored.contains_key("theme"), choice != ThemeChoice::Mint);
+        }
+    }
+
+    #[test]
+    fn background_image_round_trips_and_can_be_removed_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let path = dir.path().join("风景 1.png");
+        let mut settings = Settings::default();
+        let mut appearance = Appearance {
+            choice: crate::theme::ThemeChoice::Paper,
+            ..Appearance::default()
+        };
+        for opacity in [Some(BackgroundImage::DEFAULT_OPACITY), Some(31), None] {
+            appearance.background_image = opacity.map(|opacity| BackgroundImage {
+                path: path.clone(),
+                opacity,
+            });
+            settings
+                .save_at(
+                    &file,
+                    HOME,
+                    &BTreeSet::new(),
+                    Language::English,
+                    appearance.clone(),
+                    Some(dir.path()),
+                )
+                .unwrap();
+            let stored: Map<String, Value> = read(&file).unwrap();
+            assert_eq!(
+                Settings::from_overrides(&stored).unwrap().appearance,
+                appearance
+            );
+            assert_eq!(stored["language"], "en");
+            assert_eq!(stored["theme"], "paper");
+            assert_eq!(stored.contains_key("backgroundImage"), opacity.is_some());
+            if opacity == Some(BackgroundImage::DEFAULT_OPACITY) {
+                assert_eq!(stored["backgroundImage"], serde_json::json!({"path": path}));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_background_does_not_reset_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        for image in [
+            serde_json::json!({"path": "relative.png"}),
+            serde_json::json!({"path": dir.path().join("test.png"), "opacity": 0}),
+            serde_json::json!({"path": dir.path().join("test.png"), "opacity": 51}),
+            serde_json::json!("invalid"),
+        ] {
+            let overrides = serde_json::from_value(serde_json::json!({
+                "backgroundImage": image, "theme": "paper", "language": "en"
+            }))
+            .unwrap();
+            let settings = Settings::from_overrides(&overrides).unwrap();
+            assert_eq!(settings.appearance.background_image, None);
+            assert_eq!(settings.appearance.choice, crate::theme::ThemeChoice::Paper);
+            assert_eq!(settings.language, Language::English);
         }
     }
 

@@ -83,6 +83,24 @@ theme:
   custom:
     zh-CN: "自定义"
     en: "Custom"
+  background_image:
+    zh-CN: "背景图片"
+    en: "Background image"
+  choose_image:
+    zh-CN: "选择图片…"
+    en: "Choose image…"
+  remove_image:
+    zh-CN: "移除"
+    en: "Remove"
+  opacity:
+    zh-CN: "不透明度"
+    en: "Opacity"
+  unsupported_image:
+    zh-CN: "请选择 PNG、JPEG、GIF、WebP、BMP、TIFF、ICO 或 SVG 文件。"
+    en: "Choose a PNG, JPEG, GIF, WebP, BMP, TIFF, ICO or SVG file."
+  image_error:
+    zh-CN: "无法加载背景图片：%{error}"
+    en: "Could not load background image: %{error}"
   background:
     zh-CN: "背景"
     en: "Background"

@@ -1,12 +1,16 @@
 use crate::{
-    theme::{Appearance, Colors, ThemeChoice},
+    files,
+    theme::{Appearance, BackgroundImage, Colors, ThemeChoice},
     view::{column, glyph, row, text},
+    wallpaper::Wallpaper,
 };
 use gpui_kit::{
     component::{
         ActiveTheme, Sizable,
+        button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         radio::RadioGroup,
+        slider::{Slider, SliderState},
     },
     prelude::*,
     *,
@@ -15,6 +19,9 @@ use rust_i18n::t;
 
 pub struct ThemeEditor {
     draft: Appearance,
+    pub wallpaper: Option<Entity<Wallpaper>>,
+    opacity: Entity<SliderState>,
+    picker_error: Option<String>,
     fields: [Entity<InputState>; 4],
     folder_name: String,
 }
@@ -22,6 +29,7 @@ pub struct ThemeEditor {
 impl ThemeEditor {
     pub fn new(
         draft: Appearance,
+        wallpaper: Option<Entity<Wallpaper>>,
         folder_name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -41,23 +49,108 @@ impl ThemeEditor {
             .detach();
             field
         });
+        let opacity = draft
+            .background_image
+            .as_ref()
+            .map_or(BackgroundImage::DEFAULT_OPACITY, |image| image.opacity);
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(1.)
+                .max(f32::from(BackgroundImage::MAX_OPACITY))
+                .default_value(f32::from(opacity))
+        });
         Self {
             draft,
+            wallpaper,
+            opacity,
+            picker_error: None,
             fields,
             folder_name,
         }
     }
 
+    fn choose_image(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("theme.choose_image").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = picker.await else { return };
+            let _ = this.update(cx, |editor, cx| {
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            editor.picker_error = None;
+                            editor.wallpaper = Some(Wallpaper::load(path, cx));
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(error) => editor.picker_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn opacity_slider(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex_1()
+            // A fast drag may end before the slider receives its first drag move.
+            .capture_any_mouse_up(cx.listener(|editor, event: &MouseUpEvent, window, cx| {
+                if event.button == MouseButton::Left && cx.has_active_drag() {
+                    editor.opacity.update(cx, |slider, cx| {
+                        slider.update_value_by_position(
+                            Axis::Horizontal,
+                            event.position,
+                            false,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            }))
+            .child(
+                Slider::new(&self.opacity)
+                    .bg(cx.theme().primary)
+                    .text_color(cx.theme().background)
+                    .accessibility_label(t!("theme.opacity")),
+            )
+    }
+
+    fn opacity(&self, cx: &App) -> u8 {
+        self.opacity.read(cx).value().start().round() as u8
+    }
+
     pub fn appearance(&self, cx: &App) -> Option<Appearance> {
-        let custom = match self.custom_colors(cx) {
-            Some(colors) => colors,
-            None if self.draft.choice != ThemeChoice::Custom => self.draft.custom,
-            None => return None,
+        let background_image = if let Some(image) = &self.wallpaper {
+            let image = image.read(cx);
+            // A missing saved image must not prevent changes to other settings.
+            if !matches!(image.result, Some(Ok(_))) {
+                let saved = self.draft.background_image.as_ref()?;
+                if saved.path != image.path {
+                    return None;
+                }
+            }
+            Some(BackgroundImage {
+                path: image.path.clone(),
+                opacity: self.opacity(cx),
+            })
+        } else {
+            None
         };
         Some(Appearance {
-            custom,
-            ..self.draft
+            choice: self.draft.choice,
+            custom: self.validated_colors(cx)?,
+            background_image,
         })
+    }
+
+    fn validated_colors(&self, cx: &App) -> Option<Colors> {
+        self.custom_colors(cx)
+            .or_else(|| (self.draft.choice != ThemeChoice::Custom).then_some(self.draft.custom))
     }
 
     fn custom_colors(&self, cx: &App) -> Option<Colors> {
@@ -121,19 +214,80 @@ impl Render for ThemeEditor {
                     )),
             );
         }
-        match self.appearance(cx) {
-            Some(appearance) => {
-                let p = appearance.palette();
+        let image = self.wallpaper.as_ref().map(|image| image.read(cx));
+        let opacity = self.opacity(cx);
+        let mut controls = row()
+            .gap(px(8.))
+            .child(text(t!("theme.background_image"), 13., ink).font_weight(FontWeight::MEDIUM))
+            .child(
+                text(
+                    image.map(|i| files::label(&i.path)).unwrap_or_default(),
+                    12.,
+                    muted,
+                )
+                .flex_1()
+                .min_w_0(),
+            )
+            .child(
+                Button::new("choose-image")
+                    .small()
+                    .label(t!("theme.choose_image"))
+                    .on_click(cx.listener(|editor, _, _, cx| editor.choose_image(cx))),
+            );
+        if image.is_some() {
+            controls = controls.child(
+                Button::new("remove-image")
+                    .ghost()
+                    .small()
+                    .label(t!("theme.remove_image"))
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.wallpaper = None;
+                        editor.picker_error = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        editor = editor.child(controls);
+        if let Some(error) = &self.picker_error {
+            editor = editor.child(text(error.clone(), 12., cx.theme().danger));
+        }
+        if let Some(image) = image {
+            editor = editor.child(match &image.result {
+                None => text(t!("preview.loading"), 12., muted),
+                Some(Err(error)) => div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().danger)
+                    .child(SharedString::from(t!("theme.image_error", error = error))),
+                Some(Ok(_)) => row()
+                    .gap(px(12.))
+                    .child(text(t!("theme.opacity"), 12., muted))
+                    .child(self.opacity_slider(cx))
+                    .child(
+                        text(format!("{opacity}%"), 12., ink)
+                            .w(px(34.))
+                            .text_right(),
+                    ),
+            });
+        }
+        match self.validated_colors(cx) {
+            Some(colors) => {
+                let p = crate::theme::Palette::from(self.draft.choice.colors(colors));
                 editor.child(
                     row()
                         .w_full()
-                        .h(px(32.))
+                        .relative()
+                        .h(px(if image.is_some() { 64. } else { 32. }))
                         .gap(px(8.))
                         .px(px(10.))
                         .rounded_md()
                         .border_1()
                         .border_color(p.line)
                         .bg(p.canvas)
+                        .children(
+                            image
+                                .and_then(|i| i.layer(opacity))
+                                .map(|layer| layer.rounded_md()),
+                        )
                         .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(p.accent))
                         .child(glyph("folder", 16., p.folder))
                         .child(text(self.folder_name.clone(), 13., p.ink).flex_1())

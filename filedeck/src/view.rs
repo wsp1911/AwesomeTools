@@ -5,6 +5,7 @@ use crate::{
     places::SidebarPlace,
     theme::Palette,
     theme_editor::ThemeEditor,
+    wallpaper::Wallpaper,
 };
 use gpui_kit::{
     base::{InteractiveElementExt as _, Tab as TabButton, Tabs},
@@ -456,8 +457,15 @@ impl Deck {
             input
         });
         let folder_name = files::label(&self.panes[self.focused].tab().path);
-        let theme_editor =
-            cx.new(|cx| ThemeEditor::new(self.settings.appearance, folder_name, window, cx));
+        let theme_editor = cx.new(|cx| {
+            ThemeEditor::new(
+                self.settings.appearance.clone(),
+                self.wallpaper.clone(),
+                folder_name,
+                window,
+                cx,
+            )
+        });
         let language = Rc::new(Cell::new(self.settings.language));
         let hidden = Rc::new(RefCell::new(self.settings.hidden.clone()));
         let first = Cell::new(true);
@@ -562,14 +570,21 @@ impl Deck {
                     };
                     match owner.update(cx, |deck, cx| {
                         let drives_visible = deck.settings.shows(SidebarSection::Drives);
-                        let previous = deck.settings.appearance;
+                        let previous = deck.settings.appearance.clone();
                         deck.settings.save(
                             value.as_ref(),
                             &hidden.borrow(),
                             language.get(),
                             appearance,
                         )?;
-                        if previous != deck.settings.appearance {
+                        deck.wallpaper = Wallpaper::for_settings(
+                            deck.settings.appearance.background_image.as_ref(),
+                            theme_editor.read(cx).wallpaper.clone(),
+                            cx,
+                        );
+                        if previous.choice != deck.settings.appearance.choice
+                            || previous.custom != deck.settings.appearance.custom
+                        {
                             deck.palette = deck.settings.appearance.palette();
                             deck.palette.apply(cx);
                         }
@@ -1229,7 +1244,6 @@ impl Deck {
             .id(("pane", p))
             .size_full()
             .overflow_hidden()
-            .bg(colors.canvas)
             .can_drop(move |value, _, _| {
                 value
                     .downcast_ref::<DraggedTab>()
@@ -1411,6 +1425,20 @@ impl Render for Deck {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .child(self.sidebar(window, cx))
-            .child(div().flex_1().min_w_0().child(self.workspace(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .children(
+                        self.wallpaper
+                            .as_ref()
+                            .zip(self.settings.appearance.background_image.as_ref())
+                            .and_then(|(wallpaper, settings)| {
+                                wallpaper.read(cx).layer(settings.opacity)
+                            }),
+                    )
+                    .child(self.workspace(cx)),
+            )
     }
 }

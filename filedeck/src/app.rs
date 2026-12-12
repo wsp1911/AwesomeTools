@@ -2,6 +2,7 @@ use crate::{
     config::{Settings, SidebarSection},
     files::{self, Column, Entry, Preview, Sort},
     places::{self, Drive, Group, Places, SidebarPlace},
+    wallpaper::Wallpaper,
 };
 use gpui_kit::{
     component::{
@@ -143,6 +144,7 @@ pub struct Deck {
     pub drives: Vec<Drive>,
     pub notice: String,
     pub settings: Settings,
+    pub wallpaper: Option<Entity<Wallpaper>>,
     pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
     next_id: usize,
@@ -184,6 +186,11 @@ impl Deck {
             layout: Layout::Side,
             focused: 0,
             notice,
+            wallpaper: Wallpaper::for_settings(
+                settings.appearance.background_image.as_ref(),
+                None,
+                cx,
+            ),
             settings,
             palette,
             can_save: saved.is_ok(),
