@@ -58,6 +58,21 @@ settings:
   path_hint:
     zh-CN: "支持绝对路径或 ~/ 开头的路径。默认值为 ~（用户文件夹）。"
     en: "Use an absolute path or start with ~/. The default is ~ (your home folder)."
+  search:
+    zh-CN: "搜索"
+    en: "Search"
+  threads:
+    zh-CN: "扫描线程数"
+    en: "Scan threads"
+  threads_hint:
+    zh-CN: "可设置 1–%{max} 个线程，用于全盘扫描和文件夹内搜索。"
+    en: "Use 1–%{max} threads for disk scans and folder searches."
+  threads_invalid:
+    zh-CN: "扫描线程数应为 1–%{max} 之间的整数。"
+    en: "Enter a whole number from 1 to %{max} for scan threads."
+  spotlight:
+    zh-CN: "全局搜索使用 Spotlight（仅限已索引的位置）"
+    en: "Use Spotlight for global search (indexed locations only)"
   sidebar:
     zh-CN: "侧栏显示"
     en: "Show in sidebar"
@@ -398,3 +413,34 @@ error:
   absolute_path:
     zh-CN: "请输入绝对路径，或使用 ~ 表示用户文件夹"
     en: "Enter an absolute path or use ~ for your home folder"
+search:
+  global:
+    zh-CN: "全局搜索"
+    en: "Global Search"
+  folder:
+    zh-CN: "在此文件夹中搜索"
+    en: "Search in This Folder"
+  placeholder:
+    zh-CN: "输入文件或文件夹名称"
+    en: "Enter a file or folder name"
+  all:
+    zh-CN: "所有驱动器"
+    en: "All drives"
+  running:
+    zh-CN: "正在搜索…"
+    en: "Searching…"
+  empty:
+    zh-CN: "未找到匹配项"
+    en: "No matches found"
+  count:
+    zh-CN: "找到 %{n} 项"
+    en: "%{n} found"
+  partial:
+    zh-CN: "找到 %{n} 项，跳过 %{skipped} 个无法读取的项目"
+    en: "%{n} found · %{skipped} unreadable items skipped"
+  limit:
+    zh-CN: "已显示前 %{n} 项，输入更多字符可缩小范围"
+    en: "Showing the first %{n} results. Type more to narrow your search."
+  error:
+    zh-CN: "搜索失败 · %{error}"
+    en: "Search failed · %{error}"

@@ -1,5 +1,5 @@
 use crate::{
-    config::{Settings, SidebarSection},
+    config::{Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
     places::{self, Drive, Group, Places, SidebarPlace},
     wallpaper::Wallpaper,
@@ -14,6 +14,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use std::{
     cell::Cell,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -130,6 +131,12 @@ pub enum CloseTabs {
     Right,
 }
 
+enum Load {
+    Read,
+    Resort(Vec<Entry>),
+    Reveal(OsString),
+}
+
 enum Change {
     Contents(PathBuf),
     Delete(PathBuf),
@@ -204,7 +211,7 @@ impl Deck {
         deck.add_pane(path, cx);
         let right = deck.new_tab_path();
         deck.add_pane(right, cx);
-        if deck.settings.shows(SidebarSection::Drives) {
+        if deck.settings.enabled(Toggle::Drives) {
             deck.refresh_drives(cx);
         }
         deck
@@ -222,7 +229,7 @@ impl Deck {
             tab_scroll: ScrollHandle::new(),
             preview_height: PreviewHeight::Collapsed,
         });
-        self.load(id, None, cx);
+        self.load(id, Load::Read, cx);
     }
     fn tab_by_id(&mut self, id: usize) -> Option<&mut Tab> {
         self.panes
@@ -251,10 +258,23 @@ impl Deck {
     }
     pub fn new_tab(&mut self, pane: usize, cx: &mut Context<Self>) {
         let path = self.new_tab_path();
+        self.open_tab(pane, path, None, cx);
+    }
+    pub fn open_tab(
+        &mut self,
+        pane: usize,
+        path: PathBuf,
+        reveal: Option<&OsStr>,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.fresh(path);
         let id = tab.id;
         self.insert_tab(pane, self.panes[pane].tabs.len(), tab, cx);
-        self.load(id, None, cx);
+        self.load(
+            id,
+            reveal.map_or(Load::Read, |name| Load::Reveal(name.to_owned())),
+            cx,
+        );
     }
     pub fn duplicate_tab(&mut self, pane: usize, id: usize, cx: &mut Context<Self>) {
         let Some(index) = self.panes[pane].tabs.iter().position(|tab| tab.id == id) else {
@@ -266,7 +286,7 @@ impl Deck {
         tab.sort = sort;
         let id = tab.id;
         self.insert_tab(pane, index + 1, tab, cx);
-        self.load(id, None, cx);
+        self.load(id, Load::Read, cx);
     }
     fn insert_tab(&mut self, pane: usize, index: usize, tab: Tab, cx: &mut Context<Self>) {
         let p = &mut self.panes[pane];
@@ -289,7 +309,7 @@ impl Deck {
             let replacement = self.fresh(path);
             let replacement_id = replacement.id;
             self.panes[from].tabs.push(replacement);
-            self.load(replacement_id, None, cx);
+            self.load(replacement_id, Load::Read, cx);
         }
         let source = &mut self.panes[from];
         let tab = source.remove_tab(index);
@@ -343,7 +363,7 @@ impl Deck {
             self.notice = t!("notice.sidebar_save", error = e).into_owned();
         }
     }
-    fn load(&mut self, id: usize, cached: Option<Vec<Entry>>, cx: &mut Context<Self>) {
+    fn load(&mut self, id: usize, mode: Load, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_by_id(id) else {
             return;
         };
@@ -358,9 +378,9 @@ impl Deck {
         tab.preview = None;
         tab.preview_task = None;
         let work = cx.background_spawn(async move {
-            if let Some(mut entries) = cached {
+            if let Load::Resort(mut entries) = mode {
                 sort.apply(&mut entries);
-                Ok((path, entries))
+                Ok((path, entries, None))
             } else {
                 // Resolve ".." through the filesystem so parent navigation also works
                 // when the address crosses a symbolic link.
@@ -373,7 +393,14 @@ impl Deck {
                     path
                 };
                 let entries = files::list(&path, sort)?;
-                Ok::<_, io::Error>((path, entries))
+                let selected = if let Load::Reveal(name) = mode {
+                    entries
+                        .iter()
+                        .position(|e| e.path.file_name() == Some(&name))
+                } else {
+                    None
+                };
+                Ok::<_, io::Error>((path, entries, selected))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -384,7 +411,11 @@ impl Deck {
                 };
                 tab.loading = false;
                 match result {
-                    Ok((path, entries)) => {
+                    Ok((path, entries, selected)) => {
+                        tab.selected = selected;
+                        if let Some(index) = selected {
+                            tab.scroll.scroll_to_item(index, ScrollStrategy::Center);
+                        }
                         tab.path = path;
                         tab.entries = entries;
                         if std::mem::take(&mut tab.record_visit) {
@@ -412,15 +443,19 @@ impl Deck {
         tab.scroll = UniformListScrollHandle::new();
         tab.entries = Vec::new();
         let id = tab.id;
-        self.load(id, None, cx);
+        self.load(id, Load::Read, cx);
     }
     pub fn sort(&mut self, p: usize, col: Column, cx: &mut Context<Self>) {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
         tab.sort.choose(col);
-        let cache = (!tab.loading && tab.error.is_none()).then(|| std::mem::take(&mut tab.entries));
+        let mode = if tab.loading || tab.error.is_some() {
+            Load::Read
+        } else {
+            Load::Resort(std::mem::take(&mut tab.entries))
+        };
         let id = tab.id;
-        self.load(id, cache, cx);
+        self.load(id, mode, cx);
     }
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) {
         let work = cx.background_spawn(async { places::drives() });
@@ -435,7 +470,7 @@ impl Deck {
     }
     pub fn refresh(&mut self, p: usize, cx: &mut Context<Self>) {
         self.focused = p;
-        self.load(self.panes[p].tab().id, None, cx);
+        self.load(self.panes[p].tab().id, Load::Read, cx);
     }
     pub fn select(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
         self.focused = p;
@@ -666,7 +701,7 @@ impl Deck {
             self.persist();
         }
         for id in reload {
-            self.load(id, None, cx);
+            self.load(id, Load::Read, cx);
         }
     }
 

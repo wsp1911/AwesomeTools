@@ -1,8 +1,9 @@
 use crate::{
     app::{CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab},
-    config::{Language, SidebarSection},
+    config::{Language, Settings, Toggle},
     files::{self, Column, Entry, Preview},
     places::SidebarPlace,
+    search::SearchThreads,
     theme::Palette,
     theme_editor::ThemeEditor,
     wallpaper::Wallpaper,
@@ -12,7 +13,7 @@ use gpui_kit::{
     component::{
         Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
-        input::{Input, InputState},
+        input::{Input, InputState, NumberInput},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
@@ -146,14 +147,26 @@ fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
     }
 }
 
-struct PathMenu<'a> {
-    owner: WeakEntity<Deck>,
-    path: &'a Path,
+pub(crate) struct PathMenu<'a> {
+    pub(crate) owner: WeakEntity<Deck>,
+    pub(crate) path: &'a Path,
 }
 
 impl PathMenu<'_> {
+    pub(crate) fn copy_path(&self) -> PopupMenuItem {
+        self.item(t!("menu.copy_path"), |d, path, _, cx| {
+            d.copy_path(&path, cx)
+        })
+    }
+
     fn properties(&self) -> PopupMenuItem {
         self.item(t!("menu.properties"), Deck::show_properties)
+    }
+
+    fn search(&self, pane: usize) -> PopupMenuItem {
+        self.item(t!("search.folder"), move |deck, path, window, cx| {
+            deck.open_search(pane, Some(path), window, cx);
+        })
     }
 
     fn open_in_terminal(&self) -> PopupMenuItem {
@@ -247,7 +260,7 @@ impl Deck {
             .overflow_y_scroll()
             .px(px(10.))
             .pb(px(16.));
-        if self.settings.shows(SidebarSection::Drives) {
+        if self.settings.enabled(Toggle::Drives) {
             side = side.child(
                 section(t!("sidebar.drives"), colors).child(
                     tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
@@ -320,7 +333,7 @@ impl Deck {
             }
             side = side.child(volumes.overflow_y_scrollbar());
         }
-        if self.settings.shows(SidebarSection::Frequent) {
+        if self.settings.enabled(Toggle::Frequent) {
             let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
             frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
             side = side.child(section(t!("sidebar.frequent"), colors));
@@ -328,7 +341,7 @@ impl Deck {
                 side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
             }
         }
-        if self.settings.shows(SidebarSection::Recent) {
+        if self.settings.enabled(Toggle::Recent) {
             side = side.child(section(t!("sidebar.recent"), colors));
             for (i, v) in self.places.visits.iter().take(5).enumerate() {
                 side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
@@ -457,6 +470,11 @@ impl Deck {
                     .on_click(cx.listener(|d, _, w, cx| d.open_settings(w, cx))),
             )
             .child(picker)
+            .child(
+                tool("search", "search", t!("search.global"))
+                    .accessibility_label(t!("search.global"))
+                    .on_click(cx.listener(|d, _, w, cx| d.open_search(d.focused, None, w, cx))),
+            )
     }
 
     fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -465,6 +483,16 @@ impl Deck {
             let mut input = InputState::new(window, cx);
             input.set_value(self.settings.path_text().to_owned(), window, cx);
             input.select_all(window, cx);
+            input
+        });
+        let default_threads = SearchThreads::default().get();
+        let threads = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .min(1.)
+                .max(f64::from(SearchThreads::MAX))
+                .step(1.)
+                .validate(|value, _| value.bytes().all(|b| b.is_ascii_digit()));
+            input.set_value(self.settings.search_threads.get().to_string(), window, cx);
             input
         });
         let folder_name = files::label(&self.panes[self.focused].tab().path);
@@ -478,7 +506,7 @@ impl Deck {
             )
         });
         let language = Rc::new(Cell::new(self.settings.language));
-        let hidden = Rc::new(RefCell::new(self.settings.hidden.clone()));
+        let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
         let first = Cell::new(true);
         let error = Rc::new(RefCell::new(String::new()));
         let owner = cx.entity();
@@ -502,7 +530,16 @@ impl Deck {
                             window.refresh();
                         }),
                 );
-            let reset = input.clone();
+            let reset = |id: &'static str, field: &Entity<InputState>, value: String| {
+                let field = field.clone();
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .label(t!("settings.reset"))
+                    .on_click(move |_, w, cx| {
+                        field.update(cx, |input, cx| input.set_value(value.clone(), w, cx))
+                    })
+            };
             let field = column()
                 .gap(px(7.))
                 .child(
@@ -512,16 +549,11 @@ impl Deck {
                             text(t!("settings.new_tab_path"), 13., colors.ink)
                                 .font_weight(FontWeight::MEDIUM),
                         )
-                        .child(
-                            Button::new("reset-new-tab-path")
-                                .ghost()
-                                .small()
-                                .label(t!("settings.reset"))
-                                .on_click(move |_, w, cx| {
-                                    reset
-                                        .update(cx, |s, cx| s.set_value(crate::config::HOME, w, cx))
-                                }),
-                        ),
+                        .child(reset(
+                            "reset-new-tab-path",
+                            &input,
+                            crate::config::HOME.into(),
+                        )),
                 )
                 .child(Input::new(&input))
                 .child(
@@ -529,41 +561,65 @@ impl Deck {
                         .text_size(px(12.))
                         .text_color(colors.muted)
                         .child(SharedString::from(t!("settings.path_hint"))),
-                )
-                .when(!error.borrow().is_empty(), |s| {
-                    s.child(text(error.borrow().clone(), 12., colors.error))
-                });
-            let mut sections = column()
-                .mt(px(12.))
-                .pt(px(12.))
-                .gap(px(8.))
-                .border_t_1()
-                .border_color(colors.line)
+                );
+            let toggle = |option: Toggle| {
+                let disabled = disabled.clone();
+                let checked = !disabled.borrow().contains(&option);
+                Switch::new(option.key())
+                    .small()
+                    .checked(checked)
+                    .label(SharedString::from(option.label()))
+                    .on_change(move |on, window, _| {
+                        if *on {
+                            disabled.borrow_mut().remove(&option);
+                        } else {
+                            disabled.borrow_mut().insert(option);
+                        }
+                        window.refresh();
+                    })
+            };
+            let group = |title: SharedString| {
+                column()
+                    .mt(px(12.))
+                    .pt(px(12.))
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .child(text(title, 13., colors.ink).font_weight(FontWeight::MEDIUM))
+            };
+            let search = group(t!("settings.search").into())
                 .child(
-                    text(t!("settings.sidebar"), 13., colors.ink).font_weight(FontWeight::MEDIUM),
-                );
-            for section in SidebarSection::ALL {
-                let hidden = hidden.clone();
-                let checked = !hidden.borrow().contains(&section);
-                sections = sections.child(
-                    Switch::new(section.key())
-                        .small()
-                        .checked(checked)
-                        .label(SharedString::from(section.label()))
-                        .on_change(move |on, window, _| {
-                            if *on {
-                                hidden.borrow_mut().remove(&section);
-                            } else {
-                                hidden.borrow_mut().insert(section);
-                            }
-                            window.refresh();
-                        }),
-                );
-            }
+                    row()
+                        .gap(px(8.))
+                        .child(text(t!("settings.threads"), 13., colors.ink).flex_1())
+                        .child(
+                            row().w(px(112.)).child(
+                                NumberInput::new(&threads)
+                                    .small()
+                                    .accessibility_label(t!("settings.threads")),
+                            ),
+                        )
+                        .child(reset(
+                            "reset-search-threads",
+                            &threads,
+                            default_threads.to_string(),
+                        )),
+                )
+                .child(text(
+                    t!("settings.threads_hint", max = SearchThreads::MAX),
+                    12.,
+                    colors.muted,
+                ));
+            #[cfg(target_os = "macos")]
+            let search = search.child(toggle(Toggle::Spotlight));
+            let sections = group(t!("settings.sidebar").into())
+                .children([Toggle::Drives, Toggle::Frequent, Toggle::Recent].map(toggle));
             let language = language.clone();
-            let hidden = hidden.clone();
+            let disabled = disabled.clone();
+            let message = error.borrow().clone();
             let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
             let theme_editor = theme_editor.clone();
+            let threads = threads.clone();
             dialog
                 .confirm()
                 .width(px(510.))
@@ -571,23 +627,41 @@ impl Deck {
                 .child(theme_editor.clone())
                 .child(languages)
                 .child(field)
+                .child(search)
                 .child(sections)
+                .when(!message.is_empty(), |s| {
+                    s.child(text(message, 12., colors.error))
+                })
                 .ok_text(t!("dialog.save"))
                 .cancel_text(t!("dialog.cancel"))
                 .on_ok(move |_, window, cx| {
                     let value = input.read(cx).value();
+                    let Some(search_threads) = threads
+                        .read(cx)
+                        .value()
+                        .parse()
+                        .ok()
+                        .and_then(SearchThreads::new)
+                    else {
+                        *error.borrow_mut() =
+                            t!("settings.threads_invalid", max = SearchThreads::MAX).into_owned();
+                        threads.focus_handle(cx).focus(window, cx);
+                        window.refresh();
+                        return false;
+                    };
                     let Some(appearance) = theme_editor.read(cx).appearance(cx) else {
                         return false;
                     };
                     match owner.update(cx, |deck, cx| {
-                        let drives_visible = deck.settings.shows(SidebarSection::Drives);
+                        let drives_visible = deck.settings.enabled(Toggle::Drives);
                         let previous = deck.settings.appearance.clone();
-                        deck.settings.save(
-                            value.as_ref(),
-                            &hidden.borrow(),
-                            language.get(),
+                        deck.settings.save(Settings {
+                            new_tab_path: Some(value.to_string()),
+                            disabled: disabled.borrow().clone(),
+                            language: language.get(),
+                            search_threads,
                             appearance,
-                        )?;
+                        })?;
                         deck.wallpaper = Wallpaper::for_settings(
                             deck.settings.appearance.background_image.as_ref(),
                             theme_editor.read(cx).wallpaper.clone(),
@@ -601,7 +675,7 @@ impl Deck {
                         }
                         deck.settings.language.apply();
                         window.refresh();
-                        if !drives_visible && deck.settings.shows(SidebarSection::Drives) {
+                        if !drives_visible && deck.settings.enabled(Toggle::Drives) {
                             deck.refresh_drives(cx);
                         }
                         cx.notify();
@@ -778,6 +852,7 @@ impl Deck {
                 menu.item(target.item(t!("menu.open"), move |d, path, _, cx| {
                     d.activate(p, path, dir, cx)
                 }))
+                .when(dir, |menu| menu.item(target.search(p)))
                 .item(if dir {
                     target.open_in_terminal()
                 } else {
@@ -785,9 +860,7 @@ impl Deck {
                 })
                 .separator()
                 .item(target.item(t!("menu.copy"), |d, path, _, cx| d.copy(path, cx)))
-                .item(target.item(t!("menu.copy_path"), |d, path, _, cx| {
-                    d.copy_path(&path, cx)
-                }))
+                .item(target.copy_path())
                 .item(target.item(t!("menu.rename"), move |d, path, w, cx| {
                     d.prompt(p, Edit::Rename(path), w, cx)
                 }))
@@ -970,11 +1043,10 @@ impl Deck {
             path,
         };
         menu.separator()
+            .item(target.search(p))
             .item(target.open_in_terminal())
             .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| d.copy(path, cx)))
-            .item(target.item(t!("menu.copy_path"), |d, path, _, cx| {
-                d.copy_path(&path, cx)
-            }))
+            .item(target.copy_path())
             .item(target.item(t!("menu.paste_here"), |d, path, _, cx| {
                 d.paste_into(path, cx)
             }))

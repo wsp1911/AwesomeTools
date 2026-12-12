@@ -8,6 +8,8 @@ mod files;
 mod image_preview;
 mod places;
 mod platform;
+mod search;
+mod search_dialog;
 mod theme;
 mod theme_editor;
 mod view;

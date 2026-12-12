@@ -1,4 +1,7 @@
-use crate::theme::{Appearance, BackgroundImage};
+use crate::{
+    search::SearchThreads,
+    theme::{Appearance, BackgroundImage},
+};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -34,24 +37,35 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
     Ok(())
 }
 
+const SEARCH_THREADS: &str = "searchThreads";
 const NEW_TAB_PATH: &str = "newTabPath";
 pub const HOME: &str = "~";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SidebarSection {
+pub enum Toggle {
     Drives,
     Frequent,
     Recent,
+    #[cfg(target_os = "macos")]
+    Spotlight,
 }
 
-impl SidebarSection {
-    pub const ALL: [Self; 3] = [Self::Drives, Self::Frequent, Self::Recent];
+impl Toggle {
+    const ALL: &'static [Self] = &[
+        Self::Drives,
+        Self::Frequent,
+        Self::Recent,
+        #[cfg(target_os = "macos")]
+        Self::Spotlight,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Drives => "showDrives",
             Self::Frequent => "showFrequent",
             Self::Recent => "showRecent",
+            #[cfg(target_os = "macos")]
+            Self::Spotlight => "useSpotlight",
         }
     }
 
@@ -60,6 +74,8 @@ impl SidebarSection {
             Self::Drives => t!("sidebar.drives"),
             Self::Frequent => t!("sidebar.frequent"),
             Self::Recent => t!("sidebar.recent"),
+            #[cfg(target_os = "macos")]
+            Self::Spotlight => t!("settings.spotlight"),
         }
     }
 }
@@ -95,8 +111,27 @@ impl Language {
 pub struct Settings {
     pub language: Language,
     pub appearance: Appearance,
-    new_tab_path: Option<String>,
-    pub hidden: BTreeSet<SidebarSection>,
+    pub new_tab_path: Option<String>,
+    pub search_threads: SearchThreads,
+    pub disabled: BTreeSet<Toggle>,
+}
+
+// Only apply edits from this dialog. Another window may have changed the
+// remaining settings on disk since this one opened.
+fn update_override<T: Default + PartialEq + Serialize>(
+    overrides: &mut Map<String, Value>,
+    key: &str,
+    old: &T,
+    new: &T,
+) -> io::Result<()> {
+    if new != old {
+        if *new == T::default() {
+            overrides.remove(key);
+        } else {
+            overrides.insert(key.into(), serde_json::to_value(new)?);
+        }
+    }
+    Ok(())
 }
 
 impl Settings {
@@ -113,16 +148,22 @@ impl Settings {
             .get("language")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
-        let mut hidden = BTreeSet::new();
-        for section in SidebarSection::ALL {
-            match overrides.get(section.key()) {
+        let search_threads = overrides
+            .get(SEARCH_THREADS)
+            .and_then(Value::as_u64)
+            .and_then(|value| u8::try_from(value).ok())
+            .and_then(SearchThreads::new)
+            .unwrap_or_default();
+        let mut disabled = BTreeSet::new();
+        for &toggle in Toggle::ALL {
+            match overrides.get(toggle.key()) {
                 None | Some(Value::Bool(true)) => {}
                 Some(Value::Bool(false)) => {
-                    hidden.insert(section);
+                    disabled.insert(toggle);
                 }
                 Some(_) => {
                     return Err(io::Error::other(
-                        t!("error.boolean", key = section.key()).into_owned(),
+                        t!("error.boolean", key = toggle.key()).into_owned(),
                     ));
                 }
             }
@@ -145,12 +186,13 @@ impl Settings {
             appearance,
             language,
             new_tab_path,
-            hidden,
+            search_threads,
+            disabled,
         })
     }
 
-    pub fn shows(&self, section: SidebarSection) -> bool {
-        !self.hidden.contains(&section)
+    pub fn enabled(&self, toggle: Toggle) -> bool {
+        !self.disabled.contains(&toggle)
     }
 
     pub fn path_text(&self) -> &str {
@@ -161,88 +203,52 @@ impl Settings {
         expand(self.path_text(), dirs::home_dir().as_deref())
     }
 
-    pub fn save(
-        &mut self,
-        value: &str,
-        hidden: &BTreeSet<SidebarSection>,
-        language: Language,
-        appearance: Appearance,
-    ) -> io::Result<()> {
-        self.save_at(
-            &file("settings.json")?,
-            value,
-            hidden,
-            language,
-            appearance,
-            dirs::home_dir().as_deref(),
-        )
+    pub fn save(&mut self, draft: Settings) -> io::Result<()> {
+        self.save_at(&file("settings.json")?, draft, dirs::home_dir().as_deref())
     }
 
-    fn save_at(
-        &mut self,
-        file: &Path,
-        value: &str,
-        hidden: &BTreeSet<SidebarSection>,
-        language: Language,
-        appearance: Appearance,
-        home: Option<&Path>,
-    ) -> io::Result<()> {
-        let path = expand(value, home)?;
-        let new_path = (Some(path.as_path()) != home).then(|| value.to_owned());
+    fn save_at(&mut self, file: &Path, mut draft: Settings, home: Option<&Path>) -> io::Result<()> {
+        if Some(expand(draft.path_text(), home)?.as_path()) == home {
+            draft.new_tab_path = None;
+        }
         let stored: Map<String, Value> = read(file)?;
         let mut overrides = stored.clone();
-        if appearance.background_image != self.appearance.background_image {
-            if let Some(image) = &appearance.background_image {
-                overrides.insert("backgroundImage".into(), serde_json::to_value(image)?);
-            } else {
-                overrides.remove("backgroundImage");
-            }
-        }
-        if appearance.choice != self.appearance.choice {
-            if appearance.choice == Default::default() {
-                overrides.remove("theme");
-            } else {
-                overrides.insert("theme".into(), serde_json::to_value(appearance.choice)?);
-            }
-        }
-        if appearance.custom != self.appearance.custom {
-            if appearance.custom == Default::default() {
-                overrides.remove("customTheme");
-            } else {
-                overrides.insert(
-                    "customTheme".into(),
-                    serde_json::to_value(appearance.custom)?,
-                );
-            }
-        }
-        if language != self.language
-            || (language == Language::default()
-                && overrides.get("language").and_then(Value::as_str) == Some("zh-CN"))
+        let before = &self.appearance;
+        let after = &draft.appearance;
+        update_override(
+            &mut overrides,
+            "backgroundImage",
+            &before.background_image,
+            &after.background_image,
+        )?;
+        update_override(&mut overrides, "theme", &before.choice, &after.choice)?;
+        update_override(&mut overrides, "customTheme", &before.custom, &after.custom)?;
+        update_override(
+            &mut overrides,
+            NEW_TAB_PATH,
+            &self.new_tab_path,
+            &draft.new_tab_path,
+        )?;
+        update_override(
+            &mut overrides,
+            SEARCH_THREADS,
+            &self.search_threads,
+            &draft.search_threads,
+        )?;
+        update_override(&mut overrides, "language", &self.language, &draft.language)?;
+        if draft.language == Language::default()
+            && overrides.get("language").and_then(Value::as_str) == Some("zh-CN")
         {
-            if language == Language::default() {
-                overrides.remove("language");
-            } else {
-                overrides.insert("language".into(), serde_json::to_value(language)?);
-            }
+            overrides.remove("language");
         }
-        if new_path != self.new_tab_path {
-            match new_path {
-                Some(path) => {
-                    overrides.insert(NEW_TAB_PATH.into(), Value::String(path));
+        for &toggle in Toggle::ALL {
+            let key = toggle.key();
+            if draft.enabled(toggle) {
+                if !self.enabled(toggle) || overrides.get(key) == Some(&Value::Bool(true)) {
+                    overrides.remove(key);
                 }
-                None => {
-                    overrides.remove(NEW_TAB_PATH);
-                }
-            }
-        }
-        for section in SidebarSection::ALL {
-            let was_hidden = self.hidden.contains(&section);
-            let hide = hidden.contains(&section);
-            let key = section.key();
-            if hide && !was_hidden {
+            } else if self.enabled(toggle) {
                 overrides.insert(key.into(), Value::Bool(false));
-            } else if !hide && (was_hidden || overrides.get(key) == Some(&Value::Bool(true))) {
-                overrides.remove(key);
             }
         }
         let updated = Self::from_overrides(&overrides)?;
@@ -281,23 +287,16 @@ mod tests {
         let file = home.join("settings.json");
         let mut settings = Settings::default();
         settings
-            .save_at(
-                &file,
-                "~",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
-                Some(home),
-            )
+            .save_at(&file, Settings::default(), Some(home))
             .unwrap();
         assert!(!file.exists());
         settings
             .save_at(
                 &file,
-                "~/projects",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    new_tab_path: Some("~/projects".to_owned()),
+                    ..Settings::default()
+                },
                 Some(home),
             )
             .unwrap();
@@ -308,10 +307,10 @@ mod tests {
         settings
             .save_at(
                 &file,
-                home.to_str().unwrap(),
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    new_tab_path: Some(home.to_str().unwrap().to_owned()),
+                    ..Settings::default()
+                },
                 Some(home),
             )
             .unwrap();
@@ -320,22 +319,15 @@ mod tests {
         settings
             .save_at(
                 &file,
-                "~/work",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    new_tab_path: Some("~/work".to_owned()),
+                    ..Settings::default()
+                },
                 Some(home),
             )
             .unwrap();
         settings
-            .save_at(
-                &file,
-                "~",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
-                Some(home),
-            )
+            .save_at(&file, Settings::default(), Some(home))
             .unwrap();
         assert_eq!(
             read::<Value>(&file).unwrap(),
@@ -350,7 +342,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         let mut settings = Settings::default();
-        let hidden = BTreeSet::new();
         let mut appearance = Appearance {
             choice: ThemeChoice::Custom,
             background_image: None,
@@ -365,10 +356,11 @@ mod tests {
             settings
                 .save_at(
                     &file,
-                    HOME,
-                    &hidden,
-                    settings.language,
-                    appearance.clone(),
+                    Settings {
+                        language: settings.language,
+                        appearance: appearance.clone(),
+                        ..Settings::default()
+                    },
                     Some(dir.path()),
                 )
                 .unwrap();
@@ -402,10 +394,11 @@ mod tests {
             settings
                 .save_at(
                     &file,
-                    HOME,
-                    &BTreeSet::new(),
-                    Language::English,
-                    appearance.clone(),
+                    Settings {
+                        language: Language::English,
+                        appearance: appearance.clone(),
+                        ..Settings::default()
+                    },
                     Some(dir.path()),
                 )
                 .unwrap();
@@ -458,16 +451,15 @@ mod tests {
     fn language_override_round_trips_and_respects_external_changes() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let hidden = BTreeSet::new();
         let mut settings = Settings::default();
         assert_eq!(settings.language, Language::Chinese);
         settings
             .save_at(
                 &file,
-                HOME,
-                &hidden,
-                Language::English,
-                Appearance::default(),
+                Settings {
+                    language: Language::English,
+                    ..Settings::default()
+                },
                 Some(dir.path()),
             )
             .unwrap();
@@ -481,14 +473,7 @@ mod tests {
             serde_json::json!({"language": "en"})
         );
         settings
-            .save_at(
-                &file,
-                HOME,
-                &hidden,
-                Language::Chinese,
-                Appearance::default(),
-                Some(dir.path()),
-            )
+            .save_at(&file, Settings::default(), Some(dir.path()))
             .unwrap();
         assert!(!file.exists());
 
@@ -496,10 +481,10 @@ mod tests {
         settings
             .save_at(
                 &file,
-                "~/work",
-                &hidden,
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    new_tab_path: Some("~/work".to_owned()),
+                    ..Settings::default()
+                },
                 Some(dir.path()),
             )
             .unwrap();
@@ -508,15 +493,73 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_choices_round_trip_and_only_store_disabled_sections() {
-        use SidebarSection::*;
+    fn search_threads_round_trip_and_reset_without_changing_other_preferences() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("settings.json");
         let mut settings = Settings::default();
+        let default = SearchThreads::default();
+        let threads = SearchThreads::new(8).unwrap();
+        write(&file, &serde_json::json!({"other": true})).unwrap();
+        settings
+            .save_at(
+                &file,
+                Settings {
+                    search_threads: threads,
+                    ..Settings::default()
+                },
+                Some(temp.path()),
+            )
+            .unwrap();
+        let stored = read(&file).unwrap();
+        assert_eq!(
+            Settings::from_overrides(&stored).unwrap().search_threads,
+            threads
+        );
+        assert_eq!(stored["searchThreads"], 8);
+        assert_eq!(settings.search_threads, threads);
+
+        settings
+            .save_at(&file, Settings::default(), Some(temp.path()))
+            .unwrap();
+        assert_eq!(settings.search_threads, default);
+        assert_eq!(
+            read::<Value>(&file).unwrap(),
+            serde_json::json!({"other": true})
+        );
+    }
+
+    #[test]
+    fn invalid_search_threads_fall_back_without_resetting_language() {
+        for count in [
+            serde_json::json!(0),
+            serde_json::json!(33),
+            serde_json::json!(257),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("4"),
+        ] {
+            let values = serde_json::from_value(
+                serde_json::json!({"searchThreads": count, "language": "en"}),
+            )
+            .unwrap();
+            let settings = Settings::from_overrides(&values).unwrap();
+            assert_eq!(settings.search_threads, SearchThreads::default());
+            assert_eq!(settings.language, Language::English);
+        }
+    }
+
+    #[test]
+    fn toggles_round_trip_and_only_store_disabled_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        let mut settings = Settings::default();
+        #[cfg(target_os = "macos")]
+        assert!(settings.enabled(Toggle::Spotlight));
         write(&file, &serde_json::json!({"theme":"dark"})).unwrap();
-        for mask in 0u8..8 {
-            let hidden: BTreeSet<_> = [Drives, Frequent, Recent]
-                .into_iter()
+        for mask in 0..(1 << Toggle::ALL.len()) {
+            let disabled: BTreeSet<_> = Toggle::ALL
+                .iter()
+                .copied()
                 .enumerate()
                 .filter(|(i, _)| mask & (1 << i) != 0)
                 .map(|(_, s)| s)
@@ -524,34 +567,28 @@ mod tests {
             settings
                 .save_at(
                     &file,
-                    "~/work",
-                    &hidden,
-                    Language::Chinese,
-                    Appearance::default(),
+                    Settings {
+                        new_tab_path: Some("~/work".to_owned()),
+                        disabled: disabled.clone(),
+                        ..Settings::default()
+                    },
                     Some(temp.path()),
                 )
                 .unwrap();
             let values: Map<String, Value> = read(&file).unwrap();
             let loaded = Settings::from_overrides(&values).unwrap();
-            for section in SidebarSection::ALL {
-                assert_eq!(loaded.shows(section), !hidden.contains(&section));
+            for &toggle in Toggle::ALL {
+                assert_eq!(loaded.enabled(toggle), !disabled.contains(&toggle));
                 assert_eq!(
-                    values.get(section.key()),
-                    hidden.contains(&section).then_some(&Value::Bool(false))
+                    values.get(toggle.key()),
+                    disabled.contains(&toggle).then_some(&Value::Bool(false))
                 );
             }
             assert_eq!(loaded.path_text(), "~/work");
             assert_eq!(values["theme"], "dark");
         }
         settings
-            .save_at(
-                &file,
-                "~",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
-                Some(temp.path()),
-            )
+            .save_at(&file, Settings::default(), Some(temp.path()))
             .unwrap();
         assert_eq!(
             read::<Value>(&file).unwrap(),
@@ -566,27 +603,28 @@ mod tests {
         let mut settings = Settings::default();
         write(
             &file,
-            &serde_json::json!({"newTabPath": "~/work", "showRecent": false}),
+            &serde_json::json!({"newTabPath": "~/work", "showRecent": false, "searchThreads": 8}),
         )
         .unwrap();
 
         settings
             .save_at(
                 &file,
-                HOME,
-                &BTreeSet::from([SidebarSection::Drives]),
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    disabled: BTreeSet::from([Toggle::Drives]),
+                    ..Settings::default()
+                },
                 Some(dir.path()),
             )
             .unwrap();
 
         assert_eq!(settings.path_text(), "~/work");
-        assert!(!settings.shows(SidebarSection::Recent));
+        assert!(!settings.enabled(Toggle::Recent));
+        assert_eq!(settings.search_threads.get(), 8);
         assert_eq!(
             read::<Value>(&file).unwrap(),
             serde_json::json!({
-                "newTabPath": "~/work", "showRecent": false, "showDrives": false
+                "newTabPath": "~/work", "showRecent": false, "showDrives": false, "searchThreads": 8
             })
         );
     }
@@ -599,10 +637,10 @@ mod tests {
         settings
             .save_at(
                 &file,
-                "~/first",
-                &BTreeSet::new(),
-                Language::Chinese,
-                Appearance::default(),
+                Settings {
+                    new_tab_path: Some("~/first".to_owned()),
+                    ..Settings::default()
+                },
                 Some(temp.path()),
             )
             .unwrap();
@@ -610,10 +648,10 @@ mod tests {
             settings
                 .save_at(
                     &file,
-                    "relative",
-                    &BTreeSet::new(),
-                    Language::Chinese,
-                    Appearance::default(),
+                    Settings {
+                        new_tab_path: Some("relative".to_owned()),
+                        ..Settings::default()
+                    },
                     Some(temp.path())
                 )
                 .is_err()
@@ -622,14 +660,7 @@ mod tests {
         fs::write(&file, "{").unwrap();
         assert!(
             settings
-                .save_at(
-                    &file,
-                    "~",
-                    &BTreeSet::new(),
-                    Language::Chinese,
-                    Appearance::default(),
-                    Some(temp.path())
-                )
+                .save_at(&file, Settings::default(), Some(temp.path()))
                 .is_err()
         );
         assert_eq!(fs::read_to_string(file).unwrap(), "{");
