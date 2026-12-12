@@ -33,6 +33,7 @@ use std::{
 const TAB_ROW_HEIGHT: Pixels = px(35.);
 const MIN_PANE_WIDTH: f32 = 300.;
 const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
+const SIDEBAR_ROW_HEIGHT: Pixels = px(29.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
 const MIN_OPEN_PREVIEW: Pixels = px(48.);
@@ -95,6 +96,14 @@ fn tool(id: impl Into<ElementId>, icon: &'static str, tip: impl Into<SharedStrin
         .small()
         .icon(kit_icon(icon))
         .tooltip(tip)
+}
+fn group_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .small()
+        .icon(kit_icon("plus"))
+        .accessibility_label(label.clone())
+        .tooltip(label)
 }
 pub(crate) fn text(value: impl Into<SharedString>, n: f32, color: Hsla) -> Div {
     div()
@@ -195,7 +204,7 @@ impl Deck {
         let colors = self.palette;
         row()
             .id(id)
-            .h(px(29.))
+            .h(SIDEBAR_ROW_HEIGHT)
             .flex_shrink_0()
             .gap(px(8.))
             .px(px(10.))
@@ -325,12 +334,19 @@ impl Deck {
                 side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
             }
         }
-        side = side.child(
-            section(t!("sidebar.favorites"), colors).child(
-                tool("pin", "plus", t!("sidebar.pin"))
-                    .on_click(cx.listener(|d, _, _, cx| d.pin(None, cx))),
-            ),
-        );
+        let pin_heading = |title: SharedString, group: Option<usize>| {
+            let add = match group {
+                None => group_button("pin", t!("sidebar.pin")),
+                Some(g) => group_button(("add-group", g), t!("sidebar.add_to_group")),
+            };
+            section(title, colors).group("pin-heading").child(
+                add.ghost()
+                    .opacity(0.)
+                    .group_hover("pin-heading", |s| s.opacity(1.))
+                    .on_click(cx.listener(move |d, _, _, cx| d.pin(group, cx))),
+            )
+        };
+        side = side.child(pin_heading(t!("sidebar.favorites").into(), None));
         if self.places.favorites.is_empty() {
             side = side.child(text(t!("sidebar.no_favorites"), 12., colors.muted).px(px(10.)));
         }
@@ -339,24 +355,8 @@ impl Deck {
             side =
                 side.child(self.with_removal_menu(item, SidebarPlace::Favorite(path.clone()), cx));
         }
-        side = side.child(
-            section(t!("sidebar.groups"), colors).child(
-                tool("group", "plus", t!("sidebar.new_group"))
-                    .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
-            ),
-        );
         for (g, group) in self.places.groups.iter().enumerate() {
-            let heading = row()
-                .id(("group-heading", g))
-                .h(px(28.))
-                .px(px(8.))
-                .gap(px(7.))
-                .child(glyph("folders", 14., colors.folder))
-                .child(text(group.name.clone(), 13., colors.secondary).flex_1())
-                .child(
-                    tool(("add-group", g), "plus", t!("sidebar.add_to_group"))
-                        .on_click(cx.listener(move |d, _, _, cx| d.pin(Some(g), cx))),
-                );
+            let heading = pin_heading(group.name.clone().into(), Some(g)).id(("group-heading", g));
             side = side.child(self.with_removal_menu(
                 heading,
                 SidebarPlace::Group(group.name.clone()),
@@ -369,14 +369,21 @@ impl Deck {
                     group: group.name.clone(),
                     path: path.clone(),
                 };
-                side = side.child(
-                    div()
-                        .ml(px(8.))
-                        .child(self.with_removal_menu(item, place, cx)),
-                );
+                side = side.child(self.with_removal_menu(item, place, cx));
             }
         }
+        side = side.child(
+            group_button("group", t!("sidebar.new_group"))
+                .outline()
+                .invisible()
+                .group_hover("sidebar", |s| s.visible())
+                .mt(px(18.))
+                .w_full()
+                .h(SIDEBAR_ROW_HEIGHT)
+                .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
+        );
         column()
+            .group("sidebar")
             .relative()
             .w(self.sidebar_width.min(max_width))
             .flex_shrink_0()

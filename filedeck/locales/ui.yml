@@ -33,9 +33,6 @@ sidebar:
   no_favorites:
     zh-CN: "暂无收藏"
     en: "No favorites yet"
-  groups:
-    zh-CN: "自定义分组"
-    en: "Custom Groups"
   new_group:
     zh-CN: "新建分组并加入当前文件夹"
     en: "Create a Group with This Folder"
