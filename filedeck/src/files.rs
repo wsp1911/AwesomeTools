@@ -227,13 +227,8 @@ pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
     let name = from
         .file_name()
         .ok_or_else(|| io::Error::other(t!("error.volume")))?;
-    let target = dest.join(name);
-    if target.symlink_metadata().is_ok() {
-        return Err(io::Error::other(
-            t!("error.target_exists", path = target.display()).into_owned(),
-        ));
-    }
-    if from.symlink_metadata()?.is_dir() && dest.canonicalize()?.starts_with(from.canonicalize()?) {
+    let is_dir = from.symlink_metadata()?.is_dir();
+    if is_dir && dest.canonicalize()?.starts_with(from.canonicalize()?) {
         return Err(io::Error::other(t!("error.copy_into_self")));
     }
     let staging = tempfile::Builder::new()
@@ -241,26 +236,79 @@ pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
         .tempdir_in(dest)?;
     let staged = staging.path().join("item");
     copy_tree(from, &staged)?;
-    renamore::rename_exclusive(staged, target)
+    let mut target = dest.join(name);
+    let mut number = 0u64;
+    loop {
+        match renamore::rename_exclusive(&staged, &target) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            // Some filesystems report a type mismatch or access error for an occupied name.
+            Err(_) if target.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(e),
+        }
+        number += 1;
+        let mut next = if is_dir {
+            name
+        } else {
+            from.file_stem().unwrap_or(name)
+        }
+        .to_owned();
+        next.push(format!(" ({number})"));
+        if !is_dir && let Some(ext) = from.extension() {
+            next.push(".");
+            next.push(ext);
+        }
+        target = dest.join(next);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn copy_protects_source_descendants_and_existing_files() {
+    fn copying_a_folder_preserves_existing_copies_and_rejects_descendants() {
         let temp = tempfile::tempdir().unwrap();
-        let src = temp.path().join("src");
+        let src = temp.path().join("src.d");
         let dst = temp.path().join("dst");
         fs::create_dir(&src).unwrap();
         fs::create_dir(&dst).unwrap();
         fs::write(src.join("a"), "first").unwrap();
         assert!(paste(&src, &src).is_err());
+        fs::create_dir(src.join("sub")).unwrap();
+        assert!(paste(&src, &src.join("sub")).is_err());
         paste(&src, &dst).unwrap();
         fs::write(src.join("a"), "updated").unwrap();
-        assert!(paste(&src, &dst).is_err());
-        assert_eq!(fs::read(dst.join("src/a")).unwrap(), b"first");
+        paste(&src, &dst).unwrap();
+        assert_eq!(fs::read(dst.join("src.d/a")).unwrap(), b"first");
+        assert_eq!(fs::read(dst.join("src.d (1)/a")).unwrap(), b"updated");
         assert!(child_path(&dst, "../escape").is_err());
+    }
+
+    #[test]
+    fn concurrent_pastes_skip_occupied_names_and_preserve_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("report.txt");
+        fs::write(&src, "report").unwrap();
+        fs::create_dir(dir.path().join("report (1).txt")).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| paste(&src, dir.path()).unwrap());
+            }
+        });
+        for n in 2..=4 {
+            assert_eq!(
+                fs::read(dir.path().join(format!("report ({n}).txt"))).unwrap(),
+                b"report"
+            );
+        }
+        for name in [".env", "README"] {
+            fs::write(dir.path().join(name), name).unwrap();
+            paste(&dir.path().join(name), dir.path()).unwrap();
+            assert_eq!(
+                fs::read(dir.path().join(format!("{name} (1)"))).unwrap(),
+                name.as_bytes()
+            );
+        }
     }
 
     #[test]

@@ -386,9 +386,6 @@ error:
   volume:
     zh-CN: "无法复制整个卷"
     en: "Cannot copy an entire volume"
-  target_exists:
-    zh-CN: "目标已存在：%{path}"
-    en: "Destination already exists: %{path}"
   copy_into_self:
     zh-CN: "无法将文件夹复制到自身内部"
     en: "Cannot copy a folder into itself"
