@@ -141,7 +141,19 @@ dialog:
   choose_app:
     zh-CN: "选择打开文件的应用"
     en: "Choose an application to open this file"
+  trash_item:
+    zh-CN: "将「%{path}」移入回收站？"
+    en: "Move “%{path}” to the Trash?"
+  move_to_trash:
+    zh-CN: "移入回收站"
+    en: "Move to Trash"
 menu:
+  delete:
+    zh-CN: "删除"
+    en: "Delete"
+  properties:
+    zh-CN: "属性"
+    en: "Properties"
   open:
     zh-CN: "打开"
     en: "Open"
@@ -234,6 +246,10 @@ tabs:
   new:
     zh-CN: "新建标签"
     en: "New tab"
+properties:
+  path:
+    zh-CN: "路径"
+    en: "Path"
 column:
   name:
     zh-CN: "名称"
@@ -264,6 +280,12 @@ folder:
     zh-CN: "刷新文件夹"
     en: "Refresh folder"
 file:
+  symlink:
+    zh-CN: "符号链接"
+    en: "Symbolic link"
+  special:
+    zh-CN: "特殊文件"
+    en: "Special file"
   folder:
     zh-CN: "文件夹"
     en: "Folder"
@@ -303,6 +325,9 @@ layout:
     zh-CN: "四分栏"
     en: "Four panes"
 notice:
+  trashed:
+    zh-CN: "已移入回收站"
+    en: "Moved to Trash"
   sidebar_read:
     zh-CN: "侧栏读取失败：%{error}"
     en: "Could not load sidebar: %{error}"

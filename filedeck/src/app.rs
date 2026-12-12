@@ -132,6 +132,7 @@ pub enum CloseTabs {
 
 enum Change {
     Contents(PathBuf),
+    Delete(PathBuf),
     Rename { from: PathBuf, to: PathBuf },
 }
 
@@ -531,6 +532,34 @@ impl Deck {
         self.notice = t!("notice.path_copied").into();
         cx.notify();
     }
+    pub fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let target = path.clone();
+            dialog
+                .confirm()
+                .title(SharedString::from(t!("menu.delete")))
+                .description(SharedString::from(t!(
+                    "dialog.trash_item",
+                    path = path.display()
+                )))
+                .cancel_text(t!("dialog.cancel"))
+                .ok_text(t!("dialog.move_to_trash"))
+                .on_ok(move |_, _, cx| {
+                    let path = target.clone();
+                    owner.update(cx, |deck, cx| {
+                        deck.operation(
+                            Some(Change::Delete(path.clone())),
+                            Some("notice.trashed"),
+                            move || crate::platform::move_to_trash(&path),
+                            cx,
+                        )
+                    });
+                    true
+                })
+        });
+    }
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
         if self.clipboard.is_none() {
             self.clipboard = Some(arboard::Clipboard::new()?);
@@ -597,17 +626,24 @@ impl Deck {
     fn refresh_changed(&mut self, change: Change, succeeded: bool, cx: &mut Context<Self>) {
         let parent = match &change {
             Change::Contents(dir) => dir.as_path(),
-            Change::Rename { from, .. } => from.parent().unwrap_or(from),
+            Change::Rename { from, .. } | Change::Delete(from) => from.parent().unwrap_or(from),
         };
         let mut reload = Vec::new();
         for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
             if tab.path == parent {
                 reload.push(tab.id);
-            } else if let Change::Rename { from, to } = &change
-                && succeeded
-                && rebase(&mut tab.path, from, to)
-            {
-                reload.push(tab.id);
+            } else if succeeded {
+                match &change {
+                    Change::Rename { from, to } if rebase(&mut tab.path, from, to) => {
+                        reload.push(tab.id)
+                    }
+                    Change::Delete(path) if tab.path.starts_with(path) => {
+                        tab.path = parent.to_owned();
+                        tab.scroll = UniformListScrollHandle::new();
+                        reload.push(tab.id);
+                    }
+                    _ => {}
+                }
             }
         }
         if let Change::Rename { from, to } = change

@@ -143,6 +143,10 @@ struct PathMenu<'a> {
 }
 
 impl PathMenu<'_> {
+    fn properties(&self) -> PopupMenuItem {
+        self.item(t!("menu.properties"), Deck::show_properties)
+    }
+
     fn open_in_terminal(&self) -> PopupMenuItem {
         self.item(t!("menu.open_in_terminal"), |d, path, _, cx| {
             d.open_in_terminal(path, cx)
@@ -607,6 +611,73 @@ impl Deck {
         });
     }
 
+    fn show_properties(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async move {
+            let metadata = path.symlink_metadata();
+            (path, metadata)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (path, result) = work.await;
+            let _ =
+                this.update_in(cx, |deck, window, cx| {
+                    let metadata = match result {
+                        Ok(metadata) => metadata,
+                        Err(error) => {
+                            deck.notice = t!("notice.operation_failed", error = error).into_owned();
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let kind = if metadata.is_symlink() {
+                        t!("file.symlink")
+                    } else if metadata.is_dir() {
+                        t!("file.folder")
+                    } else if metadata.is_file() {
+                        t!("file.generic")
+                    } else {
+                        t!("file.special")
+                    };
+                    let mut fields = vec![
+                        (t!("column.name"), files::label(&path)),
+                        (t!("properties.path"), path.display().to_string()),
+                        (t!("column.kind"), kind.into_owned()),
+                    ];
+                    if metadata.is_file() {
+                        fields.push((t!("column.size"), files::size(metadata.len())));
+                    }
+                    if let Ok(time) = metadata.modified() {
+                        fields.push((t!("column.modified"), files::modified(time).2));
+                    }
+                    let colors = deck.palette;
+                    window.open_alert_dialog(cx, move |dialog, _, _| {
+                        dialog
+                            .title(SharedString::from(t!("menu.properties")))
+                            .child(column().gap(px(8.)).children(fields.iter().map(
+                                |(key, value)| {
+                                    row()
+                                        .items_start()
+                                        .gap(px(12.))
+                                        .child(
+                                            text(key.clone(), 13., colors.muted)
+                                                .w(px(80.))
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(colors.ink)
+                                                .child(value.clone()),
+                                        )
+                                },
+                            )))
+                            .ok_text(t!("dialog.ok"))
+                    });
+                });
+        })
+        .detach();
+    }
+
     fn item(
         &self,
         p: usize,
@@ -713,8 +784,10 @@ impl Deck {
                 .item(target.item(t!("menu.rename"), move |d, path, w, cx| {
                     d.prompt(p, Edit::Rename(path), w, cx)
                 }))
+                .item(target.item(t!("menu.delete"), Deck::confirm_delete))
                 .separator()
                 .item(target.item(t!("menu.paste_current"), move |d, _, _, cx| d.paste(p, cx)))
+                .item(target.properties())
             })
             .into_any_element()
     }
@@ -914,6 +987,7 @@ impl Deck {
                     })
                     .disabled(path.parent().is_none()),
             )
+            .item(target.properties())
     }
 
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
