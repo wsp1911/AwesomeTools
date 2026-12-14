@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>文本反转义 · QuickKit</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --desk: #f4f6fa;
+      --paper: #fff;
+      --ink: #172134;
+      --muted: #5b687d;
+      --hint: #728096;
+      --line: #dce2ec;
+      --accent: #295fd5;
+      --hover: #eaf0ff;
+      --focus: #80a4f5;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      --gap: clamp(12px, 2vw, 28px);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --desk: #12151c;
+        --paper: #1b202a;
+        --ink: #e4eaf5;
+        --muted: #a9b4c8;
+        --hint: #95a1b7;
+        --line: #333d4f;
+        --accent: #91b3ff;
+        --hover: #283651;
+        --focus: #597fce;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--desk);
+      color: var(--ink);
+      font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      height: 100vh;
+      height: 100dvh;
+      min-height: 360px;
+      display: flex;
+      flex-direction: column;
+    }
+    header, .bar, footer, .heading, button {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header {
+      padding: 16px var(--gap);
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+    }
+    svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .logo {
+      width: 32px;
+      height: 32px;
+      padding: 5px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--paper);
+    }
+    strong { font-size: 19px; letter-spacing: -.6px; }
+    h1 { margin: 0; font-size: 17px; font-weight: 600; }
+    h1::before { content: "/"; margin: 0 16px 0 8px; color: var(--hint); font-weight: 400; }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      padding: var(--gap);
+    }
+    section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    section:has(textarea:focus, #result:focus) { border-color: var(--focus); }
+    .bar, footer { justify-content: space-between; padding: 8px 16px; }
+    .bar { border-bottom: 1px solid var(--line); }
+    .heading { font-size: 15px; font-weight: 600; }
+    .heading svg { color: var(--accent); }
+    button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      min-height: 40px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--accent);
+      padding: 0 12px;
+    }
+    button svg { width: 16px; height: 16px; }
+    button:hover:enabled { background: var(--hover); }
+    button:active:enabled { opacity: .7; }
+    button:focus-visible { outline: 2px solid var(--focus); }
+    button:disabled { color: var(--hint); cursor: default; }
+    [hidden] { display: none; }
+    #clear { color: var(--muted); }
+    textarea, #result {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      resize: none;
+      border: 0;
+      outline: none;
+      border-radius: 0;
+      padding: 16px;
+      background: var(--paper);
+      color: var(--ink);
+      caret-color: var(--accent);
+      font: 14px/1.75 var(--mono);
+      tab-size: 4;
+      overflow-wrap: anywhere;
+    }
+    textarea::placeholder, #result:empty::before { color: var(--hint); opacity: 1; }
+    #result {
+      position: relative;
+      overflow: auto;
+      white-space: pre-wrap;
+      cursor: text;
+    }
+    #result:empty::before { content: "反转义后的文本会实时显示在这里"; }
+    #result:not(:empty) {
+      --gutter: calc(var(--digits) * 1ch + 24px);
+      padding-left: calc(var(--gutter) + 12px);
+      background: linear-gradient(to right, var(--desk) var(--gutter), var(--paper) var(--gutter));
+    }
+    #result > span::before {
+      content: attr(data-line);
+      position: absolute;
+      left: 0;
+      width: var(--gutter);
+      box-sizing: border-box;
+      padding-right: 12px;
+      text-align: right;
+      color: var(--hint);
+      user-select: none;
+      pointer-events: none;
+    }
+    footer {
+      min-height: 40px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    #status { color: var(--accent); }
+    @media (max-width: 680px) {
+      body { min-height: 540px; }
+      header { padding-block: 12px; }
+      main { grid-template-columns: 1fr; grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 12px; }
+      .bar { padding: 4px 12px; }
+      textarea, #result, footer { padding: 8px 12px; }
+      footer { min-height: 36px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
+    <strong>QuickKit</strong>
+    <h1>文本反转义</h1>
+  </header>
+  <main>
+    <section>
+      <div class="bar">
+        <label class="heading" for="source">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>
+          原始文本
+        </label>
+        <button id="example">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H5v20h14V7l-5-5v5h5M9 12h6m-6 4h4"/></svg>
+          填入示例
+        </button>
+        <button id="clear" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+          清空
+        </button>
+      </div>
+      <textarea id="source" autofocus spellcheck="false" autocapitalize="off" autocomplete="off"
+        placeholder='粘贴含有 \n、\" 或 \t 等转义字符的文本…'></textarea>
+      <footer>
+        <span id="source-lines"></span>
+      </footer>
+    </section>
+    <section>
+      <div class="bar">
+        <span class="heading" id="result-label">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 17h4"/></svg>
+          反转义结果
+        </span>
+        <button id="copy" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>
+          复制结果
+        </button>
+      </div>
+      <div id="result" tabindex="0" role="textbox" aria-labelledby="result-label"
+        aria-readonly="true" aria-multiline="true"></div>
+      <footer>
+        <span id="lines"></span>
+        <span id="status" role="status"></span>
+      </footer>
+    </section>
+  </main>
+  <script>
+    const source = document.getElementById('source');
+    const result = document.getElementById('result');
+    const example = document.getElementById('example');
+    const clear = document.getElementById('clear');
+    const copy = document.getElementById('copy');
+    const statusText = document.getElementById('status');
+
+    const controls = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+
+    function unescapeText(raw) {
+      let converted = 0;
+      // 优先识别日志中多层转义的引号。只扫描原文一次，避免继续解码路径里的 \\n 等。
+      const pattern = /\\{1,3}["']|\\u[\da-fA-F]{4}|\\x[\da-fA-F]{2}|\\[\\/nrtbf]/g;
+      const text = raw.replace(pattern, token => {
+        converted++;
+        if (token[1] === 'u' || token[1] === 'x') {
+          return String.fromCharCode(parseInt(token.slice(2), 16));
+        }
+        const last = token.at(-1);
+        return controls[last] ?? last;
+      });
+      return { text, converted };
+    }
+
+    function countLines(text) {
+      return text ? 1 + (text.match(/\n/g)?.length ?? 0) : 0;
+    }
+
+    function renderResult(text) {
+      const lines = text ? text.replace(/\r\n?/g, '\n').split('\n') : [];
+      const fragment = document.createDocumentFragment();
+      lines.forEach((line, index) => {
+        const row = document.createElement('span');
+        row.dataset.line = index + 1;
+        row.textContent = index === lines.length - 1 ? line : line + '\n';
+        // 让末尾空行也能显示和选中，不向正文追加字符。
+        if (!row.textContent) row.append(document.createElement('br'));
+        fragment.append(row);
+      });
+      result.style.setProperty('--digits', String(lines.length).length);
+      result.replaceChildren(fragment);
+      document.getElementById('lines').textContent = lines.length + ' 行';
+    }
+
+    function update() {
+      const raw = source.value;
+      const { text, converted } = unescapeText(raw);
+      renderResult(text);
+      document.getElementById('source-lines').textContent = countLines(raw) + ' 行';
+      statusText.textContent = '已转换 ' + converted + ' 处';
+      example.hidden = !!raw;
+      clear.hidden = !raw;
+      copy.disabled = !raw;
+    }
+
+    source.addEventListener('input', update);
+    example.addEventListener('click', () => {
+      source.value = String.raw`10:24:01 INFO  开始同步\n10:24:03 ERROR {\"message\":\"请求超时\"}\n\tat fetchData (api.js:42)\n\tat sync (app.js:18)\n10:24:04 INFO  正在重试`;
+      update();
+      source.focus();
+      source.select();
+    });
+    clear.addEventListener('click', () => {
+      source.value = '';
+      update();
+      source.focus();
+    });
+    function selectResult() {
+      result.focus();
+      window.getSelection().selectAllChildren(result);
+    }
+
+    result.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'a') {
+        event.preventDefault();
+        selectResult();
+      }
+    });
+    copy.addEventListener('click', async () => {
+      const text = result.textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (result.textContent === text) statusText.textContent = '已复制';
+      } catch {
+        if (result.textContent !== text) return;
+        selectResult();
+        statusText.textContent = '已选中结果，请手动复制';
+      }
+    });
+    update();
+  </script>
+</body>
+</html>

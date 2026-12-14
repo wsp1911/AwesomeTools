@@ -1,6 +1,6 @@
 # AwesomeTools
 
-AwesomeTools 是一组独立运行、独立发布的桌面工具和浏览器扩展。按下面的使用场景选择工具，点击名称可查看操作说明、快捷键和平台要求。
+AwesomeTools 收录了桌面工具、浏览器扩展和即开即用的轻量工具。按下面的使用场景选择工具，点击名称可查看操作说明、快捷键和平台要求。
 
 ## 工具与用法
 
@@ -11,12 +11,15 @@ AwesomeTools 是一组独立运行、独立发布的桌面工具和浏览器扩�
 | [FileDeck](filedeck/README.md) | 在多个面板和标签页之间浏览、预览和复制文件 | 在左右面板打开源目录和目标目录，选中文件后复制，切换到目标面板粘贴。macOS 还可在[系统集成](filedeck/README.md#让其他应用通过-filedeck-打开文件夹)中设置默认文件浏览器。 |
 | [Clipboard](clipboard/README.md) | 在 Windows 托盘保存和置顶复制过的文本 | 复制几段文字，按 Ctrl+Shift+V 打开历史，选中一条按 Enter，再到目标窗口粘贴。 |
 | [Payroll 工资单](payroll/README.md) | 记录每月工资、五险一金和扣税，查看滚动区间的到手合计 | 到手金额留空即可自动计算，填好月份和金额后回车保存。 |
+| [QuickKit 随手工具箱](quickkit/README.md) | 还原日志或文本中的换行、引号和其他转义字符 | 双击本地的 `quickkit/text-unescape.html`，在左栏粘贴文本。 |
 | [Repoman 仓库管家](repoman/README.md) | 按组管理本地 Git 克隆，查看远端变化并快进更新 | 添加已有克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |
 | [VideoSeek](videoskip/README.md) | 在 Chrome 的 HTML5 视频中按步长或时间点跳转 | 按 Shift+→ 前进一个步长（默认 30 秒），或按 Shift+G 输入 `1:30` 跳到 1 分 30 秒处。 |
 
 ## 获取与运行
 
 可在 [GitHub Releases](https://github.com/wsp1911/AwesomeTools/releases) 按工具名和版本查找发布产物。也可以从源码运行。以下示例均从仓库根目录开始。
+
+**QuickKit** 无需构建。单独下载 [文本反转义](quickkit/text-unescape.html) 的 HTML 文件即可用浏览器离线打开。
 
 **Rust 桌面工具**使用 Cargo 启动。例如运行 FileDeck，可执行以下命令。首次构建所需的系统依赖见 [FileDeck 运行说明](filedeck/README.md#运行)。
 
@@ -43,6 +46,7 @@ npm run tauri dev
 
 | 修改范围 | 开发与校验 |
 | --- | --- |
+| QuickKit | 用浏览器直接打开 HTML 文件，按 [QuickKit 校验步骤](quickkit/README.md#校验) 检查转换和复制。 |
 | FileDeck | 在 `filedeck/` 中让 rustup 读取固定工具链。运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。 |
 | Clipboard、Payroll、Repoman | 运行 `cargo test` 和 `cargo clippy --all-targets`。Payroll 与 Repoman 还可运行 `cargo run --example preview` 生成界面预览。 |
 | DiskSniffer（Tauri） | 安装 npm 依赖后，运行 `npm run check:rust` 检查内核与后端，`npm run check:treemap` 检查布局，`npm run build` 检查类型并构建前端。桌面打包使用 `npm run tauri build`。 |
