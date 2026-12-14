@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod integration;
+
 use crate::{
     app::{CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab},
     config::{Language, Settings, Toggle},
@@ -507,6 +510,8 @@ impl Deck {
         });
         let language = Rc::new(Cell::new(self.settings.language));
         let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
+        #[cfg(target_os = "macos")]
+        let integration = Rc::new(integration::Integration::load(self.changing_defaults));
         let first = Cell::new(true);
         let error = Rc::new(RefCell::new(String::new()));
         let owner = cx.entity();
@@ -614,13 +619,15 @@ impl Deck {
             let search = search.child(toggle(Toggle::Spotlight));
             let sections = group(t!("settings.sidebar").into())
                 .children([Toggle::Drives, Toggle::Frequent, Toggle::Recent].map(toggle));
+            #[cfg(target_os = "macos")]
+            let integration = integration.clone();
             let language = language.clone();
             let disabled = disabled.clone();
             let message = error.borrow().clone();
             let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
             let theme_editor = theme_editor.clone();
             let threads = threads.clone();
-            dialog
+            let dialog = dialog
                 .confirm()
                 .width(px(510.))
                 .title(SharedString::from(t!("settings.title")))
@@ -628,7 +635,11 @@ impl Deck {
                 .child(languages)
                 .child(field)
                 .child(search)
-                .child(sections)
+                .child(sections);
+            #[cfg(target_os = "macos")]
+            let dialog =
+                dialog.child(integration.section(group(t!("settings.integration").into()), colors));
+            dialog
                 .when(!message.is_empty(), |s| {
                     s.child(text(message, 12., colors.error))
                 })
@@ -674,6 +685,8 @@ impl Deck {
                             deck.palette.apply(cx);
                         }
                         deck.settings.language.apply();
+                        #[cfg(target_os = "macos")]
+                        integration.save(deck, cx);
                         window.refresh();
                         if !drives_visible && deck.settings.enabled(Toggle::Drives) {
                             deck.refresh_drives(cx);

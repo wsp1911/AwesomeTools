@@ -26,6 +26,19 @@ open target/FileDeck.app
 
 可将 `target/FileDeck.app` 拖入「应用程序」长期使用。Finder 和 Dock 会显示 FileDeck 图标，直接运行 `cargo run --release` 时 Dock 也会显示同一图标。脚本使用适合本机运行的临时签名（ad hoc）。
 
+### 让其他应用通过 FileDeck 打开文件夹
+
+先将新版 `FileDeck.app` 放入「应用程序」并从那里启动。若有多份副本，macOS 可能按应用标识找到旧版。直接运行 `cargo run` 时无法更改系统默认值。
+
+打开「设置 → 系统集成」，按需启用以下选项并保存。安装和启动不会自动更改系统默认值。
+
+- **默认使用 FileDeck 打开文件夹**（macOS 12 及以上）　向系统申请将普通文件夹（`public.folder`）交给 FileDeck。若系统弹出确认框，请确认更改。普通文件的默认打开应用保持不变。
+- **使用 FileDeck 显示文件所在位置**　将当前用户的 `NSFileViewer` 设为 FileDeck。支持该偏好的应用调用「在访达中显示」时，FileDeck 会打开所在目录并选中文件。保存后可能需要退出并重新打开这些应用。明确调用访达的应用、桌面和系统的打开或保存对话框仍沿用原有行为。
+
+首次启动时目标目录在左栏打开。运行中优先复用可见面板里的同目录标签，否则在当前聚焦面板中新建标签。一次定位同一目录中的多个文件时，选中最后一个。
+
+两个选项独立生效。重新打开设置可以查看系统当前值。关闭相应开关并保存可恢复之前的应用，建议卸载前先恢复。原应用标识分别保存在系统配置目录的 `FileDeck/previous-folder-app.json` 和 `FileDeck/previous-file-viewer.json` 中。若备份缺失，关闭时会将文件夹交还访达或移除文件位置偏好。若其他应用已接管，FileDeck 不会在启动时改回。
+
 ## 使用
 
 - **布局与标签**　单击左侧栏底部的布局图标，在上方浮窗中切换单面板、左右分栏、上下分栏和四分栏。拖动分界线调整比例。每个面板可独立增删标签，切回先前的布局会保留已打开的标签。右键标签可操作其文件夹，或关闭本面板中的该标签、其他标签或右侧标签。
@@ -63,3 +76,9 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+macOS 桌面验证（在 `filedeck/` 目录执行）：
+
+1. 运行 `./scripts/bundle-macos.sh`。退出 FileDeck，执行 `open -a "$PWD/target/FileDeck.app" "$PWD/src"`，检查左栏直接打开源码目录。再执行 `open -a "$PWD/target/FileDeck.app" "$PWD/src/main.rs"`，确认复用同一标签并选中 `main.rs`。这两步无需更改系统默认值。
+2. 在测试账户中安装应用包。记下原有设置，分别开启两项并保存。用 `open "$PWD/src"` 验证打开文件夹，重新启动 Safari 后点击下载列表里的放大镜验证定位文件。系统拒绝更改时应显示提示，重新打开设置时应显示实际状态。
+3. 逐项关闭并保存，重新打开相关应用，验证各自恢复为原来的处理程序。

@@ -73,6 +73,45 @@ settings:
   spotlight:
     zh-CN: "全局搜索使用 Spotlight（仅限已索引的位置）"
     en: "Use Spotlight for global search (indexed locations only)"
+  integration:
+    zh-CN: "系统集成"
+    en: "System integration"
+  open_folders:
+    zh-CN: "默认使用 FileDeck 打开文件夹"
+    en: "Open folders in FileDeck by default"
+  show_files:
+    zh-CN: "使用 FileDeck 显示文件所在位置"
+    en: "Reveal files in FileDeck"
+  integration_hint:
+    zh-CN: "请重新打开相关应用。部分应用仍会使用访达。关闭开关并保存可恢复原设置。"
+    en: "You may need to reopen other apps. Some always use Finder. Turn off a switch and save to restore its previous setting."
+  integration_bundle:
+    zh-CN: "请从 FileDeck.app 启动以更改系统默认值。"
+    en: "Launch FileDeck.app to change system defaults."
+  integration_busy:
+    zh-CN: "正在等待 macOS 确认更改…"
+    en: "Waiting for macOS to confirm the change…"
+  integration_done:
+    zh-CN: "已更新系统设置。请重新打开受影响的应用。"
+    en: "System settings updated. Reopen affected apps."
+  integration_changed:
+    zh-CN: "系统默认值已被其他应用修改，请重新打开设置。"
+    en: "The system default changed elsewhere. Reopen Settings."
+  integration_failed:
+    zh-CN: "macOS 未应用更改，请重新打开设置检查。"
+    en: "macOS did not apply the change. Reopen Settings to check."
+  integration_unavailable:
+    zh-CN: "无法访问系统默认值。"
+    en: "Cannot access the system default."
+  requires_monterey:
+    zh-CN: "更改默认文件夹应用需要 macOS 12 或更高版本。"
+    en: "Changing the default folder app requires macOS 12 or later."
+  another_copy:
+    zh-CN: "macOS 会使用另一份 FileDeck。请更新并打开 %{path} 后重试。"
+    en: "macOS will use another copy of FileDeck. Update and launch %{path}, then try again."
+  app_missing:
+    zh-CN: "找不到原应用 %{id}，请重新安装后重试。"
+    en: "The previous app %{id} could not be found. Reinstall it and try again."
   sidebar:
     zh-CN: "侧栏显示"
     en: "Show in sidebar"

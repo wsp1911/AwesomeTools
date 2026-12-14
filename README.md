@@ -8,7 +8,7 @@ AwesomeTools 是一组独立运行、独立发布的桌面工具和浏览器扩�
 | --- | --- | --- |
 | [DiskSniffer](disksniffer/README.md) | 用树图查看磁盘实际占用，通过列表或全树搜索定位大文件 | 把文件夹拖进窗口，点击大色块逐层查看，在右键菜单中定位文件。 |
 | [DiskSniffer（egui）](disksniffer-egui/README.md) | 使用同一扫描内核，通过纯 Rust 桌面界面浏览树图 | 输入目录路径并回车，查看侧栏的最大文件排行，按 Backspace 返回上级。 |
-| [FileDeck](filedeck/README.md) | 在多个面板和标签页之间浏览、预览和复制文件 | 在左右面板打开源目录和目标目录，选中文件后复制，切换到目标面板粘贴。 |
+| [FileDeck](filedeck/README.md) | 在多个面板和标签页之间浏览、预览和复制文件 | 在左右面板打开源目录和目标目录，选中文件后复制，切换到目标面板粘贴。macOS 还可在[系统集成](filedeck/README.md#让其他应用通过-filedeck-打开文件夹)中设置默认文件浏览器。 |
 | [Clipboard](clipboard/README.md) | 在 Windows 托盘保存和置顶复制过的文本 | 复制几段文字，按 Ctrl+Shift+V 打开历史，选中一条按 Enter，再到目标窗口粘贴。 |
 | [Payroll 工资单](payroll/README.md) | 记录每月工资、五险一金和扣税，查看滚动区间的到手合计 | 到手金额留空即可自动计算，填好月份和金额后回车保存。 |
 | [Repoman 仓库管家](repoman/README.md) | 按组管理本地 Git 克隆，查看远端变化并快进更新 | 添加已有克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |

@@ -101,6 +101,14 @@ impl Pane {
     pub fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }
+    #[cfg(target_os = "macos")]
+    fn find_tab(&self, path: &Path) -> Option<usize> {
+        if self.tab().path == path {
+            Some(self.active)
+        } else {
+            self.tabs.iter().position(|tab| tab.path == path)
+        }
+    }
     fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
     }
@@ -152,6 +160,8 @@ pub struct Deck {
     pub drives: Vec<Drive>,
     pub notice: String,
     pub settings: Settings,
+    #[cfg(target_os = "macos")]
+    pub changing_defaults: bool,
     pub wallpaper: Option<Entity<Wallpaper>>,
     pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
@@ -161,7 +171,12 @@ pub struct Deck {
 }
 
 impl Deck {
-    pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        reveal: Option<OsString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = Places::load();
         let settings = Settings::load();
         settings
@@ -200,6 +215,8 @@ impl Deck {
                 cx,
             ),
             settings,
+            #[cfg(target_os = "macos")]
+            changing_defaults: false,
             palette,
             can_save: saved.is_ok(),
             places: saved.unwrap_or_default(),
@@ -208,9 +225,9 @@ impl Deck {
             next_id: 0,
             clipboard: None,
         };
-        deck.add_pane(path, cx);
+        deck.add_pane(path, reveal.map_or(Load::Read, Load::Reveal), cx);
         let right = deck.new_tab_path();
-        deck.add_pane(right, cx);
+        deck.add_pane(right, Load::Read, cx);
         if deck.settings.enabled(Toggle::Drives) {
             deck.refresh_drives(cx);
         }
@@ -220,7 +237,7 @@ impl Deck {
         self.next_id += 1;
         Tab::new(self.next_id, path)
     }
-    fn add_pane(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn add_pane(&mut self, path: PathBuf, mode: Load, cx: &mut Context<Self>) {
         let tab = self.fresh(path);
         let id = tab.id;
         self.panes.push(Pane {
@@ -229,7 +246,7 @@ impl Deck {
             tab_scroll: ScrollHandle::new(),
             preview_height: PreviewHeight::Collapsed,
         });
-        self.load(id, Load::Read, cx);
+        self.load(id, mode, cx);
     }
     fn tab_by_id(&mut self, id: usize) -> Option<&mut Tab> {
         self.panes
@@ -240,7 +257,7 @@ impl Deck {
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         while self.panes.len() < layout.count() {
             let path = self.new_tab_path();
-            self.add_pane(path, cx);
+            self.add_pane(path, Load::Read, cx);
         }
         self.focused = self.focused.min(layout.count() - 1);
         let previous_count = self.layout.count();
@@ -275,6 +292,31 @@ impl Deck {
             reveal.map_or(Load::Read, |name| Load::Reveal(name.to_owned())),
             cx,
         );
+    }
+    #[cfg(target_os = "macos")]
+    pub fn open_external(
+        &mut self,
+        path: PathBuf,
+        reveal: Option<OsString>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.focused;
+        let visible = &self.panes[..self.layout.count()];
+        let found = std::iter::once(current)
+            .chain((0..visible.len()).filter(|p| *p != current))
+            .find_map(|p| visible[p].find_tab(&path).map(|index| (p, index)));
+        if let Some((p, index)) = found {
+            self.select_tab(p, index, cx);
+            self.panes[p].tab_scroll.scroll_to_item(index);
+            // Refresh so a just-downloaded file is present even in an existing tab.
+            self.load(
+                self.panes[p].tab().id,
+                reveal.map_or(Load::Read, Load::Reveal),
+                cx,
+            );
+        } else {
+            self.open_tab(current, path, reveal.as_deref(), cx);
+        }
     }
     pub fn duplicate_tab(&mut self, pane: usize, id: usize, cx: &mut Context<Self>) {
         let Some(index) = self.panes[pane].tabs.iter().position(|tab| tab.id == id) else {
