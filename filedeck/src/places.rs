@@ -31,6 +31,49 @@ pub enum SidebarPlace {
     GroupEntry { group: String, path: PathBuf },
 }
 
+pub struct DraggedEntry {
+    pub place: SidebarPlace,
+    pub index: usize,
+}
+
+impl DraggedEntry {
+    // Slots are gaps in the original list. Removing the source shifts later gaps up one.
+    pub fn destination(&self, target: &SidebarPlace, slot: usize) -> Option<usize> {
+        match (&self.place, target) {
+            (SidebarPlace::Favorite(_), SidebarPlace::Favorite(_)) => {}
+            (
+                SidebarPlace::GroupEntry { group: a, .. },
+                SidebarPlace::GroupEntry { group: b, .. },
+            ) if a == b => {}
+            _ => return None,
+        }
+        let index = slot - usize::from(slot > self.index);
+        (index != self.index).then_some(index)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PlaceAction {
+    MoveTo(usize),
+    Remove,
+}
+
+impl PlaceAction {
+    fn apply<T>(self, items: &mut Vec<T>, matches: impl Fn(&T) -> bool) {
+        match self {
+            Self::Remove => items.retain(|item| !matches(item)),
+            Self::MoveTo(to) => {
+                if to < items.len()
+                    && let Some(from) = items.iter().position(matches)
+                {
+                    let item = items.remove(from);
+                    items.insert(to, item);
+                }
+            }
+        }
+    }
+}
+
 impl Places {
     pub fn load() -> io::Result<Self> {
         config::read(&config::file("places.json")?)
@@ -38,13 +81,13 @@ impl Places {
     pub fn save(&self) -> io::Result<()> {
         config::write(&config::file("places.json")?, self)
     }
-    pub fn remove(&mut self, place: &SidebarPlace) {
+    pub fn edit(&mut self, place: &SidebarPlace, action: PlaceAction) {
         match place {
-            SidebarPlace::Favorite(path) => self.favorites.retain(|p| p != path),
-            SidebarPlace::Group(name) => self.groups.retain(|g| &g.name != name),
+            SidebarPlace::Favorite(path) => action.apply(&mut self.favorites, |p| p == path),
+            SidebarPlace::Group(name) => action.apply(&mut self.groups, |g| &g.name == name),
             SidebarPlace::GroupEntry { group, path } => {
                 if let Some(g) = self.groups.iter_mut().find(|g| &g.name == group) {
-                    g.paths.retain(|p| p != path);
+                    action.apply(&mut g.paths, |p| p == path);
                 }
             }
         }
@@ -119,6 +162,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reordering_preserves_groups_and_only_moves_entries_within_their_list() {
+        let paths = || vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+        let mut places = Places {
+            favorites: paths(),
+            groups: ["Work", "Personal"]
+                .map(|name| Group {
+                    name: name.into(),
+                    paths: paths(),
+                })
+                .into(),
+            ..Default::default()
+        };
+
+        places.edit(&SidebarPlace::Favorite("b".into()), PlaceAction::MoveTo(0));
+        places.edit(
+            &SidebarPlace::GroupEntry {
+                group: "Work".into(),
+                path: "b".into(),
+            },
+            PlaceAction::MoveTo(2),
+        );
+        places.edit(&SidebarPlace::Group("Work".into()), PlaceAction::MoveTo(1));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("places.json");
+        config::write(&file, &places).unwrap();
+        let saved: Places = config::read(&file).unwrap();
+        assert_eq!(saved.favorites, ["b", "a", "c"].map(PathBuf::from));
+        assert_eq!(saved.groups[0].name, "Personal");
+        assert_eq!(saved.groups[0].paths, paths());
+        assert_eq!(saved.groups[1].name, "Work");
+        assert_eq!(saved.groups[1].paths, ["a", "c", "b"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn dragging_uses_the_indicated_gap_in_both_directions() {
+        let mut places = Places {
+            favorites: ["a", "b", "c", "d", "e"].map(PathBuf::from).into(),
+            ..Default::default()
+        };
+        let mut drag = DraggedEntry {
+            place: SidebarPlace::Favorite("b".into()),
+            index: 1,
+        };
+        let target = SidebarPlace::Favorite("e".into());
+        assert_eq!(drag.destination(&target, 4), Some(3));
+        let end = drag.destination(&target, 5).unwrap();
+        places.edit(&drag.place, PlaceAction::MoveTo(end));
+        assert_eq!(
+            places.favorites,
+            ["a", "c", "d", "e", "b"].map(PathBuf::from)
+        );
+
+        drag.index = end;
+        let first = drag
+            .destination(&SidebarPlace::Favorite("a".into()), 0)
+            .unwrap();
+        places.edit(&drag.place, PlaceAction::MoveTo(first));
+        assert_eq!(
+            places.favorites,
+            ["b", "a", "c", "d", "e"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn dragging_rejects_unchanged_positions_and_other_lists() {
+        let entry = |name: &str| SidebarPlace::GroupEntry {
+            group: name.into(),
+            path: "a".into(),
+        };
+        let drag = DraggedEntry {
+            place: entry("Work"),
+            index: 1,
+        };
+        assert_eq!(drag.destination(&entry("Work"), 1), None);
+        assert_eq!(drag.destination(&entry("Work"), 2), None);
+        assert_eq!(drag.destination(&entry("Personal"), 0), None);
+        assert_eq!(
+            drag.destination(&SidebarPlace::Favorite("a".into()), 0),
+            None
+        );
+        assert_eq!(drag.destination(&entry("Work"), 0), Some(0));
+    }
+
+    #[test]
     fn removing_a_shortcut_only_changes_its_own_collection() {
         let path = PathBuf::from("documents");
         let group = |name: &str| Group {
@@ -134,20 +262,23 @@ mod tests {
             }],
         };
 
-        places.remove(&SidebarPlace::GroupEntry {
-            group: "Work".into(),
-            path: path.clone(),
-        });
+        places.edit(
+            &SidebarPlace::GroupEntry {
+                group: "Work".into(),
+                path: path.clone(),
+            },
+            PlaceAction::Remove,
+        );
         assert!(places.groups[0].paths.is_empty());
         assert_eq!(places.groups[1].paths, std::slice::from_ref(&path));
         assert_eq!(places.favorites, std::slice::from_ref(&path));
 
-        places.remove(&SidebarPlace::Group("Personal".into()));
+        places.edit(&SidebarPlace::Group("Personal".into()), PlaceAction::Remove);
         assert_eq!(places.groups.len(), 1);
         assert_eq!(places.groups[0].name, "Work");
         assert_eq!(places.favorites, std::slice::from_ref(&path));
 
-        places.remove(&SidebarPlace::Favorite(path.clone()));
+        places.edit(&SidebarPlace::Favorite(path.clone()), PlaceAction::Remove);
         assert!(places.favorites.is_empty());
         assert_eq!(places.visits[0].path, path);
         assert_eq!(places.visits[0].count, 3);

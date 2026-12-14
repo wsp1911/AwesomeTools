@@ -5,7 +5,7 @@ use crate::{
     app::{CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab},
     config::{Language, Settings, Toggle},
     files::{self, Column, Entry, Preview},
-    places::SidebarPlace,
+    places::{DraggedEntry, PlaceAction, SidebarPlace},
     search::SearchThreads,
     theme::Palette,
     theme_editor::ThemeEditor,
@@ -14,7 +14,7 @@ use crate::{
 use gpui_kit::{
     base::{InteractiveElementExt as _, Tab as TabButton, Tabs},
     component::{
-        Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
+        Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputState, NumberInput},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
@@ -55,17 +55,59 @@ struct DraggedTab {
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        row()
-            .h(px(30.))
-            .max_w(px(180.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded_sm()
-            .border_1()
-            .border_color(self.colors.accent)
-            .bg(self.colors.rail)
-            .child(glyph("folder", 14., self.colors.folder))
-            .child(text(self.name.clone(), 13., self.colors.ink))
+        drag_preview("folder", self.name.clone(), self.colors)
+    }
+}
+
+fn drag_preview(icon: &'static str, name: SharedString, colors: Palette) -> Div {
+    row()
+        .h(px(30.))
+        .max_w(px(180.))
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded_sm()
+        .border_1()
+        .border_color(colors.accent)
+        .bg(colors.rail)
+        .child(glyph(icon, 14., colors.folder))
+        .child(text(name, 13., colors.ink))
+}
+
+struct EntryPreview {
+    name: SharedString,
+    icon: &'static str,
+    colors: Palette,
+    offset: Point<Pixels>,
+    scroll: ScrollHandle,
+}
+
+impl Render for EntryPreview {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let scroll = self.scroll.clone();
+        // Keep scrolling while the pointer rests at an edge, even without mouse moves.
+        window.on_next_frame(move |window, cx| {
+            let bounds = scroll.bounds();
+            let mouse = window.mouse_position();
+            if !cx.has_active_drag() || !bounds.contains(&mouse) {
+                return;
+            }
+            if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
+                cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+            }
+            let top = (SIDEBAR_ROW_HEIGHT - (mouse.y - bounds.top())).max(px(0.));
+            let bottom = (SIDEBAR_ROW_HEIGHT - (bounds.bottom() - mouse.y)).max(px(0.));
+            let offset = scroll.offset();
+            let y = (offset.y + (top - bottom) * 0.25).clamp(-scroll.max_offset().y, px(0.));
+            if y != offset.y {
+                scroll.set_offset(point(offset.x, y));
+                window.refresh();
+            }
+        });
+        // GPUI anchors the preview to the grabbed row. Leave the insertion line visible.
+        drag_preview(self.icon, self.name.clone(), self.colors)
+            .relative()
+            .left(self.offset.x + px(10.))
+            .top(self.offset.y + px(10.))
     }
 }
 
@@ -232,9 +274,157 @@ impl Deck {
             .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
     }
 
+    fn group_heading(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
+        let place = SidebarPlace::Group(name.to_owned());
+        let move_button = |id, icon, label: SharedString, action, disabled| {
+            let place = place.clone();
+            tool(id, icon, label.clone())
+                .xsmall()
+                .tab_stop(false)
+                .accessibility_label(label)
+                .disabled(disabled)
+                .on_click(cx.listener(move |deck, _, _, cx| {
+                    cx.stop_propagation();
+                    deck.edit_place(&place, action, cx);
+                }))
+        };
+        // Keep the controls on the right even when hover changes between layout and paint.
+        let actions = row()
+            .id("place-actions")
+            .ml_auto()
+            .flex_shrink_0()
+            .absolute()
+            .right(px(8.))
+            .bg(self.palette.rail)
+            .invisible()
+            .group_hover("sidebar-place", |s| s.relative().right_0().visible())
+            .child(move_button(
+                "move-up",
+                "arrow-up",
+                t!("sidebar.move_up").into(),
+                PlaceAction::MoveTo(index.saturating_sub(1)),
+                index == 0,
+            ))
+            .child(move_button(
+                "move-down",
+                "arrow-down",
+                t!("sidebar.move_down").into(),
+                PlaceAction::MoveTo(index + 1),
+                index + 1 == self.places.groups.len(),
+            ))
+            .child(
+                group_button("add-group", t!("sidebar.add_to_group"))
+                    .ghost()
+                    .on_click(cx.listener(move |deck, _, _, cx| deck.pin(Some(index), cx))),
+            );
+        let heading = section(name.to_owned(), self.palette)
+            .id(("group-heading", index))
+            .group("sidebar-place")
+            .child(actions);
+        self.with_removal_menu(heading, place, cx)
+    }
+
+    fn sidebar_entry(&self, group: Option<usize>, index: usize, cx: &Context<Self>) -> AnyElement {
+        let (id, icon, paths) = match group {
+            None => (
+                ElementId::from(("star", index)),
+                "star",
+                &self.places.favorites,
+            ),
+            Some(g) => (
+                format!("group-{g}-{index}").into(),
+                "folder",
+                &self.places.groups[g].paths,
+            ),
+        };
+        let path = &paths[index];
+        let place = match group {
+            None => SidebarPlace::Favorite(path.clone()),
+            Some(g) => SidebarPlace::GroupEntry {
+                group: self.places.groups[g].name.clone(),
+                path: path.clone(),
+            },
+        };
+        let mut item = self.location(id, path.clone(), icon, cx);
+        if paths.len() > 1 {
+            let colors = self.palette;
+            let scroll = self.sidebar_scroll.clone();
+            let name = SharedString::from(files::label(path));
+            let grip = row()
+                .id("entry-grip")
+                .ml_auto()
+                .flex_shrink_0()
+                .absolute()
+                .right(px(10.))
+                .bg(colors.strip)
+                .cursor(CursorStyle::OpenHand)
+                .invisible()
+                .group_hover("sidebar-entry", |s| s.relative().right_0().visible())
+                .child(glyph("grip-vertical", 14., colors.muted));
+            let entry = DraggedEntry {
+                place: place.clone(),
+                index,
+            };
+            let target = Rc::new(place.clone());
+            item = item
+                .relative()
+                .group("sidebar-entry")
+                .child(grip)
+                .on_drag(entry, move |_, offset, _, cx| {
+                    cx.new(|_| EntryPreview {
+                        name: name.clone(),
+                        icon,
+                        colors,
+                        offset,
+                        scroll: scroll.clone(),
+                    })
+                })
+                // Each row owns the gap before it. Only the last row also owns the final gap.
+                .child(self.entry_drop_zone(target.clone(), index, paths.len(), cx))
+                .when(index + 1 == paths.len(), |item| {
+                    item.child(self.entry_drop_zone(target, index + 1, paths.len(), cx))
+                });
+        }
+        self.with_removal_menu(item, place, cx)
+    }
+
+    fn entry_drop_zone(
+        &self,
+        target: Rc<SidebarPlace>,
+        slot: usize,
+        count: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let marker = target.clone();
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .flex()
+            .map(|zone| match slot {
+                0 => zone.top_0().h(relative(0.5)).items_start(),
+                n if n == count => zone.bottom_0().h(relative(0.5)).items_end(),
+                _ => zone.top(relative(-0.5)).h_full().items_center(),
+            })
+            .opacity(0.)
+            .drag_over::<DraggedEntry>(move |s, drag, _, _| {
+                if drag.destination(&marker, slot).is_some() {
+                    s.opacity(1.)
+                } else {
+                    s
+                }
+            })
+            .child(div().w_full().h(px(2.)).bg(self.palette.accent))
+            .on_drop(cx.listener(move |deck, drag: &DraggedEntry, _, cx| {
+                if let Some(to) = drag.destination(&target, slot) {
+                    deck.edit_place(&drag.place, PlaceAction::MoveTo(to), cx);
+                }
+            }))
+    }
+
     fn with_removal_menu(
         &self,
-        row: Stateful<Div>,
+        item: Stateful<Div>,
         place: SidebarPlace,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -244,10 +434,12 @@ impl Deck {
             SidebarPlace::GroupEntry { .. } => t!("sidebar.remove_from_group"),
         };
         let owner = cx.weak_entity();
-        row.context_menu(move |menu, _, _| {
+        item.context_menu(move |menu, _, _| {
             let (owner, place) = (owner.clone(), place.clone());
             menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
-                let _ = owner.update(cx, |deck, cx| deck.remove_place(&place, cx));
+                let _ = owner.update(cx, |deck, cx| {
+                    deck.edit_place(&place, PlaceAction::Remove, cx)
+                });
             }))
         })
         .into_any_element()
@@ -259,8 +451,9 @@ impl Deck {
         let max_width = (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH);
         let mut side = column()
             .id("locations")
-            .flex_1()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .px(px(10.))
             .pb(px(16.));
         if self.settings.enabled(Toggle::Drives) {
@@ -350,42 +543,27 @@ impl Deck {
                 side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
             }
         }
-        let pin_heading = |title: SharedString, group: Option<usize>| {
-            let add = match group {
-                None => group_button("pin", t!("sidebar.pin")),
-                Some(g) => group_button(("add-group", g), t!("sidebar.add_to_group")),
-            };
-            section(title, colors).group("pin-heading").child(
-                add.ghost()
-                    .opacity(0.)
-                    .group_hover("pin-heading", |s| s.opacity(1.))
-                    .on_click(cx.listener(move |d, _, _, cx| d.pin(group, cx))),
-            )
-        };
-        side = side.child(pin_heading(t!("sidebar.favorites").into(), None));
+        side = side.child(
+            section(t!("sidebar.favorites"), colors)
+                .group("pin-heading")
+                .child(
+                    group_button("pin", t!("sidebar.pin"))
+                        .ghost()
+                        .opacity(0.)
+                        .group_hover("pin-heading", |s| s.opacity(1.))
+                        .on_click(cx.listener(|d, _, _, cx| d.pin(None, cx))),
+                ),
+        );
         if self.places.favorites.is_empty() {
             side = side.child(text(t!("sidebar.no_favorites"), 12., colors.muted).px(px(10.)));
         }
-        for (i, path) in self.places.favorites.iter().enumerate() {
-            let item = self.location(("star", i).into(), path.clone(), "star", cx);
-            side =
-                side.child(self.with_removal_menu(item, SidebarPlace::Favorite(path.clone()), cx));
+        for i in 0..self.places.favorites.len() {
+            side = side.child(self.sidebar_entry(None, i, cx));
         }
         for (g, group) in self.places.groups.iter().enumerate() {
-            let heading = pin_heading(group.name.clone().into(), Some(g)).id(("group-heading", g));
-            side = side.child(self.with_removal_menu(
-                heading,
-                SidebarPlace::Group(group.name.clone()),
-                cx,
-            ));
-            for (i, path) in group.paths.iter().enumerate() {
-                let item =
-                    self.location(format!("group-{g}-{i}").into(), path.clone(), "folder", cx);
-                let place = SidebarPlace::GroupEntry {
-                    group: group.name.clone(),
-                    path: path.clone(),
-                };
-                side = side.child(self.with_removal_menu(item, place, cx));
+            side = side.child(self.group_heading(&group.name, g, cx));
+            for i in 0..group.paths.len() {
+                side = side.child(self.sidebar_entry(Some(g), i, cx));
             }
         }
         side = side.child(
@@ -425,7 +603,14 @@ impl Deck {
                         .child(text("FileDeck", 14., colors.ink).font_weight(FontWeight::SEMIBOLD)),
                 )
             })
-            .child(side.overflow_y_scrollbar())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(side)
+                    .vertical_scrollbar(&self.sidebar_scroll),
+            )
             .child(self.sidebar_tools(cx))
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)

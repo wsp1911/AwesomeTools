@@ -1,7 +1,7 @@
 use crate::{
     config::{Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
-    places::{self, Drive, Group, Places, SidebarPlace},
+    places::{self, Drive, Group, PlaceAction, Places, SidebarPlace},
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
@@ -154,6 +154,7 @@ enum Change {
 pub struct Deck {
     pub panes: Vec<Pane>,
     pub sidebar_width: Pixels,
+    pub sidebar_scroll: ScrollHandle,
     pub layout: Layout,
     pub focused: usize,
     pub places: Places,
@@ -206,6 +207,7 @@ impl Deck {
         let mut deck = Self {
             panes: vec![],
             sidebar_width: px(196.),
+            sidebar_scroll: ScrollHandle::new(),
             layout: Layout::Side,
             focused: 0,
             notice,
@@ -747,10 +749,15 @@ impl Deck {
         }
     }
 
-    pub fn remove_place(&mut self, place: &SidebarPlace, cx: &mut Context<Self>) {
+    pub fn edit_place(
+        &mut self,
+        place: &SidebarPlace,
+        action: PlaceAction,
+        cx: &mut Context<Self>,
+    ) {
         if self.can_save {
             let mut updated = self.places.clone();
-            updated.remove(place);
+            updated.edit(place, action);
             match updated.save() {
                 Ok(()) => self.places = updated,
                 Err(e) => self.notice = t!("notice.sidebar_save", error = e).into_owned(),
