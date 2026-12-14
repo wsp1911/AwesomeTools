@@ -385,6 +385,12 @@ notice:
   trashed:
     zh-CN: "已移入回收站"
     en: "Moved to Trash"
+  layout_read:
+    zh-CN: "布局读取失败：%{error}"
+    en: "Could not load layout: %{error}"
+  layout_save:
+    zh-CN: "布局保存失败：%{error}"
+    en: "Could not save layout: %{error}"
   sidebar_read:
     zh-CN: "侧栏读取失败：%{error}"
     en: "Could not load sidebar: %{error}"

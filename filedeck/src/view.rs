@@ -2,7 +2,10 @@
 mod integration;
 
 use crate::{
-    app::{CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab},
+    app::{
+        CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab,
+        session::{MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
+    },
     config::{Language, Settings, Toggle},
     files::{self, Column, Entry, Preview},
     places::{DraggedEntry, PlaceAction, SidebarPlace},
@@ -12,7 +15,7 @@ use crate::{
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
-    base::{InteractiveElementExt as _, Tab as TabButton, Tabs},
+    base::{ElementExt as _, InteractiveElementExt as _, Tab as TabButton, Tabs},
     component::{
         Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
@@ -20,7 +23,9 @@ use gpui_kit::{
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
-        resizable::{HandleEdge, h_resizable, resizable_panel, resize_handle, v_resizable},
+        resizable::{
+            HandleEdge, ResizableState, h_resizable, resizable_panel, resize_handle, v_resizable,
+        },
         scroll::{ScrollableElement, ScrollableMask},
         switch::Switch,
     },
@@ -36,11 +41,9 @@ use std::{
 
 const TAB_ROW_HEIGHT: Pixels = px(35.);
 const MIN_PANE_WIDTH: f32 = 300.;
-const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
 const SIDEBAR_ROW_HEIGHT: Pixels = px(29.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
-const MIN_OPEN_PREVIEW: Pixels = px(48.);
 
 struct ResizeSidebar;
 struct ResizePreview(usize);
@@ -445,10 +448,21 @@ impl Deck {
         .into_any_element()
     }
 
+    fn max_sidebar_width(&self, window: &Window) -> Pixels {
+        let workspace_min = px(self.layout.columns() as f32 * MIN_PANE_WIDTH);
+        (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH)
+    }
+
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let colors = self.palette;
-        let workspace_min = px(self.layout.columns() as f32 * MIN_PANE_WIDTH);
-        let max_width = (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH);
+        let max_width = self.max_sidebar_width(window);
+        // GPUI starts the drag on the first move. A quick drag can end before
+        // on_drag_move receives a second event, so apply the initial position too.
+        let owner = cx.entity();
+        let resize = move |deck: &mut Deck, width: Pixels, cx: &mut Context<Self>| {
+            deck.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, max_width);
+            cx.notify();
+        };
         let mut side = column()
             .id("locations")
             .size_full()
@@ -584,9 +598,7 @@ impl Deck {
             .bg(colors.rail)
             .on_drag_move(
                 cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
-                    let width = event.event.position.x - event.bounds.left();
-                    deck.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, max_width);
-                    cx.notify();
+                    resize(deck, event.event.position.x - event.bounds.left(), cx);
                 }),
             )
             .when(cfg!(any(target_os = "macos", windows)), |side| {
@@ -615,7 +627,10 @@ impl Deck {
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
-                    .on_drag(ResizeSidebar, |_, _, _, cx| cx.new(|_| EmptyView)),
+                    .on_drag(ResizeSidebar, move |_, _, window, cx| {
+                        owner.update(cx, |deck, cx| resize(deck, window.mouse_position().x, cx));
+                        cx.new(|_| EmptyView)
+                    }),
             )
     }
 
@@ -1139,7 +1154,31 @@ impl Deck {
             .child(body)
     }
 
-    fn preview(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+    fn resize_preview(
+        &mut self,
+        p: usize,
+        bounds: Bounds<Pixels>,
+        y: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let height = (bounds.bottom() - y + PREVIEW_BAR_HEIGHT * 0.5)
+            .min(bounds.size.height - MIN_LIST_HEIGHT);
+        let height = if height < MIN_OPEN_PREVIEW {
+            PreviewHeight::Collapsed
+        } else {
+            PreviewHeight::Custom(height)
+        };
+        self.set_preview_height(p, height, cx);
+    }
+
+    fn preview(
+        &self,
+        p: usize,
+        tab: &Tab,
+        area: Rc<Cell<Bounds<Pixels>>>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let owner = cx.entity();
         let colors = self.palette;
         let height = self.panes[p].preview_height;
         let collapsed = height == PreviewHeight::Collapsed;
@@ -1170,7 +1209,12 @@ impl Deck {
                 12.,
                 colors.secondary,
             ))
-            .on_drag(ResizePreview(p), |_, _, _, cx| cx.new(|_| EmptyView))
+            .on_drag(ResizePreview(p), move |_, _, window, cx| {
+                owner.update(cx, |deck, cx| {
+                    deck.resize_preview(p, area.get(), window.mouse_position().y, cx)
+                });
+                cx.new(|_| EmptyView)
+            })
             .on_click(cx.listener(move |d, _, _, cx| {
                 let height = if collapsed {
                     PreviewHeight::Default
@@ -1591,6 +1635,7 @@ impl Deck {
         let colors = self.palette;
         let tab = self.panes[p].tab();
         let parent = tab.path.parent().map(|it| it.to_owned());
+        let area = Rc::new(Cell::new(Bounds::default()));
         column()
             .id(("pane", p))
             .size_full()
@@ -1654,52 +1699,54 @@ impl Deck {
                     .on_drag_move(cx.listener(
                         move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
                             if event.drag(cx).0 == p {
-                                let height = event.bounds.bottom() - event.event.position.y
-                                    + PREVIEW_BAR_HEIGHT * 0.5;
-                                let available =
-                                    height.min(event.bounds.size.height - MIN_LIST_HEIGHT);
-                                let height = if available < MIN_OPEN_PREVIEW {
-                                    PreviewHeight::Collapsed
-                                } else {
-                                    PreviewHeight::Custom(available)
-                                };
-                                deck.set_preview_height(p, height, cx);
+                                deck.resize_preview(p, event.bounds, event.event.position.y, cx);
                             }
                         },
                     ))
-                    .child(self.preview(p, tab, cx)),
+                    .child(self.preview(p, tab, area.clone(), cx))
+                    .on_prepaint(move |bounds, _, _| area.set(bounds)),
             )
     }
 
-    fn workspace(&self, cx: &Context<Self>) -> AnyElement {
-        let pane = |p, min| {
-            resizable_panel()
-                .size_range(px(min)..px(10000.))
-                .child(self.pane(p, cx))
+    fn workspace(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let viewport = window.viewport_size();
+        let width = viewport.width - self.sidebar_width.min(self.max_sidebar_width(window));
+        let split = |id: &'static str, axis, first: AnyElement, second: AnyElement| {
+            let (group, available, min) = match axis {
+                Axis::Horizontal => (h_resizable(id), width, px(MIN_PANE_WIDTH)),
+                Axis::Vertical => (v_resizable(id), viewport.height, px(215.)),
+            };
+            let panel = |child| resizable_panel().size_range(min..px(10000.)).child(child);
+            let first = panel(first).when_some(self.splits.get(id), |panel, ratio| {
+                panel.size((available * *ratio).clamp(min, (available - min).max(min)))
+            });
+            group
+                .child(first)
+                .child(panel(second))
+                .on_resize(
+                    cx.listener(move |deck, state: &Entity<ResizableState>, _, cx| {
+                        if let &[a, b] = state.read(cx).sizes().as_slice()
+                            && a > px(0.)
+                            && b > px(0.)
+                        {
+                            deck.splits.insert(id.to_owned(), a / (a + b));
+                            cx.notify();
+                        }
+                    }),
+                )
+                .into_any_element()
         };
+        let pane = |p| self.pane(p, cx).into_any_element();
         match self.layout {
-            Layout::Single => self.pane(0, cx).into_any_element(),
-            Layout::Side => h_resizable("side")
-                .child(pane(0, MIN_PANE_WIDTH))
-                .child(pane(1, MIN_PANE_WIDTH))
-                .into_any_element(),
-            Layout::Stack => v_resizable("stack")
-                .child(pane(0, 215.))
-                .child(pane(1, 215.))
-                .into_any_element(),
-            Layout::Quad => {
-                let pair = |id, p| {
-                    resizable_panel().size_range(px(215.)..px(10000.)).child(
-                        h_resizable(id)
-                            .child(pane(p, MIN_PANE_WIDTH))
-                            .child(pane(p + 1, MIN_PANE_WIDTH)),
-                    )
-                };
-                v_resizable("quad")
-                    .child(pair("upper", 0))
-                    .child(pair("lower", 2))
-                    .into_any_element()
-            }
+            Layout::Single => pane(0),
+            Layout::Side => split("side", Axis::Horizontal, pane(0), pane(1)),
+            Layout::Stack => split("stack", Axis::Vertical, pane(0), pane(1)),
+            Layout::Quad => split(
+                "quad",
+                Axis::Vertical,
+                split("upper", Axis::Horizontal, pane(0), pane(1)),
+                split("lower", Axis::Horizontal, pane(2), pane(3)),
+            ),
         }
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1789,7 +1836,7 @@ impl Render for Deck {
                                 wallpaper.read(cx).layer(settings.opacity)
                             }),
                     )
-                    .child(self.workspace(cx)),
+                    .child(self.workspace(window, cx)),
             )
     }
 }

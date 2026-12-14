@@ -1,3 +1,5 @@
+pub mod session;
+
 use crate::{
     config::{Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
@@ -12,14 +14,18 @@ use gpui_kit::{
     *,
 };
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
+use session::{Selection, Session};
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Layout {
     Single,
     Side,
@@ -60,6 +66,7 @@ pub struct Tab {
     revision: u64,
     preview_task: Option<Task<()>>,
     record_visit: bool,
+    restore: Option<Selection>,
 }
 
 impl Tab {
@@ -80,14 +87,17 @@ impl Tab {
             revision: 0,
             preview_task: None,
             record_visit: true,
+            restore: None,
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PreviewHeight {
     Default,
     Custom(Pixels),
+    #[default]
     Collapsed,
 }
 
@@ -101,7 +111,6 @@ impl Pane {
     pub fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }
-    #[cfg(target_os = "macos")]
     fn find_tab(&self, path: &Path) -> Option<usize> {
         if self.tab().path == path {
             Some(self.active)
@@ -141,6 +150,7 @@ pub enum CloseTabs {
 
 enum Load {
     Read,
+    Restore,
     Resort(Vec<Entry>),
     Reveal(OsString),
 }
@@ -156,6 +166,10 @@ pub struct Deck {
     pub sidebar_width: Pixels,
     pub sidebar_scroll: ScrollHandle,
     pub layout: Layout,
+    pub splits: BTreeMap<String, f32>,
+    window_size: Size<Pixels>,
+    last_session: Option<Session>,
+    save_task: Option<Task<()>>,
     pub focused: usize,
     pub places: Places,
     pub drives: Vec<Drive>,
@@ -173,8 +187,9 @@ pub struct Deck {
 
 impl Deck {
     pub fn new(
-        path: PathBuf,
-        reveal: Option<OsString>,
+        session: io::Result<Session>,
+        cwd: PathBuf,
+        start: Option<(PathBuf, Option<OsString>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,7 +200,11 @@ impl Deck {
             .map(|s| s.language)
             .unwrap_or_default()
             .apply();
-        let notice = [
+        let mut notice = [
+            session
+                .as_ref()
+                .err()
+                .map(|e| t!("notice.layout_read", error = e).into_owned()),
             saved
                 .as_ref()
                 .err()
@@ -204,12 +223,28 @@ impl Deck {
         let settings = settings.unwrap_or_default();
         let palette = settings.appearance.palette();
         palette.apply(cx);
+        let can_save_layout = session.as_ref().err().is_none_or(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            )
+        });
+        let mut session = session.unwrap_or_default();
+        let new_tab = settings.tab_path().unwrap_or_else(|e| {
+            notice = t!("notice.tab_path", error = e).into_owned();
+            dirs::home_dir().unwrap_or_else(|| cwd.clone())
+        });
+        let (panes, next_id, reveal) = session.restore_panes(cwd, start, &new_tab);
         let mut deck = Self {
-            panes: vec![],
-            sidebar_width: px(196.),
+            panes,
+            sidebar_width: session.sidebar_width,
             sidebar_scroll: ScrollHandle::new(),
-            layout: Layout::Side,
-            focused: 0,
+            layout: session.layout,
+            focused: session.focused,
+            splits: session.splits,
+            window_size: window.window_bounds().get_bounds().size,
+            last_session: None,
+            save_task: None,
             notice,
             wallpaper: Wallpaper::for_settings(
                 settings.appearance.background_image.as_ref(),
@@ -224,12 +259,17 @@ impl Deck {
             places: saved.unwrap_or_default(),
             drives: vec![],
             focus,
-            next_id: 0,
+            next_id,
             clipboard: None,
         };
-        deck.add_pane(path, reveal.map_or(Load::Read, Load::Reveal), cx);
-        let right = deck.new_tab_path();
-        deck.add_pane(right, Load::Read, cx);
+        if can_save_layout {
+            deck.track_session(window, cx);
+        }
+        let mut reveal = reveal;
+        for p in 0..deck.layout.count() {
+            let mode = reveal.take().map_or(Load::Restore, Load::Reveal);
+            deck.load(deck.panes[p].tab().id, mode, cx);
+        }
         if deck.settings.enabled(Toggle::Drives) {
             deck.refresh_drives(cx);
         }
@@ -265,7 +305,7 @@ impl Deck {
         let previous_count = self.layout.count();
         self.layout = layout;
         for p in previous_count.min(layout.count())..previous_count.max(layout.count()) {
-            self.sync_preview(p, cx);
+            self.activate_pane(p, cx);
         }
         cx.notify();
     }
@@ -308,6 +348,8 @@ impl Deck {
             .chain((0..visible.len()).filter(|p| *p != current))
             .find_map(|p| visible[p].find_tab(&path).map(|index| (p, index)));
         if let Some((p, index)) = found {
+            // The explicit refresh below replaces any pending session load.
+            self.panes[p].tabs[index].restore = None;
             self.select_tab(p, index, cx);
             self.panes[p].tab_scroll.scroll_to_item(index);
             // Refresh so a just-downloaded file is present even in an existing tab.
@@ -358,7 +400,7 @@ impl Deck {
         let source = &mut self.panes[from];
         let tab = source.remove_tab(index);
         source.tab_scroll.scroll_to_item(source.active);
-        self.sync_preview(from, cx);
+        self.activate_pane(from, cx);
         self.insert_tab(to, self.panes[to].tabs.len(), tab, cx);
     }
     pub fn select_tab(&mut self, p: usize, index: usize, cx: &mut Context<Self>) {
@@ -368,7 +410,7 @@ impl Deck {
             previous.pending_click = None;
             previous.preview_task = None;
             pane.active = index;
-            self.sync_preview(p, cx);
+            self.activate_pane(p, cx);
         }
         self.focused = p;
         cx.notify();
@@ -397,7 +439,7 @@ impl Deck {
         p.active = p.active.min(p.tabs.len() - 1);
         p.tab_scroll.scroll_to_item(p.active);
         self.focused = pane;
-        self.sync_preview(pane, cx);
+        self.activate_pane(pane, cx);
         cx.notify();
     }
     fn persist(&mut self) {
@@ -421,10 +463,14 @@ impl Deck {
         tab.preview_index = None;
         tab.preview = None;
         tab.preview_task = None;
+        if !matches!(mode, Load::Restore) {
+            tab.restore = None;
+        }
+        let restore = tab.restore.clone();
         let work = cx.background_spawn(async move {
             if let Load::Resort(mut entries) = mode {
                 sort.apply(&mut entries);
-                Ok((path, entries, None))
+                Ok((path, entries, None, None))
             } else {
                 // Resolve ".." through the filesystem so parent navigation also works
                 // when the address crosses a symbolic link.
@@ -437,14 +483,19 @@ impl Deck {
                     path
                 };
                 let entries = files::list(&path, sort)?;
-                let selected = if let Load::Reveal(name) = mode {
-                    entries
-                        .iter()
-                        .position(|e| e.path.file_name() == Some(&name))
+                let (selected, preview) = if let Load::Reveal(name) = mode {
+                    (
+                        entries
+                            .iter()
+                            .position(|e| e.path.file_name() == Some(&name)),
+                        None,
+                    )
+                } else if let Some(restore) = restore {
+                    restore.resolve(&entries)
                 } else {
-                    None
+                    (None, None)
                 };
-                Ok::<_, io::Error>((path, entries, selected))
+                Ok::<_, io::Error>((path, entries, selected, preview))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -455,7 +506,9 @@ impl Deck {
                 };
                 tab.loading = false;
                 match result {
-                    Ok((path, entries, selected)) => {
+                    Ok((path, entries, selected, preview)) => {
+                        tab.restore = None;
+                        tab.preview_index = preview;
                         tab.selected = selected;
                         if let Some(index) = selected {
                             tab.scroll.scroll_to_item(index, ScrollStrategy::Center);
@@ -466,6 +519,11 @@ impl Deck {
                             let path = tab.path.clone();
                             deck.places.visit(path);
                             deck.persist();
+                        }
+                        if preview.is_some()
+                            && let Some(p) = deck.panes.iter().position(|pane| pane.tab().id == id)
+                        {
+                            deck.sync_preview(p, cx);
                         }
                     }
                     Err(e) => {
@@ -556,6 +614,15 @@ impl Deck {
             self.sync_preview(p, cx);
         }
         cx.notify();
+    }
+
+    fn activate_pane(&mut self, p: usize, cx: &mut Context<Self>) {
+        let tab = self.panes[p].tab();
+        if p < self.layout.count() && tab.restore.is_some() && tab.revision == 0 {
+            self.load(tab.id, Load::Restore, cx);
+        } else {
+            self.sync_preview(p, cx);
+        }
     }
 
     fn sync_preview(&mut self, p: usize, cx: &mut Context<Self>) {

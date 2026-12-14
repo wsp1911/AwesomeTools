@@ -1,0 +1,377 @@
+use super::{Deck, Layout, Pane, PreviewHeight, Tab};
+use crate::{
+    config,
+    files::{Entry, Sort},
+};
+use gpui_kit::{Context, Pixels, ScrollHandle, Size, Window, component::WindowExt, px};
+use rust_i18n::t;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = Size {
+    width: px(1400.),
+    height: px(840.),
+};
+pub const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
+pub const MIN_OPEN_PREVIEW: Pixels = px(48.);
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Session {
+    pub window_size: Size<Pixels>,
+    pub(super) layout: Layout,
+    pub(super) focused: usize,
+    pub(super) sidebar_width: Pixels,
+    pub(super) splits: BTreeMap<String, f32>,
+    panes: Vec<SavedPane>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            window_size: DEFAULT_WINDOW_SIZE,
+            layout: Layout::Side,
+            focused: 0,
+            sidebar_width: px(196.),
+            splits: BTreeMap::new(),
+            panes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SavedPane {
+    tabs: Vec<SavedTab>,
+    active: usize,
+    preview_height: PreviewHeight,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct SavedTab {
+    path: PathBuf,
+    #[serde(default)]
+    sort: Sort,
+    #[serde(flatten)]
+    selection: Selection,
+}
+
+// Match names against the new directory listing, never stale row numbers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Selection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<String>,
+}
+
+impl Selection {
+    fn capture(tab: &Tab) -> Self {
+        if let Some(pending) = &tab.restore {
+            return pending.clone();
+        }
+        let name = |i: usize| Some(tab.entries.get(i)?.path.file_name()?.to_str()?.to_owned());
+        Self {
+            selected: tab.selected.and_then(name),
+            preview: tab.preview_index.and_then(name),
+        }
+    }
+
+    pub(super) fn resolve(&self, entries: &[Entry]) -> (Option<usize>, Option<usize>) {
+        let index = |name: &String| {
+            entries
+                .iter()
+                .position(|e| e.path.file_name().is_some_and(|n| n == name.as_str()))
+        };
+        (
+            self.selected.as_ref().and_then(index),
+            self.preview.as_ref().and_then(index),
+        )
+    }
+}
+
+impl SavedPane {
+    fn capture(pane: &Pane) -> Self {
+        let mut saved = Self {
+            preview_height: pane.preview_height,
+            ..Self::default()
+        };
+        for (index, tab) in pane.tabs.iter().enumerate() {
+            // One path that JSON cannot represent must not prevent saving the other panes.
+            if tab.path.to_str().is_none() {
+                continue;
+            }
+            if index <= pane.active {
+                saved.active = saved.tabs.len();
+            }
+            saved.tabs.push(SavedTab {
+                path: tab.path.clone(),
+                sort: tab.sort,
+                selection: Selection::capture(tab),
+            });
+        }
+        saved
+    }
+}
+
+impl Session {
+    pub fn load() -> io::Result<Self> {
+        config::read(&config::file("layout.json")?)
+    }
+
+    fn capture(deck: &Deck) -> Self {
+        Self {
+            window_size: deck.window_size,
+            layout: deck.layout,
+            focused: deck.focused,
+            sidebar_width: deck.sidebar_width,
+            splits: deck.splits.clone(),
+            panes: deck.panes.iter().map(SavedPane::capture).collect(),
+        }
+    }
+
+    pub(super) fn restore_panes(
+        &mut self,
+        cwd: PathBuf,
+        start: Option<(PathBuf, Option<OsString>)>,
+        new_tab: &Path,
+    ) -> (Vec<Pane>, usize, Option<OsString>) {
+        self.panes.truncate(Layout::Quad.count());
+        self.panes.resize_with(
+            self.panes.len().max(self.layout.count()),
+            SavedPane::default,
+        );
+        self.focused = self.focused.min(self.layout.count() - 1);
+        self.sidebar_width = self.sidebar_width.max(MIN_SIDEBAR_WIDTH);
+        self.splits.retain(|_, ratio| *ratio > 0. && *ratio < 1.);
+        let mut next_id = 0;
+        let mut fresh = |path| {
+            next_id += 1;
+            Tab::new(next_id, path)
+        };
+        let mut panes = Vec::new();
+        for (p, saved) in self.panes.drain(..).enumerate() {
+            let mut tabs = Vec::new();
+            let mut active = 0;
+            for (i, tab) in saved.tabs.into_iter().enumerate() {
+                if !tab.path.is_absolute() {
+                    continue;
+                }
+                if i <= saved.active {
+                    active = tabs.len();
+                }
+                let mut restored = fresh(tab.path);
+                restored.sort = tab.sort;
+                restored.record_visit = false;
+                restored.restore = Some(tab.selection);
+                tabs.push(restored);
+            }
+            if tabs.is_empty() {
+                let path = if p == 0 {
+                    start.as_ref().map_or(&cwd, |(path, _)| path)
+                } else {
+                    new_tab
+                };
+                tabs.push(fresh(path.to_owned()));
+            }
+            let preview_height = match saved.preview_height {
+                PreviewHeight::Custom(h) if h < MIN_OPEN_PREVIEW => PreviewHeight::Collapsed,
+                height => height,
+            };
+            panes.push(Pane {
+                tabs,
+                active,
+                tab_scroll: ScrollHandle::new(),
+                preview_height,
+            });
+        }
+        let reveal = start.and_then(|(path, name)| {
+            self.focused = 0;
+            let first = &mut panes[0];
+            first.active = first.find_tab(&path).unwrap_or_else(|| {
+                first.tabs.push(fresh(path));
+                first.tabs.len() - 1
+            });
+            name
+        });
+        for pane in &panes {
+            pane.tab_scroll.scroll_to_item(pane.active);
+        }
+        (panes, next_id, reveal)
+    }
+}
+
+impl Deck {
+    pub(super) fn track_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |deck, window, cx| {
+            let size = window.window_bounds().get_bounds().size;
+            if size != deck.window_size && size.width > px(0.) && size.height > px(0.) {
+                deck.window_size = size;
+                cx.notify();
+            }
+        })
+        .detach();
+        // Coalesce drag events. Only a change to persisted fields writes a file.
+        let handle = window.window_handle();
+        cx.observe_self(move |deck, cx| {
+            let delay = cx.background_executor().timer(Duration::from_millis(400));
+            deck.save_task = Some(cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |deck, cx| {
+                    if let Err(e) = deck.save_session() {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.push_notification(
+                                t!("notice.layout_save", error = e).into_owned(),
+                                cx,
+                            );
+                        });
+                    }
+                });
+            }));
+        })
+        .detach();
+        cx.on_release(|deck, _| {
+            if let Err(e) = deck.save_session() {
+                eprintln!("{}", t!("notice.layout_save", error = e));
+            }
+        })
+        .detach();
+    }
+
+    fn save_session(&mut self) -> io::Result<()> {
+        let current = Session::capture(self);
+        if self.last_session.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        config::write(&config::file("layout.json")?, &current)?;
+        self.last_session = Some(current);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::{self, Column};
+    use serde_json::json;
+
+    #[test]
+    fn first_launch_uses_startup_and_new_tab_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let home = cwd.join("home");
+        let mut session: Session = config::read(&cwd.join("layout.json")).unwrap();
+        let (panes, next_id, reveal) = session.restore_panes(cwd.into(), None, &home);
+        assert_eq!(session.layout, Layout::Side);
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].tab().path, cwd);
+        assert_eq!(panes[1].tab().path, home);
+        assert!(panes.iter().all(|p| p.tab().record_visit));
+        assert_eq!(next_id, 2);
+        assert_eq!(reveal, None);
+    }
+
+    #[test]
+    fn hidden_panes_duplicate_tabs_and_independent_splits_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let file = cwd.join("layout.json");
+        let expected: Session = serde_json::from_value(json!({
+            "layout":"stack", "focused":1, "sidebarWidth":271,
+            "windowSize":{"width":1234,"height":765},
+            "splits":{"side":0.4,"stack":0.3,"quad":0.6,"upper":0.47,"lower":0.55},
+            "panes":[
+                {"active":1,"previewHeight":{"custom":152.5},"tabs":[
+                    {"path":cwd,"selected":"A","preview":"B"},
+                    {"path":cwd,"sort":{"column":"size","reverse":true}}
+                ]},
+                {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default"},
+                {"tabs":[{"path":cwd.join("third")}]},
+                {"tabs":[{"path":cwd.join("fourth")}]}
+            ]
+        }))
+        .unwrap();
+        config::write(&file, &expected).unwrap();
+        let mut session: Session = config::read(&file).unwrap();
+        let (panes, next_id, _) = session.restore_panes(cwd.into(), None, cwd);
+        assert_eq!(next_id, 5);
+        assert_eq!(panes[0].tab().sort.column, Column::Size);
+        assert!(panes[0].tab().sort.reverse);
+        assert_ne!(panes[0].tabs[0].id, panes[0].tabs[1].id);
+        assert!(
+            panes
+                .iter()
+                .flat_map(|p| &p.tabs)
+                .all(|tab| !tab.record_visit)
+        );
+        session.panes = panes.iter().map(SavedPane::capture).collect();
+        assert_eq!(session, expected);
+    }
+
+    #[test]
+    fn explicit_launch_reuses_or_appends_in_first_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        for (target, count) in [(cwd.join("a"), 2), (cwd.join("new"), 3)] {
+            let mut session: Session = serde_json::from_value(json!({
+                "focused":1,
+                "panes":[{"active":1,"tabs":[{"path":cwd.join("a")},{"path":cwd.join("b")}]}]
+            }))
+            .unwrap();
+            let start = Some((target.clone(), Some("main.rs".into())));
+            let (panes, _, reveal) = session.restore_panes(cwd.into(), start, cwd);
+            assert_eq!(session.focused, 0);
+            assert_eq!(panes[0].tabs.len(), count);
+            assert_eq!(panes[0].tab().path, target);
+            assert_eq!(panes[0].tabs[1].path, cwd.join("b"));
+            assert_eq!(reveal, Some("main.rs".into()));
+        }
+    }
+
+    #[test]
+    fn invalid_sizes_indices_and_empty_panes_are_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut session: Session = serde_json::from_value(json!({
+            "layout":"single", "focused":9, "sidebarWidth":-1, "splits":{"side":1.2,"quad":0},
+            "panes":[
+                {"active":99,"tabs":[{"path":"relative"},{"path":cwd},{"path":cwd.join("last")}],
+                 "previewHeight":{"custom":-80}},
+                {},{},{},{}
+            ]
+        }))
+        .unwrap();
+        let (panes, _, _) = session.restore_panes(cwd.into(), None, cwd);
+        assert_eq!(panes.len(), 4);
+        assert_eq!(panes[0].tab().path, cwd.join("last"));
+        assert_eq!(panes[0].preview_height, PreviewHeight::Collapsed);
+        assert_eq!(panes[1].tab().path, cwd);
+        assert_eq!(session.focused, 0);
+        assert_eq!(session.sidebar_width, MIN_SIDEBAR_WIDTH);
+        assert!(session.splits.is_empty());
+    }
+
+    #[test]
+    fn selection_and_preview_follow_names_after_directory_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut tab = Tab::new(1, cwd.into());
+        for name in ["b", "c"] {
+            std::fs::write(cwd.join(name), "sample").unwrap();
+        }
+        tab.entries = files::list(cwd, tab.sort).unwrap();
+        tab.selected = Some(0);
+        tab.preview_index = Some(1);
+        let saved = Selection::capture(&tab);
+        std::fs::write(cwd.join("a"), "sample").unwrap();
+        let entries = files::list(cwd, tab.sort).unwrap();
+        assert_eq!(saved.resolve(&entries), (Some(1), Some(2)));
+        assert_eq!(saved.resolve(&entries[..2]), (Some(1), None));
+    }
+}

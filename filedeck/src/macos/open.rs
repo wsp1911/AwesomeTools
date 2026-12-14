@@ -100,13 +100,8 @@ pub fn listen(application: &Application) -> Requests {
     }
 }
 
-pub fn attach(
-    requests: Requests,
-    start: PathBuf,
-    window: &Window,
-    cx: &mut Context<Deck>,
-) -> Target {
-    let first = requests.receiver.try_recv().unwrap_or((start, None));
+pub fn attach(requests: Requests, window: &Window, cx: &mut Context<Deck>) -> Option<Target> {
+    let first = requests.receiver.try_recv().ok();
     cx.spawn_in(window, async move |this, cx| {
         let _handler = requests._handler;
         while let Ok((folder, reveal)) = requests.receiver.recv().await {

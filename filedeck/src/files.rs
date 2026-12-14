@@ -1,5 +1,6 @@
 use chrono::{DateTime, Local};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     ffi::OsStr,
@@ -26,7 +27,8 @@ pub struct Entry {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Column {
     #[default]
     Name,
@@ -35,7 +37,8 @@ pub enum Column {
     Size,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Sort {
     pub column: Column,
     pub reverse: bool,

@@ -21,10 +21,7 @@ use gpui_kit::{component::TitleBar, *};
 
 fn main() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let start = std::env::args_os()
-        .nth(1)
-        .map(|arg| cwd.join(arg))
-        .unwrap_or(cwd);
+    let start = std::env::args_os().nth(1).map(|arg| (cwd.join(arg), None));
     let application = gpui_kit::application().with_assets(assets::AllAssets);
     #[cfg(target_os = "macos")]
     let requests = macos::open::listen(&application);
@@ -38,7 +35,14 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1400.), px(840.)), cx);
+        let session = app::session::Session::load();
+        let minimum = size(px(940.), px(590.));
+        let initial = session
+            .as_ref()
+            .map_or_else(|_| app::session::DEFAULT_WINDOW_SIZE, |s| s.window_size);
+        let mut bounds = Bounds::centered(None, initial.max(&minimum), cx);
+        // A half-pixel origin can enlarge the restored frame when AppKit rounds its edges.
+        bounds.origin = bounds.origin.map(|coord| coord.round());
         let chrome = if cfg!(any(target_os = "macos", windows)) {
             TitleBar::window_options()
         } else {
@@ -47,7 +51,7 @@ fn main() {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(940.), px(590.))),
+                window_min_size: Some(minimum),
                 titlebar: Some(TitlebarOptions {
                     title: Some("FileDeck".into()),
                     ..chrome.titlebar.unwrap_or_default()
@@ -58,10 +62,8 @@ fn main() {
             move |window, cx| {
                 cx.new(|cx| {
                     #[cfg(target_os = "macos")]
-                    let (start, reveal) = macos::open::attach(requests, start, window, cx);
-                    #[cfg(not(target_os = "macos"))]
-                    let reveal = None;
-                    app::Deck::new(start, reveal, window, cx)
+                    let start = macos::open::attach(requests, window, cx).or(start);
+                    app::Deck::new(session, cwd, start, window, cx)
                 })
             },
         )
