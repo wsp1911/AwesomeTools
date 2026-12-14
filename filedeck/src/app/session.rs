@@ -18,6 +18,7 @@ pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = Size {
     width: px(1400.),
     height: px(840.),
 };
+pub const DEFAULT_SIDEBAR_WIDTH: Pixels = px(196.);
 pub const MIN_SIDEBAR_WIDTH: Pixels = px(152.);
 pub const MIN_OPEN_PREVIEW: Pixels = px(48.);
 
@@ -38,7 +39,7 @@ impl Default for Session {
             window_size: DEFAULT_WINDOW_SIZE,
             layout: Layout::Side,
             focused: 0,
-            sidebar_width: px(196.),
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             splits: BTreeMap::new(),
             panes: Vec::new(),
         }

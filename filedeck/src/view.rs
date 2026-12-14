@@ -4,7 +4,7 @@ mod integration;
 use crate::{
     app::{
         CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab,
-        session::{MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
+        session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     config::{Language, Settings, Toggle},
     files::{self, Column, Entry, Preview},
@@ -24,7 +24,8 @@ use gpui_kit::{
         popover::Popover,
         radio::RadioGroup,
         resizable::{
-            HandleEdge, ResizableState, h_resizable, resizable_panel, resize_handle, v_resizable,
+            HandleEdge, ResizableState, h_resizable, resizable_panel, resize_handle,
+            resize_handle_appearance, v_resizable,
         },
         scroll::{ScrollableElement, ScrollableMask},
         switch::Switch,
@@ -627,6 +628,10 @@ impl Deck {
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
+                    .on_double_click(cx.listener(|deck, _, _, cx| {
+                        deck.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
+                        cx.notify();
+                    }))
                     .on_drag(ResizeSidebar, move |_, _, window, cx| {
                         owner.update(cx, |deck, cx| resize(deck, window.mouse_position().x, cx));
                         cx.new(|_| EmptyView)
@@ -1708,45 +1713,83 @@ impl Deck {
             )
     }
 
-    fn workspace(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn split(
+        &self,
+        id: &'static str,
+        axis: Axis,
+        [first, second]: [AnyElement; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let viewport = window.viewport_size();
-        let width = viewport.width - self.sidebar_width.min(self.max_sidebar_width(window));
-        let split = |id: &'static str, axis, first: AnyElement, second: AnyElement| {
-            let (group, available, min) = match axis {
-                Axis::Horizontal => (h_resizable(id), width, px(MIN_PANE_WIDTH)),
-                Axis::Vertical => (v_resizable(id), viewport.height, px(215.)),
-            };
-            let panel = |child| resizable_panel().size_range(min..px(10000.)).child(child);
-            let first = panel(first).when_some(self.splits.get(id), |panel, ratio| {
-                panel.size((available * *ratio).clamp(min, (available - min).max(min)))
-            });
-            group
-                .child(first)
-                .child(panel(second))
-                .on_resize(
-                    cx.listener(move |deck, state: &Entity<ResizableState>, _, cx| {
-                        if let &[a, b] = state.read(cx).sizes().as_slice()
-                            && a > px(0.)
-                            && b > px(0.)
-                        {
-                            deck.splits.insert(id.to_owned(), a / (a + b));
-                            cx.notify();
-                        }
-                    }),
-                )
-                .into_any_element()
+        let (group, available, min) = match axis {
+            Axis::Horizontal => {
+                let width = viewport.width - self.sidebar_width.min(self.max_sidebar_width(window));
+                (h_resizable(id), width, px(MIN_PANE_WIDTH))
+            }
+            Axis::Vertical => (v_resizable(id), viewport.height, px(215.)),
         };
-        let pane = |p| self.pane(p, cx).into_any_element();
+        let panel = |child| resizable_panel().size_range(min..px(10000.)).child(child);
+        let first = panel(first).when_some(self.splits.get(id), |panel, ratio| {
+            panel.size((available * *ratio).clamp(min, (available - min).max(min)))
+        });
+        let state = window.use_keyed_state((id, 0usize), cx, |_, _| ResizableState::default());
+        let appearance = resize_handle_appearance();
+        let owner = cx.entity();
+        group
+            .with_state(&state)
+            .with_handle_appearance(Rc::new(move |handle, window, cx| {
+                let state = state.clone();
+                let owner = owner.clone();
+                // Cover the whole grab area while leaving drag handling to the group.
+                Some(
+                    div()
+                        .id("center-split")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(appearance(handle, window, cx)?)
+                        .on_double_click(move |_, window, cx| {
+                            state.update(cx, |s, cx| {
+                                s.resize_panel(0, s.container_size() * 0.5, window, cx);
+                            });
+                            owner.update(cx, |deck, cx| {
+                                deck.splits.insert(id.to_owned(), 0.5);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element(),
+                )
+            }))
+            .child(first)
+            .child(panel(second))
+            .on_resize(
+                cx.listener(move |deck, state: &Entity<ResizableState>, _, cx| {
+                    if let &[a, b] = state.read(cx).sizes().as_slice()
+                        && a > px(0.)
+                        && b > px(0.)
+                    {
+                        deck.splits.insert(id.to_owned(), a / (a + b));
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pair = |p, cx: &Context<Self>| [p, p + 1].map(|i| self.pane(i, cx).into_any_element());
         match self.layout {
-            Layout::Single => pane(0),
-            Layout::Side => split("side", Axis::Horizontal, pane(0), pane(1)),
-            Layout::Stack => split("stack", Axis::Vertical, pane(0), pane(1)),
-            Layout::Quad => split(
-                "quad",
-                Axis::Vertical,
-                split("upper", Axis::Horizontal, pane(0), pane(1)),
-                split("lower", Axis::Horizontal, pane(2), pane(3)),
-            ),
+            Layout::Single => self.pane(0, cx).into_any_element(),
+            Layout::Side => self.split("side", Axis::Horizontal, pair(0, cx), window, cx),
+            Layout::Stack => self.split("stack", Axis::Vertical, pair(0, cx), window, cx),
+            Layout::Quad => {
+                let upper = self.split("upper", Axis::Horizontal, pair(0, cx), window, cx);
+                let lower = self.split("lower", Axis::Horizontal, pair(2, cx), window, cx);
+                self.split("quad", Axis::Vertical, [upper, lower], window, cx)
+            }
         }
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
