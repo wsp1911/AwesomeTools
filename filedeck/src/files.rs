@@ -266,18 +266,52 @@ pub fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
-    let name = from
-        .file_name()
-        .ok_or_else(|| io::Error::other(t!("error.volume")))?;
+    if from.file_name().is_none() {
+        return Err(io::Error::other(t!("error.volume")));
+    }
     let is_dir = from.symlink_metadata()?.is_dir();
     if is_dir && dest.canonicalize()?.starts_with(from.canonicalize()?) {
         return Err(io::Error::other(t!("error.copy_into_self")));
     }
     let (_staging, staged) = stage_copy(from, dest)?;
-    let mut target = dest.join(name);
+    publish_copy(&staged, dest, from, is_dir)
+}
+
+pub fn publish_copy(staged: &Path, dest: &Path, source: &Path, is_dir: bool) -> io::Result<()> {
+    let stem = if is_dir {
+        source.file_name()
+    } else {
+        source.file_stem()
+    };
+    let extension = if is_dir { None } else { source.extension() };
+    publish_unique(
+        staged,
+        dest,
+        stem.ok_or(io::ErrorKind::InvalidInput)?,
+        extension,
+    )
+}
+
+// Only publish complete staged items. An exclusive rename handles concurrent
+// operations choosing the same name without overwriting or merging directories.
+pub fn publish_unique(
+    staged: &Path,
+    dest: &Path,
+    stem: &OsStr,
+    extension: Option<&OsStr>,
+) -> io::Result<()> {
     let mut number = 0u64;
     loop {
-        match renamore::rename_exclusive(&staged, &target) {
+        let mut name = stem.to_owned();
+        if number != 0 {
+            name.push(format!(" ({number})"));
+        }
+        if let Some(ext) = extension {
+            name.push(".");
+            name.push(ext);
+        }
+        let target = dest.join(name);
+        match renamore::rename_exclusive(staged, &target) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             // Some filesystems report a type mismatch or access error for an occupied name.
@@ -285,18 +319,6 @@ pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
         number += 1;
-        let mut next = if is_dir {
-            name
-        } else {
-            from.file_stem().unwrap_or(name)
-        }
-        .to_owned();
-        next.push(format!(" ({number})"));
-        if !is_dir && let Some(ext) = from.extension() {
-            next.push(".");
-            next.push(ext);
-        }
-        target = dest.join(next);
     }
 }
 

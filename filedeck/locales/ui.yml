@@ -174,6 +174,15 @@ theme:
     zh-CN: "请输入六位十六进制颜色，例如 #89DDBF。"
     en: "Enter a six-digit hex color, such as #89DDBF."
 dialog:
+  compress:
+    zh-CN: "创建压缩包"
+    en: "Create Archive"
+  compress_ok:
+    zh-CN: "压缩"
+    en: "Compress"
+  archive_name:
+    zh-CN: "归档"
+    en: "Archive"
   save:
     zh-CN: "保存"
     en: "Save"
@@ -208,6 +217,15 @@ dialog:
     zh-CN: "移入回收站"
     en: "Move to Trash"
 menu:
+  compress:
+    zh-CN: "压缩…"
+    en: "Compress…"
+  extract_folder:
+    zh-CN: "解压到同名文件夹"
+    en: "Extract to Named Folder"
+  extract_here:
+    zh-CN: "解压到当前文件夹"
+    en: "Extract Here"
   cut:
     zh-CN: "剪切"
     en: "Cut"
@@ -391,6 +409,18 @@ layout:
     zh-CN: "四分栏"
     en: "Four panes"
 notice:
+  compressing:
+    zh-CN: "正在压缩…"
+    en: "Compressing…"
+  compressed:
+    zh-CN: "压缩完成"
+    en: "Archive created"
+  extracting:
+    zh-CN: "正在解压…"
+    en: "Extracting…"
+  extracted:
+    zh-CN: "解压完成"
+    en: "Extraction complete"
   trashed:
     zh-CN: "已移入回收站"
     en: "Moved to Trash"
@@ -443,6 +473,15 @@ notice:
     zh-CN: "操作完成"
     en: "Operation complete"
 error:
+  archive_entry:
+    zh-CN: "压缩包不支持链接、特殊文件或不安全的路径"
+    en: "Links, special files and unsafe paths are not supported in archives"
+  archive_limit:
+    zh-CN: "单个压缩包最多可解压 250,000 项、64 GiB"
+    en: "Extraction is limited to 250,000 entries and 64 GiB per archive"
+  archive_size:
+    zh-CN: "解压后的文件大小与记录不符，压缩包可能已损坏"
+    en: "File size mismatch. The archive may be damaged."
   batch:
     zh-CN: "%{total} 项中有 %{failed} 项失败。首个错误为 %{error}"
     en: "%{failed} of %{total} items failed. First error was %{error}"

@@ -3,6 +3,7 @@
 rust_i18n::i18n!("locales", fallback = "zh-CN");
 
 mod app;
+mod archive;
 mod config;
 mod files;
 mod image_preview;

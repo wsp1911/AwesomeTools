@@ -6,6 +6,7 @@ use crate::{
         ClipboardAction, CloseTabs, Deck, Edit, Layout, PreviewHeight, Select, Tab, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
+    archive::{self, Destination, Format},
     config::{Language, Settings, Toggle},
     files::{self, Column, Entry, Preview},
     places::{DraggedEntry, PlaceAction, SidebarPlace},
@@ -205,7 +206,7 @@ fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
             ("file-code", colors.code)
         }
         ext if crate::image_preview::supported(ext) => ("file-image", colors.image),
-        "ZIP" | "GZ" | "TAR" | "7Z" => ("file-archive", colors.folder),
+        "ZIP" | "GZ" | "TAR" | "TGZ" | "7Z" => ("file-archive", colors.folder),
         "MD" | "TXT" | "RTF" => ("file-text", colors.document),
         _ => ("file", colors.secondary),
     }
@@ -239,7 +240,14 @@ impl PathMenu<'_> {
         })
     }
 
-    fn entry_menu(&self, menu: PopupMenu, p: usize, dir: bool, paths: Vec<PathBuf>) -> PopupMenu {
+    fn entry_menu(
+        &self,
+        menu: PopupMenu,
+        p: usize,
+        dir: bool,
+        paths: Vec<PathBuf>,
+        can_extract: bool,
+    ) -> PopupMenu {
         let single = paths.len() == 1;
         let paths = Rc::new(paths);
         let mut menu = menu.when(single, |menu| {
@@ -254,6 +262,22 @@ impl PathMenu<'_> {
             })
             .separator()
         });
+        let sources = paths.clone();
+        menu = menu.item(self.item(t!("menu.compress"), move |deck, _, window, cx| {
+            deck.prompt_compress(sources.clone(), dir, window, cx);
+        }));
+        if can_extract {
+            for (label, destination) in [
+                (t!("menu.extract_folder"), Destination::Folder),
+                (t!("menu.extract_here"), Destination::Here),
+            ] {
+                let paths = paths.clone();
+                menu = menu.item(self.item(label, move |deck, _, _, cx| {
+                    deck.extract(paths.to_vec(), destination, cx);
+                }));
+            }
+        }
+        menu = menu.separator();
         for (label, action) in [
             (t!("menu.copy"), ClipboardAction::Copy),
             (t!("menu.cut"), ClipboardAction::Cut),
@@ -958,6 +982,75 @@ impl Deck {
         });
     }
 
+    fn prompt_compress(
+        &self,
+        paths: Rc<Vec<PathBuf>>,
+        dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match paths.as_slice() {
+            [path] if dir => files::label(path),
+            [path] => path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            _ => t!("dialog.archive_name").into_owned(),
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name, window, cx);
+            state.select_all(window, cx);
+            state
+        });
+        let owner = cx.entity();
+        let first = Cell::new(true);
+        let selected = Rc::new(Cell::new(0));
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            let (owner, paths, input) = (owner.clone(), paths.clone(), input.clone());
+            let format = Format::ALL[selected.get()];
+            let selected = selected.clone();
+            dialog
+                .confirm()
+                .title(SharedString::from(t!("dialog.compress")))
+                .child(
+                    column()
+                        .gap(px(12.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(div().flex_1().min_w_0().child(Input::new(&input)))
+                                .child(format!(".{}", format.extension())),
+                        )
+                        .child(
+                            RadioGroup::horizontal("archive-format")
+                                .children(["ZIP", "7z", "TAR.GZ", "TAR"])
+                                .selected_index(Some(selected.get()))
+                                .on_change(move |index, window, _| {
+                                    selected.set(*index);
+                                    window.refresh();
+                                }),
+                        ),
+                )
+                .cancel_text(t!("dialog.cancel"))
+                .ok_text(t!("dialog.compress_ok"))
+                .on_ok(move |_, _, cx| {
+                    let name = input.read(cx).value().to_string();
+                    if name.trim().is_empty() {
+                        return false;
+                    }
+                    owner.update(cx, |deck, cx| {
+                        deck.compress(paths.to_vec(), name, format, cx)
+                    });
+                    true
+                })
+        });
+    }
+
     fn show_properties(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let work = cx.background_spawn(async move {
             let metadata = path.symlink_metadata();
@@ -1186,16 +1279,20 @@ impl Deck {
                     return menu;
                 };
                 let tab = deck.read(cx).panes[p].tab();
-                let paths = if tab.selected.contains(i) {
-                    tab.selected_paths()
+                let (paths, can_extract) = if tab.selected.contains(i) {
+                    (
+                        tab.selected_paths(),
+                        tab.selected_entries()
+                            .all(|e| !e.dir && archive::supported(&e.path)),
+                    )
                 } else {
-                    vec![path.clone()]
+                    (vec![path.clone()], !dir && archive::supported(&path))
                 };
                 let target = PathMenu {
                     owner: owner.clone(),
                     path: &path,
                 };
-                target.entry_menu(menu, p, dir, paths)
+                target.entry_menu(menu, p, dir, paths, can_extract)
             })
             .into_any_element()
     }

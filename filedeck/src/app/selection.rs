@@ -74,13 +74,15 @@ impl Rows {
 }
 
 impl Tab {
-    pub fn selected_paths(&self) -> Vec<PathBuf> {
+    pub fn selected_entries(&self) -> impl Iterator<Item = &crate::files::Entry> {
         self.selected
             .indices
             .iter()
             .filter_map(|&i| self.entries.get(i))
-            .map(|e| e.path.clone())
-            .collect()
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_entries().map(|e| e.path.clone()).collect()
     }
 }
 

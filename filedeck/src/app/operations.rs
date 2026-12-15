@@ -1,5 +1,8 @@
 use super::{Deck, Load, Tab};
-use crate::{files, platform};
+use crate::{
+    archive::{self, Destination, Format},
+    files, platform,
+};
 use gpui_kit::{
     AppContext, Context, SharedString, UniformListScrollHandle, Window, component::WindowExt,
 };
@@ -106,6 +109,7 @@ enum Batch {
     Move(PathBuf),
     PasteCut(PathBuf, u64),
     Trash,
+    Extract(Destination),
 }
 
 impl Batch {
@@ -124,7 +128,7 @@ impl Batch {
                     changes.finished_cut = Some(id);
                 }
             }
-            Self::Trash => {}
+            Self::Trash | Self::Extract(_) => {}
         }
         for path in paths {
             if !matches!(self, Self::Copy(_))
@@ -133,6 +137,7 @@ impl Batch {
                 changes.refresh(parent.to_owned());
             }
             let result = match &self {
+                Self::Extract(destination) => archive::extract(&path, *destination),
                 Self::Copy(dest) => files::paste(&path, dest),
                 Self::Move(dest) | Self::PasteCut(dest, _) => changes.move_into(&path, dest),
                 Self::Trash => platform::move_to_trash(&path).map(|_| {
@@ -331,11 +336,46 @@ impl Deck {
         }
     }
 
+    pub fn compress(
+        &mut self,
+        paths: Vec<PathBuf>,
+        name: String,
+        format: Format,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = t!("notice.compressing").into();
+        self.operation(
+            Some("notice.compressed"),
+            move |changes| {
+                if let Some(parent) = paths.first().and_then(|path| path.parent()) {
+                    changes.refresh(parent.to_owned());
+                }
+                archive::compress(&paths, &name, format)
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn extract(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: Destination,
+        cx: &mut Context<Self>,
+    ) {
+        self.batch(paths, Batch::Extract(destination), cx);
+        cx.notify();
+    }
+
     fn batch(&mut self, paths: Vec<PathBuf>, batch: Batch, cx: &mut Context<Self>) {
         let success = match batch {
             Batch::Copy(_) => {
                 self.notice = t!("notice.copying").into();
                 Some("notice.copy_done")
+            }
+            Batch::Extract(_) => {
+                self.notice = t!("notice.extracting").into();
+                Some("notice.extracted")
             }
             Batch::Trash => Some("notice.trashed"),
             Batch::Move(_) | Batch::PasteCut(..) => None,
@@ -476,6 +516,25 @@ mod tests {
             assert!(root.path().join(file).exists());
             assert_eq!(fs::read_to_string(dest.join(file)).unwrap(), file);
         }
+    }
+
+    #[test]
+    fn batch_extraction_continues_after_a_broken_archive_and_refreshes_once() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let file = dir.join("source");
+        fs::write(&file, "data").unwrap();
+        archive::compress(&[file], "good", Format::Zip).unwrap();
+        let broken = dir.join("broken.zip");
+        fs::write(&broken, "bad").unwrap();
+        let mut changes = Changes::default();
+        let error = Batch::Extract(Destination::Folder)
+            .run(vec![broken, dir.join("good.zip")], &mut changes)
+            .unwrap_err();
+        assert!(error.to_string().contains("broken.zip"));
+        assert_eq!(changes.directories, [dir.to_owned()].into());
+        assert!(!dir.join("broken").exists());
+        assert_eq!(fs::read(dir.join("good/source")).unwrap(), b"data");
     }
 
     #[test]
