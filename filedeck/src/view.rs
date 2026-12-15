@@ -16,6 +16,7 @@ use crate::{
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
+    assets::IconName,
     base::{ElementExt as _, InteractiveElementExt as _, Tab as TabButton, Tabs},
     component::{
         Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
@@ -219,25 +220,31 @@ pub(crate) struct PathMenu<'a> {
 
 impl PathMenu<'_> {
     pub(crate) fn copy_path(&self) -> PopupMenuItem {
-        self.item(t!("menu.copy_path"), |d, path, _, cx| {
+        self.item(t!("menu.copy_path"), IconName::Route, |d, path, _, cx| {
             d.copy_path(&path, cx)
         })
     }
 
     fn properties(&self) -> PopupMenuItem {
-        self.item(t!("menu.properties"), Deck::show_properties)
+        self.item(t!("menu.properties"), IconName::Info, Deck::show_properties)
     }
 
     fn search(&self, pane: usize) -> PopupMenuItem {
-        self.item(t!("search.folder"), move |deck, path, window, cx| {
-            deck.open_search(pane, Some(path), window, cx);
-        })
+        self.item(
+            t!("search.folder"),
+            IconName::FolderSearch,
+            move |deck, path, window, cx| {
+                deck.open_search(pane, Some(path), window, cx);
+            },
+        )
     }
 
     fn open_in_terminal(&self) -> PopupMenuItem {
-        self.item(t!("menu.open_in_terminal"), |d, path, _, cx| {
-            d.open_in_terminal(path, cx)
-        })
+        self.item(
+            t!("menu.open_in_terminal"),
+            IconName::SquareTerminal,
+            |d, path, _, cx| d.open_in_terminal(path, cx),
+        )
     }
 
     fn entry_menu(
@@ -251,52 +258,84 @@ impl PathMenu<'_> {
         let single = paths.len() == 1;
         let paths = Rc::new(paths);
         let mut menu = menu.when(single, |menu| {
-            menu.item(self.item(t!("menu.open"), move |d, path, _, cx| {
-                d.activate(p, path, dir, cx)
-            }))
+            let open_icon = if dir {
+                IconName::FolderOpen
+            } else {
+                IconName::ExternalLink
+            };
+            menu.item(
+                self.item(t!("menu.open"), open_icon, move |d, path, _, cx| {
+                    d.activate(p, path, dir, cx)
+                }),
+            )
             .when(dir, |menu| menu.item(self.search(p)))
             .item(if dir {
                 self.open_in_terminal()
             } else {
-                self.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx))
+                self.item(
+                    t!("menu.open_with"),
+                    IconName::AppWindow,
+                    |d, path, _, cx| d.open_with(path, cx),
+                )
             })
             .separator()
         });
         let sources = paths.clone();
-        menu = menu.item(self.item(t!("menu.compress"), move |deck, _, window, cx| {
-            deck.prompt_compress(sources.clone(), dir, window, cx);
-        }));
+        menu = menu.item(self.item(
+            t!("menu.compress"),
+            IconName::FileArchive,
+            move |deck, _, window, cx| {
+                deck.prompt_compress(sources.clone(), dir, window, cx);
+            },
+        ));
         if can_extract {
-            for (label, destination) in [
-                (t!("menu.extract_folder"), Destination::Folder),
-                (t!("menu.extract_here"), Destination::Here),
+            for (label, icon, destination) in [
+                (
+                    t!("menu.extract_folder"),
+                    IconName::FolderDown,
+                    Destination::Folder,
+                ),
+                (
+                    t!("menu.extract_here"),
+                    IconName::ArchiveRestore,
+                    Destination::Here,
+                ),
             ] {
                 let paths = paths.clone();
-                menu = menu.item(self.item(label, move |deck, _, _, cx| {
+                menu = menu.item(self.item(label, icon, move |deck, _, _, cx| {
                     deck.extract(paths.to_vec(), destination, cx);
                 }));
             }
         }
         menu = menu.separator();
-        for (label, action) in [
-            (t!("menu.copy"), ClipboardAction::Copy),
-            (t!("menu.cut"), ClipboardAction::Cut),
+        for (label, icon, action) in [
+            (t!("menu.copy"), IconName::Copy, ClipboardAction::Copy),
+            (t!("menu.cut"), IconName::Scissors, ClipboardAction::Cut),
         ] {
             let paths = paths.clone();
-            menu = menu.item(self.item(label, move |d, _, _, cx| d.put_files(&paths, action, cx)));
+            menu = menu.item(self.item(label, icon, move |d, _, _, cx| {
+                d.put_files(&paths, action, cx)
+            }));
         }
         menu.when(single, |menu| {
-            menu.item(self.copy_path())
-                .item(self.item(t!("menu.rename"), move |d, path, w, cx| {
-                    d.prompt(p, Edit::Rename(path), w, cx)
-                }))
+            menu.item(self.copy_path()).item(self.item(
+                t!("menu.rename"),
+                IconName::TextCursorInput,
+                move |d, path, w, cx| d.prompt(p, Edit::Rename(path), w, cx),
+            ))
         })
-        .item(self.item(t!("menu.delete"), move |d, _, w, cx| {
-            d.confirm_delete(paths.to_vec(), w, cx)
-        }))
+        .item(
+            self.item(t!("menu.delete"), IconName::Trash, move |d, _, w, cx| {
+                d.confirm_delete(paths.to_vec(), w, cx)
+            }),
+        )
         .when(single, |menu| {
             menu.separator()
-                .item(self.item(t!("menu.paste_current"), move |d, _, _, cx| d.paste(p, cx)))
+                .item(self.item(
+                    t!("menu.paste_current"),
+                    IconName::ClipboardPaste,
+                    move |d, _, _, cx| d.paste(p, cx),
+                ))
                 .item(self.properties())
         })
     }
@@ -304,13 +343,16 @@ impl PathMenu<'_> {
     fn item(
         &self,
         label: impl Into<SharedString>,
+        icon: IconName,
         action: impl Fn(&mut Deck, PathBuf, &mut Window, &mut Context<Deck>) + 'static,
     ) -> PopupMenuItem {
         let owner = self.owner.clone();
         let path = self.path.to_owned();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let _ = owner.update(cx, |deck, cx| action(deck, path.clone(), window, cx));
-        })
+        PopupMenuItem::new(label)
+            .icon(icon)
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |deck, cx| action(deck, path.clone(), window, cx));
+            })
     }
 }
 
@@ -509,19 +551,25 @@ impl Deck {
         place: SidebarPlace,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let label = match &place {
-            SidebarPlace::Favorite(_) => t!("sidebar.remove_favorite"),
-            SidebarPlace::Group(_) => t!("sidebar.delete_group"),
-            SidebarPlace::GroupEntry { .. } => t!("sidebar.remove_from_group"),
+        let (label, icon) = match &place {
+            SidebarPlace::Favorite(_) => (t!("sidebar.remove_favorite"), IconName::StarOff),
+            SidebarPlace::Group(_) => (t!("sidebar.delete_group"), IconName::Trash),
+            SidebarPlace::GroupEntry { .. } => {
+                (t!("sidebar.remove_from_group"), IconName::ListMinus)
+            }
         };
         let owner = cx.weak_entity();
         item.context_menu(move |menu, _, _| {
             let (owner, place) = (owner.clone(), place.clone());
-            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
-                let _ = owner.update(cx, |deck, cx| {
-                    deck.edit_place(&place, PlaceAction::Remove, cx)
-                });
-            }))
+            menu.item(
+                PopupMenuItem::new(label.clone())
+                    .icon(icon)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |deck, cx| {
+                            deck.edit_place(&place, PlaceAction::Remove, cx)
+                        });
+                    }),
+            )
         })
         .into_any_element()
     }
@@ -1462,34 +1510,47 @@ impl Deck {
         let id = tab.id;
         let deck = owner.clone();
         menu = menu.item(
-            PopupMenuItem::new(t!("tabs.duplicate")).on_click(move |_, _, cx| {
-                deck.update(cx, |deck, cx| deck.duplicate_tab(p, id, cx));
-            }),
+            PopupMenuItem::new(t!("tabs.duplicate"))
+                .icon(IconName::CopyPlus)
+                .on_click(move |_, _, cx| {
+                    deck.update(cx, |deck, cx| deck.duplicate_tab(p, id, cx));
+                }),
         );
-        for (name, scope, enabled) in [
-            (t!("tabs.close"), CloseTabs::One, pane.tabs.len() > 1),
+        for (name, icon, scope, enabled) in [
+            (
+                t!("tabs.close"),
+                IconName::X,
+                CloseTabs::One,
+                pane.tabs.len() > 1,
+            ),
             (
                 t!("tabs.close_others"),
+                IconName::CopyX,
                 CloseTabs::Others,
                 pane.tabs.len() > 1,
             ),
             (
                 t!("tabs.close_right"),
+                IconName::PanelRightClose,
                 CloseTabs::Right,
                 index + 1 < pane.tabs.len(),
             ),
         ] {
             let owner = owner.clone();
-            menu = menu.item(PopupMenuItem::new(name).disabled(!enabled).on_click(
-                move |_, _, cx| {
-                    owner.update(cx, |deck, cx| {
-                        if let Some(index) = deck.panes[p].tabs.iter().position(|tab| tab.id == id)
-                        {
-                            deck.close_tabs(p, index, scope, cx);
-                        }
-                    });
-                },
-            ));
+            menu = menu.item(
+                PopupMenuItem::new(name)
+                    .icon(icon)
+                    .disabled(!enabled)
+                    .on_click(move |_, _, cx| {
+                        owner.update(cx, |deck, cx| {
+                            if let Some(index) =
+                                deck.panes[p].tabs.iter().position(|tab| tab.id == id)
+                            {
+                                deck.close_tabs(p, index, scope, cx);
+                            }
+                        });
+                    }),
+            );
         }
         Self::folder_menu(owner, p, &tab.path, menu.separator())
     }
@@ -1501,27 +1562,39 @@ impl Deck {
         };
         menu.item(target.search(p))
             .item(target.open_in_terminal())
-            .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| {
-                d.put_files(&[path], ClipboardAction::Copy, cx)
-            }))
+            .item(
+                target.item(t!("menu.copy_folder"), IconName::Copy, |d, path, _, cx| {
+                    d.put_files(&[path], ClipboardAction::Copy, cx)
+                }),
+            )
             .item(target.copy_path())
-            .item(target.item(t!("menu.paste_here"), |d, path, _, cx| {
-                d.paste_into(path, cx)
-            }))
+            .item(target.item(
+                t!("menu.paste_here"),
+                IconName::ClipboardPaste,
+                |d, path, _, cx| d.paste_into(path, cx),
+            ))
             .separator()
-            .item(target.item(t!("menu.new_file"), move |d, path, w, cx| {
-                d.prompt_in(p, Edit::File, path, w, cx)
-            }))
-            .item(target.item(t!("menu.new_folder"), move |d, path, w, cx| {
-                d.prompt_in(p, Edit::Folder, path, w, cx)
-            }))
+            .item(target.item(
+                t!("menu.new_file"),
+                IconName::FilePlus,
+                move |d, path, w, cx| d.prompt_in(p, Edit::File, path, w, cx),
+            ))
+            .item(target.item(
+                t!("menu.new_folder"),
+                IconName::FolderPlus,
+                move |d, path, w, cx| d.prompt_in(p, Edit::Folder, path, w, cx),
+            ))
             .item(
                 target
-                    .item(t!("menu.rename_folder"), move |d, path, w, cx| {
-                        if let Some(parent) = path.parent().map(|dir| dir.to_owned()) {
-                            d.prompt_in(p, Edit::Rename(path), parent, w, cx);
-                        }
-                    })
+                    .item(
+                        t!("menu.rename_folder"),
+                        IconName::FolderPen,
+                        move |d, path, w, cx| {
+                            if let Some(parent) = path.parent().map(|dir| dir.to_owned()) {
+                                d.prompt_in(p, Edit::Rename(path), parent, w, cx);
+                            }
+                        },
+                    )
                     .disabled(path.parent().is_none()),
             )
             .item(target.properties())
