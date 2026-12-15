@@ -219,11 +219,50 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         }
         fs::set_permissions(to, meta.permissions())?;
     } else if meta.is_file() {
+        // Two source names can collide on a case-insensitive destination. Avoid
+        // overwriting a staged sibling or following a link created earlier.
+        if to.symlink_metadata().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         fs::copy(from, to)?;
     } else {
         return Err(io::Error::other(t!("error.special_file")));
     }
     Ok(())
+}
+
+fn stage_copy(from: &Path, dest: &Path) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let staging = tempfile::Builder::new()
+        .prefix(".filedeck-copy-")
+        .tempdir_in(dest)?;
+    let staged = staging.path().join("item");
+    copy_tree(from, &staged)?;
+    Ok((staging, staged))
+}
+
+pub fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    let dest = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if from.symlink_metadata()?.is_dir() && dest.canonicalize()?.starts_with(from.canonicalize()?) {
+        return Err(io::Error::other(t!("error.move_into_self")));
+    }
+    // Avoid staging a large cross-volume copy for an already occupied name.
+    // Both renames still enforce exclusivity if a conflicting item appears later.
+    if to.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            t!("error.move_conflict", name = label(to)),
+        ));
+    }
+    match renamore::rename_exclusive(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            // Publish a complete copy before retiring the source. Never merge folders.
+            let (_staging, staged) = stage_copy(from, dest)?;
+            renamore::rename_exclusive(staged, to)?;
+            crate::platform::move_to_trash(from)
+                .map_err(|e| io::Error::other(t!("error.move_source", error = e)))
+        }
+        result => result,
+    }
 }
 
 pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
@@ -234,11 +273,7 @@ pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
     if is_dir && dest.canonicalize()?.starts_with(from.canonicalize()?) {
         return Err(io::Error::other(t!("error.copy_into_self")));
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".filedeck-copy-")
-        .tempdir_in(dest)?;
-    let staged = staging.path().join("item");
-    copy_tree(from, &staged)?;
+    let (_staging, staged) = stage_copy(from, dest)?;
     let mut target = dest.join(name);
     let mut number = 0u64;
     loop {
@@ -268,6 +303,76 @@ pub fn paste(from: &Path, dest: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_files_and_folders_keeps_names_and_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("资料");
+        let dest = root.path().join("dest");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&dest).unwrap();
+        let file = root.path().join("report.txt");
+        fs::write(&file, "report").unwrap();
+        move_entry(&file, &folder.join("report.txt")).unwrap();
+        assert!(!file.exists());
+        move_entry(&folder, &dest.join("资料")).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(fs::read(dest.join("资料/report.txt")).unwrap(), b"report");
+    }
+
+    #[test]
+    fn moving_never_overwrites_or_merges() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let file = root.path().join("a");
+        let existing = dest.join("a");
+        fs::write(&file, "source").unwrap();
+        fs::write(&existing, "target").unwrap();
+        assert_eq!(
+            move_entry(&file, &existing).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(file).unwrap(), b"source");
+        assert_eq!(fs::read(existing).unwrap(), b"target");
+
+        let folder = root.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(dest.join("folder")).unwrap();
+        fs::write(folder.join("child"), "source").unwrap();
+        assert!(move_entry(&folder, &dest.join("folder")).is_err());
+        assert!(folder.join("child").exists());
+        assert!(!dest.join("folder/child").exists());
+    }
+
+    #[test]
+    fn staging_rejects_colliding_file_names() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        let staged = root.path().join("staged");
+        fs::write(&file, "first").unwrap();
+        copy_tree(&file, &staged).unwrap();
+        fs::write(&file, "second").unwrap();
+        assert!(copy_tree(&file, &staged).is_err());
+        assert_eq!(fs::read(staged).unwrap(), b"first");
+    }
+
+    #[test]
+    fn moving_a_folder_rejects_itself_and_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        fs::create_dir_all(folder.join("child")).unwrap();
+        assert!(move_entry(&folder, &folder.join("folder")).is_err());
+        assert!(move_entry(&folder, &folder.join("child/folder")).is_err());
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("alias");
+            std::os::unix::fs::symlink(folder.join("child"), &alias).unwrap();
+            assert!(move_entry(&folder, &alias.join("folder")).is_err());
+        }
+        assert!(folder.join("child").is_dir());
+    }
+
     #[test]
     fn copying_a_folder_preserves_existing_copies_and_rejects_descendants() {
         let temp = tempfile::tempdir().unwrap();

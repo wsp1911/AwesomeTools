@@ -73,7 +73,7 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn capture(tab: &Tab) -> Self {
+    pub(super) fn capture(tab: &Tab) -> Self {
         if let Some(pending) = &tab.restore {
             return pending.clone();
         }

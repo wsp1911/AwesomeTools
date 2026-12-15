@@ -49,6 +49,14 @@ const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
 struct ResizeSidebar;
 struct ResizePreview(usize);
 
+struct DraggedFile(PathBuf);
+
+impl DraggedFile {
+    fn can_move_to(&self, dir: &Path) -> bool {
+        self.0.parent() != Some(dir) && !dir.starts_with(&self.0)
+    }
+}
+
 #[derive(Clone)]
 struct DraggedTab {
     pane: usize,
@@ -82,24 +90,28 @@ struct EntryPreview {
     icon: &'static str,
     colors: Palette,
     offset: Point<Pixels>,
-    scroll: ScrollHandle,
+    scrolls: Rc<[ScrollHandle]>,
 }
 
 impl Render for EntryPreview {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let scroll = self.scroll.clone();
+        let scrolls = self.scrolls.clone();
         // Keep scrolling while the pointer rests at an edge, even without mouse moves.
         window.on_next_frame(move |window, cx| {
-            let bounds = scroll.bounds();
             let mouse = window.mouse_position();
-            if !cx.has_active_drag() || !bounds.contains(&mouse) {
+            if !cx.has_active_drag() {
                 return;
             }
             if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
                 cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
             }
-            let top = (SIDEBAR_ROW_HEIGHT - (mouse.y - bounds.top())).max(px(0.));
-            let bottom = (SIDEBAR_ROW_HEIGHT - (bounds.bottom() - mouse.y)).max(px(0.));
+            let Some(scroll) = scrolls.iter().find(|s| s.bounds().contains(&mouse)) else {
+                return;
+            };
+            let bounds = scroll.bounds();
+            let edge = px(28.).min(bounds.size.height / 2.);
+            let top = (edge - (mouse.y - bounds.top())).max(px(0.));
+            let bottom = (edge - (bounds.bottom() - mouse.y)).max(px(0.));
             let offset = scroll.offset();
             let y = (offset.y + (top - bottom) * 0.25).clamp(-scroll.max_offset().y, px(0.));
             if y != offset.y {
@@ -107,7 +119,7 @@ impl Render for EntryPreview {
                 window.refresh();
             }
         });
-        // GPUI anchors the preview to the grabbed row. Leave the insertion line visible.
+        // GPUI anchors the preview to the grabbed row. Leave the drop target visible.
         drag_preview(self.icon, self.name.clone(), self.colors)
             .relative()
             .left(self.offset.x + px(10.))
@@ -380,7 +392,7 @@ impl Deck {
                         icon,
                         colors,
                         offset,
-                        scroll: scroll.clone(),
+                        scrolls: Rc::from([scroll.clone()]),
                     })
                 })
                 // Each row owns the gap before it. Only the last row also owns the final gap.
@@ -977,6 +989,32 @@ impl Deck {
         .detach();
     }
 
+    fn file_drop_target<E: InteractiveElement>(
+        &self,
+        element: E,
+        dir: &Path,
+        highlight: Hsla,
+        cx: &Context<Self>,
+    ) -> E {
+        let dest = dir.to_owned();
+        let target = dest.clone();
+        let accent = self.palette.accent;
+        element
+            .drag_over::<DraggedFile>(move |s, drag, _, _| {
+                if drag.can_move_to(&target) {
+                    s.bg(highlight).border_color(accent)
+                } else {
+                    s
+                }
+            })
+            // A folder row consumes the drop before its enclosing list, even for a no-op.
+            .on_drop(cx.listener(move |deck, drag: &DraggedFile, _, cx| {
+                if drag.can_move_to(&dest) {
+                    deck.move_entry(&drag.0, &dest, cx);
+                }
+            }))
+    }
+
     fn item(
         &self,
         p: usize,
@@ -1008,6 +1046,7 @@ impl Deck {
         let path = e.path.clone();
         let dir = e.dir;
         let owner = cx.weak_entity();
+        let deck = cx.entity();
         row()
             .id(("entry", i))
             .w_full()
@@ -1018,6 +1057,23 @@ impl Deck {
             .border_color(colors.row_line)
             .when(selected, |s| s.bg(colors.selection))
             .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
+            .on_drag(DraggedFile(path.clone()), move |drag, offset, _, cx| {
+                let deck = deck.read(cx);
+                let scrolls = deck.panes[..deck.layout.count()]
+                    .iter()
+                    .map(|pane| pane.tab().scroll.0.borrow().base_handle.clone())
+                    .collect();
+                cx.new(|_| EntryPreview {
+                    name: files::label(&drag.0).into(),
+                    icon,
+                    colors,
+                    offset,
+                    scrolls,
+                })
+            })
+            .when(dir, |row| {
+                self.file_drop_target(row, &path, colors.accent.opacity(0.25), cx)
+            })
             .child(cell(Column::Name).child(
                 row().gap(px(8.)).child(glyph(icon, 17., tint)).child(text(
                     e.name.clone(),
@@ -1696,6 +1752,14 @@ impl Deck {
                             .flex_1()
                             .min_h(MIN_LIST_HEIGHT)
                             .overflow_hidden()
+                            .when(!tab.loading && tab.error.is_none(), |list| {
+                                self.file_drop_target(
+                                    list,
+                                    &tab.path,
+                                    colors.accent.opacity(0.08),
+                                    cx,
+                                )
+                            })
                             .child(self.file_list(p, tab, cx))
                             .when(!tab.loading && !tab.entries.is_empty(), |el| {
                                 el.vertical_scrollbar(&tab.scroll)
@@ -1806,6 +1870,7 @@ impl Deck {
         let tab = self.panes[p].tab();
         let entry = tab.selected.and_then(|i| tab.entries.get(i));
         match (primary, k.key.as_str()) {
+            (false, "escape") if cx.stop_active_drag(window) => {}
             (true, "t") => self.new_tab(p, cx),
             (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
             (true, "l") => self.prompt(p, Edit::Path, window, cx),

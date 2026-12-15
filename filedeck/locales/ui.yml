@@ -452,6 +452,15 @@ error:
   copy_into_self:
     zh-CN: "无法将文件夹复制到自身内部"
     en: "Cannot copy a folder into itself"
+  move_into_self:
+    zh-CN: "无法将文件夹移入自身或其子文件夹"
+    en: "Cannot move a folder into itself or one of its subfolders"
+  move_conflict:
+    zh-CN: "目标目录已有同名条目“%{name}”，未移动"
+    en: "The destination already contains “%{name}”. Nothing was moved."
+  move_source:
+    zh-CN: "已复制到目标目录，但无法将原条目移入回收站（%{error}）"
+    en: "Copied to the destination, but could not move the original to Trash (%{error})"
   config_dir:
     zh-CN: "找不到配置目录"
     en: "Could not find the configuration directory"

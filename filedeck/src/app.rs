@@ -745,6 +745,22 @@ impl Deck {
         }
         cx.notify();
     }
+    pub fn move_entry(&mut self, from: &Path, dest: &Path, cx: &mut Context<Self>) {
+        let Some(name) = from.file_name() else {
+            return;
+        };
+        let to = dest.join(name);
+        let from = from.to_owned();
+        self.operation(
+            Some(Change::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            }),
+            None,
+            move || files::move_entry(&from, &to),
+            cx,
+        );
+    }
     fn operation(
         &mut self,
         changed: Option<Change>,
@@ -770,13 +786,20 @@ impl Deck {
         .detach();
     }
     fn refresh_changed(&mut self, change: Change, succeeded: bool, cx: &mut Context<Self>) {
-        let parent = match &change {
-            Change::Contents(dir) => dir.as_path(),
-            Change::Rename { from, .. } | Change::Delete(from) => from.parent().unwrap_or(from),
+        let (parent, destination) = match &change {
+            Change::Contents(dir) => (dir.as_path(), None),
+            Change::Delete(from) => (from.parent().unwrap_or(from), None),
+            Change::Rename { from, to } => (
+                from.parent().unwrap_or(from),
+                to.parent().filter(|dir| Some(*dir) != from.parent()),
+            ),
         };
         let mut reload = Vec::new();
         for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
-            if tab.path == parent {
+            // A folder drop also changes the folder's timestamp and preview in its parent.
+            if tab.path == parent
+                || destination.is_some_and(|dir| tab.path == dir || dir.parent() == Some(&tab.path))
+            {
                 reload.push(tab.id);
             } else if succeeded {
                 match &change {
@@ -792,7 +815,7 @@ impl Deck {
                 }
             }
         }
-        if let Change::Rename { from, to } = change
+        if let Change::Rename { from, to } = &change
             && succeeded
         {
             let paths = self
@@ -807,12 +830,19 @@ impl Deck {
                 )
                 .chain(self.places.visits.iter_mut().map(|visit| &mut visit.path));
             for path in paths {
-                rebase(path, &from, &to);
+                rebase(path, from, to);
             }
             self.persist();
         }
         for id in reload {
-            self.load(id, Load::Read, cx);
+            if destination.is_some()
+                && let Some(tab) = self.tab_by_id(id)
+            {
+                tab.restore = Some(Selection::capture(tab));
+                self.load(id, Load::Restore, cx);
+            } else {
+                self.load(id, Load::Read, cx);
+            }
         }
     }
 
