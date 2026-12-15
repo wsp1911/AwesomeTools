@@ -1308,7 +1308,6 @@ impl Deck {
         let Some(tab) = pane.tabs.get(index) else {
             return menu;
         };
-        let path = &tab.path;
         let id = tab.id;
         let deck = owner.clone();
         menu = menu.item(
@@ -1341,12 +1340,15 @@ impl Deck {
                 },
             ));
         }
+        Self::folder_menu(owner, p, &tab.path, menu.separator())
+    }
+
+    fn folder_menu(owner: &Entity<Self>, p: usize, path: &Path, menu: PopupMenu) -> PopupMenu {
         let target = PathMenu {
             owner: owner.downgrade(),
             path,
         };
-        menu.separator()
-            .item(target.search(p))
+        menu.item(target.search(p))
             .item(target.open_in_terminal())
             .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| d.copy(path, cx)))
             .item(target.copy_path())
@@ -1695,6 +1697,7 @@ impl Deck {
     fn pane(&self, p: usize, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let tab = self.panes[p].tab();
+        let owner = cx.entity();
         let parent = tab.path.parent().map(|it| it.to_owned());
         let area = Rc::new(Cell::new(Bounds::default()));
         column()
@@ -1748,6 +1751,7 @@ impl Deck {
                     .flex_1()
                     .child(
                         div()
+                            .id(("file-list", tab.id))
                             .relative()
                             .flex_1()
                             .min_h(MIN_LIST_HEIGHT)
@@ -1763,6 +1767,22 @@ impl Deck {
                             .child(self.file_list(p, tab, cx))
                             .when(!tab.loading && !tab.entries.is_empty(), |el| {
                                 el.vertical_scrollbar(&tab.scroll)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |deck, _, window, cx| {
+                                    deck.focused = p;
+                                    deck.focus.focus(window, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .context_menu(move |menu, _, cx| {
+                                Self::folder_menu(
+                                    &owner,
+                                    p,
+                                    &owner.read(cx).panes[p].tab().path,
+                                    menu,
+                                )
                             }),
                     )
                     .on_drag_move(cx.listener(
