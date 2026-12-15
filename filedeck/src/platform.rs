@@ -191,3 +191,21 @@ pub fn open_with(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+// Distinguish a new copy of the very same paths from FileDeck's previous cut.
+pub fn clipboard_sequence() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64)
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: This Win32 getter takes no arguments and has no caller preconditions.
+        let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (n != 0).then_some(u64::from(n))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}

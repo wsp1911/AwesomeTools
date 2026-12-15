@@ -1,4 +1,9 @@
+mod operations;
+mod selection;
 pub mod session;
+
+pub use operations::{ClipboardAction, can_move_to};
+pub use selection::{Rows, Select};
 
 use crate::{
     config::{Settings, Toggle},
@@ -57,7 +62,7 @@ pub struct Tab {
     pub entries: Vec<Entry>,
     pub loading: bool,
     pub error: Option<String>,
-    pub selected: Option<usize>,
+    pub selected: Rows,
     pub preview_index: Option<usize>,
     pending_click: Option<Task<()>>,
     pub preview: Option<Result<Preview, String>>,
@@ -78,7 +83,7 @@ impl Tab {
             entries: Vec::new(),
             loading: true,
             error: None,
-            selected: None,
+            selected: Rows::default(),
             preview_index: None,
             pending_click: None,
             preview: None,
@@ -151,14 +156,8 @@ pub enum CloseTabs {
 enum Load {
     Read,
     Restore,
-    Resort(Vec<Entry>),
+    Resort,
     Reveal(OsString),
-}
-
-enum Change {
-    Contents(PathBuf),
-    Delete(PathBuf),
-    Rename { from: PathBuf, to: PathBuf },
 }
 
 pub struct Deck {
@@ -181,7 +180,7 @@ pub struct Deck {
     pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
     next_id: usize,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: operations::FileClipboard,
     can_save: bool,
 }
 
@@ -260,7 +259,7 @@ impl Deck {
             drives: vec![],
             focus,
             next_id,
-            clipboard: None,
+            clipboard: Default::default(),
         };
         if can_save_layout {
             deck.track_session(window, cx);
@@ -456,47 +455,46 @@ impl Deck {
         tab.revision += 1;
         let rev = tab.revision;
         let (path, sort) = (tab.path.clone(), tab.sort);
+        tab.restore = match mode {
+            Load::Restore | Load::Resort => Some(Selection::capture(tab)),
+            _ => None,
+        };
+        let restore = tab.restore.clone();
+        let resort = matches!(mode, Load::Resort).then(|| std::mem::take(&mut tab.entries));
         tab.loading = true;
         tab.error = None;
-        tab.selected = None;
+        tab.selected = Rows::default();
         tab.pending_click = None;
         tab.preview_index = None;
         tab.preview = None;
         tab.preview_task = None;
-        if !matches!(mode, Load::Restore) {
-            tab.restore = None;
-        }
-        let restore = tab.restore.clone();
         let work = cx.background_spawn(async move {
-            if let Load::Resort(mut entries) = mode {
-                sort.apply(&mut entries);
-                Ok((path, entries, None, None))
+            // Resolve ".." through the filesystem even when the address crosses a link.
+            let path = if path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            {
+                dunce::canonicalize(path)?
             } else {
-                // Resolve ".." through the filesystem so parent navigation also works
-                // when the address crosses a symbolic link.
-                let path = if path
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-                {
-                    dunce::canonicalize(path)?
-                } else {
-                    path
-                };
-                let entries = files::list(&path, sort)?;
-                let (selected, preview) = if let Load::Reveal(name) = mode {
-                    (
-                        entries
-                            .iter()
-                            .position(|e| e.path.file_name() == Some(&name)),
-                        None,
-                    )
-                } else if let Some(restore) = restore {
-                    restore.resolve(&entries)
-                } else {
-                    (None, None)
-                };
-                Ok::<_, io::Error>((path, entries, selected, preview))
-            }
+                path
+            };
+            let entries = if let Some(mut entries) = resort {
+                sort.apply(&mut entries);
+                entries
+            } else {
+                files::list(&path, sort)?
+            };
+            let (selected, preview) = if let Load::Reveal(name) = mode {
+                let row = entries
+                    .iter()
+                    .position(|e| e.path.file_name() == Some(&name));
+                (row.map(Rows::single).unwrap_or_default(), None)
+            } else if let Some(restore) = restore {
+                restore.resolve(&entries)
+            } else {
+                (Rows::default(), None)
+            };
+            Ok::<_, io::Error>((path, entries, selected, preview))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -510,7 +508,7 @@ impl Deck {
                         tab.restore = None;
                         tab.preview_index = preview;
                         tab.selected = selected;
-                        if let Some(index) = selected {
+                        if let Some(index) = tab.selected.lead() {
                             tab.scroll.scroll_to_item(index, ScrollStrategy::Center);
                         }
                         tab.path = path;
@@ -552,9 +550,9 @@ impl Deck {
         let tab = self.panes[p].tab_mut();
         tab.sort.choose(col);
         let mode = if tab.loading || tab.error.is_some() {
-            Load::Read
+            Load::Restore
         } else {
-            Load::Resort(std::mem::take(&mut tab.entries))
+            Load::Resort
         };
         let id = tab.id;
         self.load(id, mode, cx);
@@ -572,14 +570,7 @@ impl Deck {
     }
     pub fn refresh(&mut self, p: usize, cx: &mut Context<Self>) {
         self.focused = p;
-        self.load(self.panes[p].tab().id, Load::Read, cx);
-    }
-    pub fn select(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
-        self.focused = p;
-        let tab = self.panes[p].tab_mut();
-        tab.pending_click = None;
-        tab.selected = Some(i);
-        cx.notify();
+        self.load(self.panes[p].tab().id, Load::Restore, cx);
     }
     pub fn preview_after_click(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tab_mut();
@@ -659,193 +650,21 @@ impl Deck {
         if dir {
             self.navigate(p, path, cx);
         } else {
-            self.operation(None, Some("notice.opened"), move || open::that(path), cx);
+            self.operation(Some("notice.opened"), move |_| open::that(path), cx);
         }
     }
     pub fn open_with(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.operation(None, None, move || crate::platform::open_with(&path), cx);
+        self.operation(None, move |_| crate::platform::open_with(&path), cx);
     }
     pub fn open_in_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.operation(
-            None,
-            None,
-            move || crate::platform::open_in_terminal(&path),
-            cx,
-        );
+        self.operation(None, move |_| crate::platform::open_in_terminal(&path), cx);
     }
     pub fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.clipboard.cancel_cut();
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
         self.notice = t!("notice.path_copied").into();
         cx.notify();
     }
-    pub fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let owner = owner.clone();
-            let target = path.clone();
-            dialog
-                .confirm()
-                .title(SharedString::from(t!("menu.delete")))
-                .description(SharedString::from(t!(
-                    "dialog.trash_item",
-                    path = path.display()
-                )))
-                .cancel_text(t!("dialog.cancel"))
-                .ok_text(t!("dialog.move_to_trash"))
-                .on_ok(move |_, _, cx| {
-                    let path = target.clone();
-                    owner.update(cx, |deck, cx| {
-                        deck.operation(
-                            Some(Change::Delete(path.clone())),
-                            Some("notice.trashed"),
-                            move || crate::platform::move_to_trash(&path),
-                            cx,
-                        )
-                    });
-                    true
-                })
-        });
-    }
-    fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
-        if self.clipboard.is_none() {
-            self.clipboard = Some(arboard::Clipboard::new()?);
-        }
-        Ok(self.clipboard.as_mut().unwrap())
-    }
-    pub fn copy(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.notice = match self.clipboard().and_then(|c| c.set().file_list(&[path])) {
-            Ok(()) => t!("notice.copied").into(),
-            Err(e) => e.to_string(),
-        };
-        cx.notify();
-    }
-    pub fn paste(&mut self, p: usize, cx: &mut Context<Self>) {
-        self.focused = p;
-        self.paste_into(self.panes[p].tab().path.clone(), cx);
-    }
-    pub fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
-        match self.clipboard().and_then(|c| c.get().file_list()) {
-            Ok(paths) if !paths.is_empty() => {
-                self.notice = t!("notice.copying").into();
-                self.operation(
-                    Some(Change::Contents(dest.clone())),
-                    Some("notice.copy_done"),
-                    move || {
-                        for path in paths {
-                            files::paste(&path, &dest)?;
-                        }
-                        Ok(())
-                    },
-                    cx,
-                );
-            }
-            _ => {
-                self.notice = t!("notice.clipboard_empty").into();
-            }
-        }
-        cx.notify();
-    }
-    pub fn move_entry(&mut self, from: &Path, dest: &Path, cx: &mut Context<Self>) {
-        let Some(name) = from.file_name() else {
-            return;
-        };
-        let to = dest.join(name);
-        let from = from.to_owned();
-        self.operation(
-            Some(Change::Rename {
-                from: from.clone(),
-                to: to.clone(),
-            }),
-            None,
-            move || files::move_entry(&from, &to),
-            cx,
-        );
-    }
-    fn operation(
-        &mut self,
-        changed: Option<Change>,
-        success: Option<&'static str>,
-        run: impl FnOnce() -> io::Result<()> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let work = cx.background_spawn(async move { run() });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |deck, cx| {
-                let succeeded = result.is_ok();
-                deck.notice = result
-                    .err()
-                    .map(|e| t!("notice.operation_failed", error = e).into_owned())
-                    .unwrap_or_else(|| success.map(|key| t!(key).into_owned()).unwrap_or_default());
-                if let Some(change) = changed {
-                    deck.refresh_changed(change, succeeded, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    fn refresh_changed(&mut self, change: Change, succeeded: bool, cx: &mut Context<Self>) {
-        let (parent, destination) = match &change {
-            Change::Contents(dir) => (dir.as_path(), None),
-            Change::Delete(from) => (from.parent().unwrap_or(from), None),
-            Change::Rename { from, to } => (
-                from.parent().unwrap_or(from),
-                to.parent().filter(|dir| Some(*dir) != from.parent()),
-            ),
-        };
-        let mut reload = Vec::new();
-        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
-            // A folder drop also changes the folder's timestamp and preview in its parent.
-            if tab.path == parent
-                || destination.is_some_and(|dir| tab.path == dir || dir.parent() == Some(&tab.path))
-            {
-                reload.push(tab.id);
-            } else if succeeded {
-                match &change {
-                    Change::Rename { from, to } if rebase(&mut tab.path, from, to) => {
-                        reload.push(tab.id)
-                    }
-                    Change::Delete(path) if tab.path.starts_with(path) => {
-                        tab.path = parent.to_owned();
-                        tab.scroll = UniformListScrollHandle::new();
-                        reload.push(tab.id);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Change::Rename { from, to } = &change
-            && succeeded
-        {
-            let paths = self
-                .places
-                .favorites
-                .iter_mut()
-                .chain(
-                    self.places
-                        .groups
-                        .iter_mut()
-                        .flat_map(|group| &mut group.paths),
-                )
-                .chain(self.places.visits.iter_mut().map(|visit| &mut visit.path));
-            for path in paths {
-                rebase(path, from, to);
-            }
-            self.persist();
-        }
-        for id in reload {
-            if destination.is_some()
-                && let Some(tab) = self.tab_by_id(id)
-            {
-                tab.restore = Some(Selection::capture(tab));
-                self.load(id, Load::Restore, cx);
-            } else {
-                self.load(id, Load::Read, cx);
-            }
-        }
-    }
-
     pub fn edit_place(
         &mut self,
         place: &SidebarPlace,
@@ -968,21 +787,20 @@ impl Deck {
                         return;
                     }
                 };
-                let change = match &edit {
-                    Edit::Rename(from) => Change::Rename {
-                        from: from.clone(),
-                        to: to.clone(),
-                    },
-                    _ => Change::Contents(parent),
-                };
                 self.operation(
-                    Some(change),
                     Some("notice.done"),
-                    move || match edit {
-                        Edit::File => fs::File::create_new(to).map(drop),
-                        Edit::Folder => fs::create_dir(to),
-                        Edit::Rename(from) if from != to => renamore::rename_exclusive(from, to),
-                        _ => Ok(()),
+                    move |changes| {
+                        changes.refresh(parent);
+                        match edit {
+                            Edit::File => fs::File::create_new(to).map(drop),
+                            Edit::Folder => fs::create_dir(to),
+                            Edit::Rename(from) if from != to => {
+                                renamore::rename_exclusive(&from, &to)?;
+                                changes.moved(from, to);
+                                Ok(())
+                            }
+                            _ => Ok(()),
+                        }
                     },
                     cx,
                 );
@@ -990,16 +808,4 @@ impl Deck {
         }
         cx.notify();
     }
-}
-
-fn rebase(path: &mut PathBuf, from: &Path, to: &Path) -> bool {
-    let Ok(tail) = path.strip_prefix(from) else {
-        return false;
-    };
-    *path = if tail.as_os_str().is_empty() {
-        to.to_owned()
-    } else {
-        to.join(tail)
-    };
-    true
 }

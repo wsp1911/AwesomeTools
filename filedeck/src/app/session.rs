@@ -1,4 +1,4 @@
-use super::{Deck, Layout, Pane, PreviewHeight, Tab};
+use super::{Deck, Layout, Pane, PreviewHeight, Rows, Tab};
 use crate::{
     config,
     files::{Entry, Sort},
@@ -7,7 +7,7 @@ use gpui_kit::{Context, Pixels, ScrollHandle, Size, Window, component::WindowExt
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     io,
     path::{Path, PathBuf},
@@ -68,6 +68,10 @@ struct SavedTab {
 pub(super) struct Selection {
     #[serde(skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<String>,
 }
@@ -79,21 +83,51 @@ impl Selection {
         }
         let name = |i: usize| Some(tab.entries.get(i)?.path.file_name()?.to_str()?.to_owned());
         Self {
-            selected: tab.selected.and_then(name),
+            selected: tab.selected.lead.and_then(name),
+            additional: tab
+                .selected
+                .indices
+                .iter()
+                .copied()
+                .filter(|&i| Some(i) != tab.selected.lead)
+                .filter_map(name)
+                .collect(),
+            anchor: tab
+                .selected
+                .anchor
+                .filter(|&i| Some(i) != tab.selected.lead)
+                .and_then(name),
             preview: tab.preview_index.and_then(name),
         }
     }
 
-    pub(super) fn resolve(&self, entries: &[Entry]) -> (Option<usize>, Option<usize>) {
-        let index = |name: &String| {
-            entries
-                .iter()
-                .position(|e| e.path.file_name().is_some_and(|n| n == name.as_str()))
-        };
-        (
-            self.selected.as_ref().and_then(index),
-            self.preview.as_ref().and_then(index),
-        )
+    pub(super) fn resolve(&self, entries: &[Entry]) -> (Rows, Option<usize>) {
+        let mut rows = Rows::default();
+        let mut preview = None;
+        if self == &Self::default() {
+            return (rows, preview);
+        }
+        let additional: HashSet<_> = self.additional.iter().map(String::as_str).collect();
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(name) = entry.path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if Some(name) == self.selected.as_deref() || additional.contains(name) {
+                rows.indices.insert(i);
+                if Some(name) == self.selected.as_deref() {
+                    rows.lead = Some(i);
+                }
+                if Some(name) == self.anchor.as_deref() {
+                    rows.anchor = Some(i);
+                }
+            }
+            if Some(name) == self.preview.as_deref() {
+                preview = Some(i);
+            }
+        }
+        rows.lead = rows.lead.or_else(|| rows.indices.first().copied());
+        rows.anchor = rows.anchor.or(rows.lead);
+        (rows, preview)
     }
 }
 
@@ -359,6 +393,37 @@ mod tests {
     }
 
     #[test]
+    fn multiple_rows_restore_by_name_with_the_range_anchor_and_lead() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = Tab::new(1, dir.path().into());
+        for name in ["a", "b", "c", "d"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        tab.entries = files::list(dir.path(), tab.sort).unwrap();
+        tab.selected = Rows::single(0);
+        tab.selected.apply(
+            crate::app::Select::Range {
+                end: 2,
+                additive: false,
+            },
+            4,
+        );
+        let saved: Selection =
+            serde_json::from_value(serde_json::to_value(Selection::capture(&tab)).unwrap())
+                .unwrap();
+        tab.entries.reverse();
+        let (rows, _) = saved.resolve(&tab.entries);
+        assert_eq!(rows.indices, [1, 2, 3].into());
+        assert_eq!(rows.lead, Some(1));
+        assert_eq!(rows.anchor, Some(3));
+        let (remaining, _) = saved.resolve(&tab.entries[2..3]);
+        assert_eq!(remaining, Rows::single(0));
+
+        let legacy: Selection = serde_json::from_value(json!({"selected":"d"})).unwrap();
+        assert_eq!(legacy.resolve(&tab.entries).0, Rows::single(0));
+    }
+
+    #[test]
     fn selection_and_preview_follow_names_after_directory_changes() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -367,12 +432,12 @@ mod tests {
             std::fs::write(cwd.join(name), "sample").unwrap();
         }
         tab.entries = files::list(cwd, tab.sort).unwrap();
-        tab.selected = Some(0);
+        tab.selected = Rows::single(0);
         tab.preview_index = Some(1);
         let saved = Selection::capture(&tab);
         std::fs::write(cwd.join("a"), "sample").unwrap();
         let entries = files::list(cwd, tab.sort).unwrap();
-        assert_eq!(saved.resolve(&entries), (Some(1), Some(2)));
-        assert_eq!(saved.resolve(&entries[..2]), (Some(1), None));
+        assert_eq!(saved.resolve(&entries), (Rows::single(1), Some(2)));
+        assert_eq!(saved.resolve(&entries[..2]), (Rows::single(1), None));
     }
 }

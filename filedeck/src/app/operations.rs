@@ -1,0 +1,492 @@
+use super::{Deck, Load, Tab};
+use crate::{files, platform};
+use gpui_kit::{
+    AppContext, Context, SharedString, UniformListScrollHandle, Window, component::WindowExt,
+};
+use rust_i18n::t;
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardAction {
+    Copy,
+    Cut,
+}
+
+#[derive(Default)]
+pub(super) struct FileClipboard {
+    system: Option<arboard::Clipboard>,
+    cut: Option<Cut>,
+    cut_id: u64,
+}
+
+struct Cut {
+    // The OS can normalize paths (notably symlinks). Move the original entries only.
+    published: Vec<PathBuf>,
+    sequence: Option<u64>,
+    remaining: Vec<PathBuf>,
+    busy: bool,
+}
+
+impl FileClipboard {
+    fn system(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
+        if self.system.is_none() {
+            self.system = Some(arboard::Clipboard::new()?);
+        }
+        Ok(self.system.as_mut().unwrap())
+    }
+
+    pub(super) fn cancel_cut(&mut self) {
+        self.cut = None;
+    }
+
+    fn write(&mut self, paths: &[PathBuf], action: ClipboardAction) -> Result<(), arboard::Error> {
+        self.cancel_cut();
+        self.system()?.set().file_list(paths)?;
+        if action == ClipboardAction::Cut {
+            let sequence = platform::clipboard_sequence();
+            let published = self.system()?.get().file_list()?;
+            self.cut_id += 1;
+            self.cut = Some(Cut {
+                published,
+                sequence,
+                remaining: paths.to_vec(),
+                busy: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn update_cut(&mut self, changes: &Changes) {
+        let Some(cut) = &mut self.cut else { return };
+        // An older paste can finish after the user has cut a new group.
+        if changes.finished_cut == Some(self.cut_id) {
+            cut.busy = false;
+        }
+        cut.remaining.retain(|path| {
+            !path
+                .ancestors()
+                .any(|p| changes.moved.contains_key(p) || changes.deleted.contains(p))
+        });
+    }
+
+    fn resolve(
+        &mut self,
+        paths: Vec<PathBuf>,
+        sequence: Option<u64>,
+        dest: PathBuf,
+    ) -> Option<(Vec<PathBuf>, Batch)> {
+        if let Some(cut) = &mut self.cut
+            && cut.sequence == sequence
+            && paths == cut.published
+        {
+            if cut.busy || !can_move_to(&cut.remaining, &dest) {
+                return None;
+            }
+            cut.busy = true;
+            return Some((cut.remaining.clone(), Batch::PasteCut(dest, self.cut_id)));
+        }
+        self.cancel_cut();
+        Some((paths, Batch::Copy(dest)))
+    }
+}
+
+pub fn can_move_to(paths: &[PathBuf], dest: &Path) -> bool {
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| path.parent() != Some(dest) && !dest.starts_with(path))
+}
+
+enum Batch {
+    Copy(PathBuf),
+    Move(PathBuf),
+    PasteCut(PathBuf, u64),
+    Trash,
+}
+
+impl Batch {
+    fn run(self, paths: Vec<PathBuf>, changes: &mut Changes) -> io::Result<()> {
+        let total = paths.len();
+        let mut failed = 0;
+        let mut first_error = None;
+        match &self {
+            Self::Copy(dest) => changes.refresh(dest.clone()),
+            Self::Move(dest) | Self::PasteCut(dest, _) => {
+                changes.refresh(dest.clone());
+                if let Some(parent) = dest.parent() {
+                    changes.refresh(parent.to_owned());
+                }
+                if let Self::PasteCut(_, id) = self {
+                    changes.finished_cut = Some(id);
+                }
+            }
+            Self::Trash => {}
+        }
+        for path in paths {
+            if !matches!(self, Self::Copy(_))
+                && let Some(parent) = path.parent()
+            {
+                changes.refresh(parent.to_owned());
+            }
+            let result = match &self {
+                Self::Copy(dest) => files::paste(&path, dest),
+                Self::Move(dest) | Self::PasteCut(dest, _) => changes.move_into(&path, dest),
+                Self::Trash => platform::move_to_trash(&path).map(|_| {
+                    changes.deleted.insert(path.clone());
+                }),
+            };
+            if let Err(error) = result {
+                if total == 1 {
+                    return Err(error);
+                }
+                failed += 1;
+                first_error.get_or_insert_with(|| format!("{} — {error}", files::label(&path)));
+            }
+        }
+        match first_error {
+            Some(error) => Err(io::Error::other(t!(
+                "error.batch",
+                total = total,
+                failed = failed,
+                error = error
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+// One background job per user action. Only successful moves/deletions redirect
+// paths, and each affected tab is reloaded once even if many children changed.
+#[derive(Default)]
+pub(super) struct Changes {
+    directories: HashSet<PathBuf>,
+    moved: HashMap<PathBuf, PathBuf>,
+    deleted: HashSet<PathBuf>,
+    finished_cut: Option<u64>,
+}
+
+impl Changes {
+    pub(super) fn refresh(&mut self, path: PathBuf) {
+        self.directories.insert(path);
+    }
+
+    pub(super) fn moved(&mut self, from: PathBuf, to: PathBuf) {
+        self.moved.insert(from, to);
+    }
+
+    fn move_into(&mut self, path: &Path, dest: &Path) -> io::Result<()> {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let to = dest.join(name);
+        files::move_entry(path, &to)?;
+        self.moved(path.to_owned(), to);
+        Ok(())
+    }
+
+    fn rebase(&self, path: &mut PathBuf) -> bool {
+        for from in path.ancestors() {
+            if let Some(to) = self.moved.get(from) {
+                let tail = path.strip_prefix(from).unwrap();
+                *path = if tail.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(tail)
+                };
+                return true;
+            }
+        }
+        false
+    }
+
+    fn reload(&self, tab: &mut Tab) -> Option<Load> {
+        if let Some(parent) = tab
+            .path
+            .ancestors()
+            .find(|path| self.deleted.contains(*path))
+            .and_then(Path::parent)
+        {
+            tab.path = parent.to_owned();
+            tab.scroll = UniformListScrollHandle::new();
+            return Some(Load::Read);
+        }
+        (self.rebase(&mut tab.path) || self.directories.contains(&tab.path))
+            .then_some(Load::Restore)
+    }
+
+    fn apply(self, deck: &mut Deck, cx: &mut Context<Deck>) {
+        if self.directories.is_empty() {
+            return;
+        }
+        deck.clipboard.update_cut(&self);
+        let reload: Vec<_> = deck
+            .panes
+            .iter_mut()
+            .flat_map(|pane| &mut pane.tabs)
+            .filter_map(|tab| self.reload(tab).map(|mode| (tab.id, mode)))
+            .collect();
+        if !self.moved.is_empty() {
+            let mut changed = false;
+            for path in deck
+                .places
+                .favorites
+                .iter_mut()
+                .chain(
+                    deck.places
+                        .groups
+                        .iter_mut()
+                        .flat_map(|group| &mut group.paths),
+                )
+                .chain(deck.places.visits.iter_mut().map(|visit| &mut visit.path))
+            {
+                changed |= self.rebase(path);
+            }
+            if changed {
+                deck.persist();
+            }
+        }
+        for (id, mode) in reload {
+            deck.load(id, mode, cx);
+        }
+    }
+}
+
+impl Deck {
+    pub fn confirm_delete(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let description: SharedString = match paths.as_slice() {
+            [] => return,
+            [path] => t!("dialog.trash_item", path = path.display()).into(),
+            _ => t!("dialog.trash_items", count = paths.len()).into(),
+        };
+        let paths = std::rc::Rc::new(paths);
+        let owner = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let paths = paths.clone();
+            dialog
+                .confirm()
+                .title(SharedString::from(t!("menu.delete")))
+                .description(description.clone())
+                .cancel_text(t!("dialog.cancel"))
+                .ok_text(t!("dialog.move_to_trash"))
+                .on_ok(move |_, _, cx| {
+                    owner.update(cx, |deck, cx| deck.batch(paths.to_vec(), Batch::Trash, cx));
+                    true
+                })
+        });
+    }
+
+    pub fn put_files(
+        &mut self,
+        paths: &[PathBuf],
+        action: ClipboardAction,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.notice = match self.clipboard.write(paths, action) {
+            Ok(()) if action == ClipboardAction::Cut => {
+                t!("notice.cut", count = paths.len()).into()
+            }
+            Ok(()) => t!("notice.copied").into(),
+            Err(e) => e.to_string(),
+        };
+        cx.notify();
+    }
+
+    pub fn paste(&mut self, p: usize, cx: &mut Context<Self>) {
+        self.focused = p;
+        self.paste_into(self.panes[p].tab().path.clone(), cx);
+    }
+
+    pub fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
+        match self.clipboard.system().and_then(|c| c.get().file_list()) {
+            Ok(paths) if !paths.is_empty() => {
+                if let Some((paths, batch)) =
+                    self.clipboard
+                        .resolve(paths, platform::clipboard_sequence(), dest)
+                {
+                    self.batch(paths, batch, cx);
+                }
+            }
+            _ => {
+                self.clipboard.cancel_cut();
+                self.notice = t!("notice.clipboard_empty").into();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn move_entries(&mut self, paths: &[PathBuf], dest: &Path, cx: &mut Context<Self>) {
+        if can_move_to(paths, dest) {
+            self.batch(paths.to_vec(), Batch::Move(dest.to_owned()), cx);
+        }
+    }
+
+    fn batch(&mut self, paths: Vec<PathBuf>, batch: Batch, cx: &mut Context<Self>) {
+        let success = match batch {
+            Batch::Copy(_) => {
+                self.notice = t!("notice.copying").into();
+                Some("notice.copy_done")
+            }
+            Batch::Trash => Some("notice.trashed"),
+            Batch::Move(_) | Batch::PasteCut(..) => None,
+        };
+        self.operation(success, move |changes| batch.run(paths, changes), cx);
+    }
+
+    pub(super) fn operation(
+        &mut self,
+        success: Option<&'static str>,
+        run: impl FnOnce(&mut Changes) -> io::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let work = cx.background_spawn(async move {
+            let mut changes = Changes::default();
+            let result = run(&mut changes);
+            (changes, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (changes, result) = work.await;
+            let _ = this.update(cx, |deck, cx| {
+                deck.notice = result
+                    .err()
+                    .map(|e| t!("notice.operation_failed", error = e).into_owned())
+                    .unwrap_or_else(|| success.map(|key| t!(key).into_owned()).unwrap_or_default());
+                changes.apply(deck, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn cut_clipboard(paths: &[PathBuf]) -> FileClipboard {
+        FileClipboard {
+            cut: Some(Cut {
+                published: paths.to_vec(),
+                sequence: Some(1),
+                remaining: paths.to_vec(),
+                busy: false,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn invalid_group_destinations_never_move_a_subset() {
+        let paths = vec![PathBuf::from("left/a"), PathBuf::from("left/b")];
+        for dir in ["left", "left/b", "left/a/child"] {
+            assert!(!can_move_to(&paths, Path::new(dir)));
+        }
+        assert!(can_move_to(&paths, Path::new("left/another")));
+        assert!(can_move_to(&paths, Path::new("right")));
+    }
+
+    #[test]
+    fn retry_cut_after_conflict_only_moves_remaining_items() {
+        let root = tempfile::tempdir().unwrap();
+        let left = root.path().join("left");
+        let right = root.path().join("right");
+        fs::create_dir_all(left.join("folder/nested")).unwrap();
+        fs::write(left.join("a"), "source").unwrap();
+        fs::create_dir(&right).unwrap();
+        fs::write(right.join("a"), "existing").unwrap();
+        let paths = vec![left.join("a"), left.join("folder")];
+        let mut clipboard = cut_clipboard(&paths);
+        let paste = |clipboard: &mut FileClipboard| {
+            clipboard.resolve(paths.clone(), Some(1), right.clone())
+        };
+        assert!(
+            clipboard
+                .resolve(paths.clone(), Some(1), left.clone())
+                .is_none()
+        );
+        let (group, action) = paste(&mut clipboard).unwrap();
+        assert!(paste(&mut clipboard).is_none());
+        let mut changes = Changes::default();
+        assert!(action.run(group, &mut changes).is_err());
+        assert_eq!(fs::read(right.join("a")).unwrap(), b"existing");
+        assert_eq!(fs::read(left.join("a")).unwrap(), b"source");
+        assert!(!left.join("folder").exists());
+        assert!(right.join("folder/nested").is_dir());
+        assert_eq!(changes.moved.len(), 1);
+        let mut tab = Tab::new(1, left.join("folder/nested"));
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
+        assert_eq!(tab.path, right.join("folder/nested"));
+        assert!(!changes.rebase(&mut left.join("a")));
+        clipboard.update_cut(&changes);
+        let (retry, action) = clipboard
+            .resolve(paths.clone(), Some(1), root.path().to_owned())
+            .unwrap();
+        assert_eq!(retry, [left.join("a")]);
+        let mut completed = Changes::default();
+        action.run(retry, &mut completed).unwrap();
+        clipboard.update_cut(&completed);
+        assert!(paste(&mut clipboard).is_none());
+        assert_eq!(fs::read(root.path().join("a")).unwrap(), b"source");
+    }
+
+    #[test]
+    fn clipboard_replacement_turns_a_cut_into_an_ordinary_copy() {
+        let paths = vec![PathBuf::from("folder/a")];
+        for (published, sequence) in [
+            (paths.clone(), Some(2)),
+            (vec![PathBuf::from("folder/b")], Some(1)),
+        ] {
+            let mut clipboard = cut_clipboard(&paths);
+            let (items, action) = clipboard
+                .resolve(published.clone(), sequence, "right".into())
+                .unwrap();
+            assert_eq!(items, published);
+            assert!(matches!(action, Batch::Copy(_)));
+            assert!(clipboard.cut.is_none());
+        }
+    }
+
+    #[test]
+    fn copy_continues_after_failure_and_refreshes_destination_once() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let paths = ["a", "missing", "b"].map(|name| root.path().join(name));
+        fs::write(&paths[0], "a").unwrap();
+        fs::write(&paths[2], "b").unwrap();
+        let mut changes = Changes::default();
+        assert!(
+            Batch::Copy(dest.clone())
+                .run(paths.to_vec(), &mut changes)
+                .is_err()
+        );
+        assert_eq!(changes.directories, [dest.clone()].into());
+        for file in ["a", "b"] {
+            assert!(root.path().join(file).exists());
+            assert_eq!(fs::read_to_string(dest.join(file)).unwrap(), file);
+        }
+    }
+
+    #[test]
+    fn only_tabs_below_trashed_items_navigate_to_the_parent() {
+        let mut changes = Changes::default();
+        changes.deleted.insert("left/removed".into());
+        changes.refresh("left".into());
+        let mut removed = Tab::new(1, "left/removed/sub".into());
+        let mut kept = Tab::new(2, "left/kept".into());
+        assert!(matches!(changes.reload(&mut removed), Some(Load::Read)));
+        assert_eq!(removed.path, Path::new("left"));
+        assert!(changes.reload(&mut kept).is_none());
+    }
+}

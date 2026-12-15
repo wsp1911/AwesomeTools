@@ -3,7 +3,7 @@ mod integration;
 
 use crate::{
     app::{
-        CloseTabs, Deck, Edit, Layout, PreviewHeight, Tab,
+        ClipboardAction, CloseTabs, Deck, Edit, Layout, PreviewHeight, Select, Tab, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     config::{Language, Settings, Toggle},
@@ -35,7 +35,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -49,11 +49,14 @@ const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
 struct ResizeSidebar;
 struct ResizePreview(usize);
 
-struct DraggedFile(PathBuf);
+// GPUI creates a payload per visible row. Snapshot paths only once a drag starts,
+// after the mouse press has updated the selection.
+#[derive(Default)]
+struct DraggedFiles(OnceCell<Vec<PathBuf>>);
 
-impl DraggedFile {
-    fn can_move_to(&self, dir: &Path) -> bool {
-        self.0.parent() != Some(dir) && !dir.starts_with(&self.0)
+impl DraggedFiles {
+    fn paths(&self) -> &[PathBuf] {
+        self.0.get().map_or(&[], Vec::as_slice)
     }
 }
 
@@ -233,6 +236,44 @@ impl PathMenu<'_> {
     fn open_in_terminal(&self) -> PopupMenuItem {
         self.item(t!("menu.open_in_terminal"), |d, path, _, cx| {
             d.open_in_terminal(path, cx)
+        })
+    }
+
+    fn entry_menu(&self, menu: PopupMenu, p: usize, dir: bool, paths: Vec<PathBuf>) -> PopupMenu {
+        let single = paths.len() == 1;
+        let paths = Rc::new(paths);
+        let mut menu = menu.when(single, |menu| {
+            menu.item(self.item(t!("menu.open"), move |d, path, _, cx| {
+                d.activate(p, path, dir, cx)
+            }))
+            .when(dir, |menu| menu.item(self.search(p)))
+            .item(if dir {
+                self.open_in_terminal()
+            } else {
+                self.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx))
+            })
+            .separator()
+        });
+        for (label, action) in [
+            (t!("menu.copy"), ClipboardAction::Copy),
+            (t!("menu.cut"), ClipboardAction::Cut),
+        ] {
+            let paths = paths.clone();
+            menu = menu.item(self.item(label, move |d, _, _, cx| d.put_files(&paths, action, cx)));
+        }
+        menu.when(single, |menu| {
+            menu.item(self.copy_path())
+                .item(self.item(t!("menu.rename"), move |d, path, w, cx| {
+                    d.prompt(p, Edit::Rename(path), w, cx)
+                }))
+        })
+        .item(self.item(t!("menu.delete"), move |d, _, w, cx| {
+            d.confirm_delete(paths.to_vec(), w, cx)
+        }))
+        .when(single, |menu| {
+            menu.separator()
+                .item(self.item(t!("menu.paste_current"), move |d, _, _, cx| d.paste(p, cx)))
+                .item(self.properties())
         })
     }
 
@@ -1000,18 +1041,16 @@ impl Deck {
         let target = dest.clone();
         let accent = self.palette.accent;
         element
-            .drag_over::<DraggedFile>(move |s, drag, _, _| {
-                if drag.can_move_to(&target) {
+            .drag_over::<DraggedFiles>(move |s, drag, _, _| {
+                if can_move_to(drag.paths(), &target) {
                     s.bg(highlight).border_color(accent)
                 } else {
                     s
                 }
             })
             // A folder row consumes the drop before its enclosing list, even for a no-op.
-            .on_drop(cx.listener(move |deck, drag: &DraggedFile, _, cx| {
-                if drag.can_move_to(&dest) {
-                    deck.move_entry(&drag.0, &dest, cx);
-                }
+            .on_drop(cx.listener(move |deck, drag: &DraggedFiles, _, cx| {
+                deck.move_entries(drag.paths(), &dest, cx);
             }))
     }
 
@@ -1057,14 +1096,25 @@ impl Deck {
             .border_color(colors.row_line)
             .when(selected, |s| s.bg(colors.selection))
             .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
-            .on_drag(DraggedFile(path.clone()), move |drag, offset, _, cx| {
+            .on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
                 let deck = deck.read(cx);
+                let tab = deck.panes[p].tab();
+                let paths = drag.0.get_or_init(|| {
+                    if tab.selected.contains(i) {
+                        tab.selected_paths()
+                    } else {
+                        Vec::new()
+                    }
+                });
                 let scrolls = deck.panes[..deck.layout.count()]
                     .iter()
                     .map(|pane| pane.tab().scroll.0.borrow().base_handle.clone())
                     .collect();
                 cx.new(|_| EntryPreview {
-                    name: files::label(&drag.0).into(),
+                    name: match paths.as_slice() {
+                        [one] => files::label(one).into(),
+                        _ => t!("file.selected", count = paths.len()).into(),
+                    },
                     icon,
                     colors,
                     offset,
@@ -1098,50 +1148,59 @@ impl Deck {
                 11.,
                 colors.secondary,
             )))
-            .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, _, cx| {
-                if matches!(event.button, MouseButton::Left | MouseButton::Right) {
-                    d.select(p, i, cx);
-                }
+            .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, w, cx| {
+                let additive = event.modifiers.secondary(cx);
+                let action = match event.button {
+                    MouseButton::Right => Select::Press(i),
+                    MouseButton::Left => {
+                        // Keep the list background from clearing a row selection.
+                        cx.stop_propagation();
+                        if event.modifiers.shift {
+                            Select::Range { end: i, additive }
+                        } else if additive {
+                            Select::Toggle(i)
+                        } else {
+                            Select::Press(i)
+                        }
+                    }
+                    _ => return,
+                };
+                d.focus.focus(w, cx);
+                d.select(p, action, cx);
             }))
             .on_click(cx.listener({
                 let path = path.clone();
-                move |d, event: &ClickEvent, w, cx| {
-                    if let ClickEvent::Mouse(click) = event
-                        && click.up.button == MouseButton::Left
-                    {
-                        d.focus.focus(w, cx);
-                        match event.click_count() {
-                            1 => d.preview_after_click(p, i, cx),
-                            2 => d.activate(p, path.clone(), dir, cx),
-                            _ => {}
-                        }
+                move |d, event: &ClickEvent, _, cx| {
+                    let ClickEvent::Mouse(click) = event else {
+                        return;
+                    };
+                    if click.down.modifiers.shift || click.down.modifiers.secondary(cx) {
+                        return;
+                    }
+                    // A drag consumes the press, so only a completed click collapses a group.
+                    d.select(p, Select::Only(i), cx);
+                    match event.click_count() {
+                        1 => d.preview_after_click(p, i, cx),
+                        2 => d.activate(p, path.clone(), dir, cx),
+                        _ => {}
                     }
                 }
             }))
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, _, cx| {
+                let Some(deck) = owner.upgrade() else {
+                    return menu;
+                };
+                let tab = deck.read(cx).panes[p].tab();
+                let paths = if tab.selected.contains(i) {
+                    tab.selected_paths()
+                } else {
+                    vec![path.clone()]
+                };
                 let target = PathMenu {
                     owner: owner.clone(),
                     path: &path,
                 };
-                menu.item(target.item(t!("menu.open"), move |d, path, _, cx| {
-                    d.activate(p, path, dir, cx)
-                }))
-                .when(dir, |menu| menu.item(target.search(p)))
-                .item(if dir {
-                    target.open_in_terminal()
-                } else {
-                    target.item(t!("menu.open_with"), |d, path, _, cx| d.open_with(path, cx))
-                })
-                .separator()
-                .item(target.item(t!("menu.copy"), |d, path, _, cx| d.copy(path, cx)))
-                .item(target.copy_path())
-                .item(target.item(t!("menu.rename"), move |d, path, w, cx| {
-                    d.prompt(p, Edit::Rename(path), w, cx)
-                }))
-                .item(target.item(t!("menu.delete"), Deck::confirm_delete))
-                .separator()
-                .item(target.item(t!("menu.paste_current"), move |d, _, _, cx| d.paste(p, cx)))
-                .item(target.properties())
+                target.entry_menu(menu, p, dir, paths)
             })
             .into_any_element()
     }
@@ -1350,7 +1409,9 @@ impl Deck {
         };
         menu.item(target.search(p))
             .item(target.open_in_terminal())
-            .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| d.copy(path, cx)))
+            .item(target.item(t!("menu.copy_folder"), |d, path, _, cx| {
+                d.put_files(&[path], ClipboardAction::Copy, cx)
+            }))
             .item(target.copy_path())
             .item(target.item(t!("menu.paste_here"), |d, path, _, cx| {
                 d.paste_into(path, cx)
@@ -1619,6 +1680,11 @@ impl Deck {
         .enumerate()
         {
             let selected = col == tab.sort.column;
+            let name = if col == Column::Name && tab.selected.len() > 1 {
+                t!("file.selected", count = tab.selected.len())
+            } else {
+                name
+            };
             heads = heads.child(
                 cell(col)
                     .id(("sort", index))
@@ -1684,7 +1750,7 @@ impl Deck {
                     .filter_map(|i| {
                         tab.entries
                             .get(i)
-                            .map(|e| d.item(p, i, e, tab.selected == Some(i), cx))
+                            .map(|e| d.item(p, i, e, tab.selected.contains(i), cx))
                     })
                     .collect::<Vec<_>>()
             })
@@ -1768,6 +1834,12 @@ impl Deck {
                             .when(!tab.loading && !tab.entries.is_empty(), |el| {
                                 el.vertical_scrollbar(&tab.scroll)
                             })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |deck, _, _, cx| {
+                                    deck.select(p, Select::Clear, cx);
+                                }),
+                            )
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |deck, _, window, cx| {
@@ -1881,25 +1953,34 @@ impl Deck {
             return;
         }
         let k = &event.keystroke;
-        let primary = if cfg!(target_os = "macos") {
-            k.modifiers.platform
-        } else {
-            k.modifiers.control
-        };
+        let primary = k.modifiers.secondary(cx);
         let p = self.focused;
         let tab = self.panes[p].tab();
-        let entry = tab.selected.and_then(|i| tab.entries.get(i));
+        let entry = tab
+            .selected
+            .lead()
+            .filter(|_| tab.selected.len() == 1)
+            .and_then(|i| tab.entries.get(i));
         match (primary, k.key.as_str()) {
             (false, "escape") if cx.stop_active_drag(window) => {}
             (true, "t") => self.new_tab(p, cx),
             (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
             (true, "l") => self.prompt(p, Edit::Path, window, cx),
             (true, "v") => self.paste(p, cx),
-            (true, "c") => {
-                if let Some(e) = entry {
-                    self.copy(e.path.clone(), cx);
-                }
+            (true, "a") => self.select(p, Select::All, cx),
+            (true, "c" | "x") => {
+                let action = if k.key == "x" {
+                    ClipboardAction::Cut
+                } else {
+                    ClipboardAction::Copy
+                };
+                self.put_files(&tab.selected_paths(), action, cx);
             }
+            (false, "delete") => self.confirm_delete(tab.selected_paths(), window, cx),
+            (true, "backspace" | "delete") if cfg!(target_os = "macos") => {
+                self.confirm_delete(tab.selected_paths(), window, cx)
+            }
+            (false, "escape") => self.select(p, Select::Clear, cx),
             (false, "f2") => {
                 if let Some(e) = entry {
                     self.prompt(p, Edit::Rename(e.path.clone()), window, cx);
@@ -1916,9 +1997,10 @@ impl Deck {
                 }
             }
             (false, "f5") => self.refresh(p, cx),
-            (false, "up" | "down") if !tab.entries.is_empty() => {
+            (false, "up" | "down") if !tab.loading && !tab.entries.is_empty() => {
                 let i = tab
                     .selected
+                    .lead()
                     .map(|v| {
                         if k.key == "up" {
                             v.saturating_sub(1)
@@ -1928,7 +2010,18 @@ impl Deck {
                     })
                     .unwrap_or(0);
                 tab.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-                self.select(p, i, cx);
+                self.select(
+                    p,
+                    if k.modifiers.shift {
+                        Select::Range {
+                            end: i,
+                            additive: false,
+                        }
+                    } else {
+                        Select::Only(i)
+                    },
+                    cx,
+                );
             }
             _ => return,
         }
