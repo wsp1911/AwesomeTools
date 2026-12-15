@@ -1668,7 +1668,7 @@ impl Deck {
         };
         if let Some((icon, label)) = message {
             return column()
-                .flex_1()
+                .size_full()
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
