@@ -743,7 +743,6 @@ impl Deck {
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
             input.set_value(self.settings.path_text().to_owned(), window, cx);
-            input.select_all(window, cx);
             input
         });
         let default_threads = SearchThreads::default().get();
@@ -770,13 +769,9 @@ impl Deck {
         let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
         #[cfg(target_os = "macos")]
         let integration = Rc::new(integration::Integration::load(self.changing_defaults));
-        let first = Cell::new(true);
         let error = Rc::new(RefCell::new(String::new()));
         let owner = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                input.focus_handle(cx).focus(window, cx);
-            }
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let draft = language.clone();
             let languages = row()
                 .justify_between()
