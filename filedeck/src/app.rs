@@ -1,6 +1,7 @@
 mod operations;
 mod selection;
 pub mod session;
+mod watch;
 
 pub use operations::{ClipboardAction, can_move_to};
 pub use selection::{Rows, Select};
@@ -69,6 +70,8 @@ pub struct Tab {
     pub scroll: UniformListScrollHandle,
     pub address_scroll: ScrollHandle,
     revision: u64,
+    refreshing: bool,
+    refresh_pending: bool,
     preview_task: Option<Task<()>>,
     record_visit: bool,
     restore: Option<Selection>,
@@ -90,10 +93,46 @@ impl Tab {
             scroll: UniformListScrollHandle::new(),
             address_scroll: ScrollHandle::new(),
             revision: 0,
+            refreshing: false,
+            refresh_pending: false,
             preview_task: None,
             record_visit: true,
             restore: None,
         }
+    }
+
+    fn begin_load(&mut self, quiet: bool) -> Option<u64> {
+        if quiet && (self.loading || self.refreshing) {
+            // Finish the current scan (including any reveal or sort) and catch up once.
+            self.refresh_pending = true;
+            return None;
+        }
+        self.refresh_pending = false;
+        self.refreshing = quiet;
+        self.revision += 1;
+        Some(self.revision)
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected = Rows::default();
+        self.pending_click = None;
+        self.preview_index = None;
+        self.preview = None;
+        self.preview_task = None;
+    }
+
+    fn update_preview(&mut self, entries: &[Entry], preview: Option<usize>) {
+        // Avoid re-decoding a large image on every write to an unrelated file.
+        let previous = self.preview_index.and_then(|i| self.entries.get(i));
+        let current = preview.and_then(|i| entries.get(i));
+        if !matches!((previous, current), (Some(a), Some(b))
+            if a.path == b.path && a.dir == b.dir && a.modified.is_some()
+                && a.modified == b.modified && a.size == b.size)
+        {
+            self.preview_task = None;
+            self.preview = None;
+        }
+        self.preview_index = preview;
     }
 }
 
@@ -157,6 +196,7 @@ enum Load {
     Read,
     Restore,
     Resort,
+    Watch,
     Reveal(OsString),
 }
 
@@ -167,6 +207,7 @@ pub struct Deck {
     pub layout: Layout,
     pub splits: BTreeMap<String, f32>,
     window_size: Size<Pixels>,
+    watches: BTreeMap<PathBuf, watch::Watch>,
     last_session: Option<Session>,
     save_task: Option<Task<()>>,
     pub focused: usize,
@@ -242,6 +283,7 @@ impl Deck {
             focused: session.focused,
             splits: session.splits,
             window_size: window.window_bounds().get_bounds().size,
+            watches: BTreeMap::new(),
             last_session: None,
             save_task: None,
             notice,
@@ -261,6 +303,7 @@ impl Deck {
             next_id,
             clipboard: Default::default(),
         };
+        deck.track_activation(window, cx);
         if can_save_layout {
             deck.track_session(window, cx);
         }
@@ -452,23 +495,30 @@ impl Deck {
         let Some(tab) = self.tab_by_id(id) else {
             return;
         };
-        tab.revision += 1;
-        let rev = tab.revision;
+        let quiet = matches!(mode, Load::Watch) && tab.error.is_none();
+        let Some(rev) = tab.begin_load(quiet) else {
+            self.sync_watches(cx);
+            return;
+        };
         let (path, sort) = (tab.path.clone(), tab.sort);
-        tab.restore = match mode {
-            Load::Restore | Load::Resort => Some(Selection::capture(tab)),
+        let restore = match mode {
+            Load::Restore | Load::Resort | Load::Watch => Some(Selection::capture(tab)),
             _ => None,
         };
-        let restore = tab.restore.clone();
         let resort = matches!(mode, Load::Resort).then(|| std::mem::take(&mut tab.entries));
-        tab.loading = true;
-        tab.error = None;
-        tab.selected = Rows::default();
-        tab.pending_click = None;
-        tab.preview_index = None;
-        tab.preview = None;
-        tab.preview_task = None;
+        if !quiet {
+            tab.restore = restore.clone();
+            tab.loading = true;
+            tab.error = None;
+            tab.clear_selection();
+        }
+        self.sync_watches(cx);
+        let ready = self.watches.get(&path).map(|watch| watch.ready.clone());
         let work = cx.background_spawn(async move {
+            if let Some(ready) = ready {
+                // Subscribe before scanning so no change can slip between the two.
+                let _ = ready.recv().await;
+            }
             // Resolve ".." through the filesystem even when the address crosses a link.
             let path = if path
                 .components()
@@ -489,12 +539,12 @@ impl Deck {
                     .iter()
                     .position(|e| e.path.file_name() == Some(&name));
                 (row.map(Rows::single).unwrap_or_default(), None)
-            } else if let Some(restore) = restore {
+            } else if let Some(restore) = &restore {
                 restore.resolve(&entries)
             } else {
                 (Rows::default(), None)
             };
-            Ok::<_, io::Error>((path, entries, selected, preview))
+            Ok::<_, io::Error>((path, entries, selected, preview, restore))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -503,12 +553,22 @@ impl Deck {
                     return;
                 };
                 tab.loading = false;
+                tab.refreshing = false;
+                let pending = std::mem::take(&mut tab.refresh_pending);
                 match result {
-                    Ok((path, entries, selected, preview)) => {
+                    Ok((path, entries, mut selected, mut preview, restore)) => {
+                        if quiet {
+                            // A user may have changed the selection while the scan ran.
+                            let current = Selection::capture(tab);
+                            if Some(&current) != restore.as_ref() {
+                                (selected, preview) = current.resolve(&entries);
+                            }
+                        }
+                        tab.error = None;
                         tab.restore = None;
-                        tab.preview_index = preview;
+                        tab.update_preview(&entries, preview);
                         tab.selected = selected;
-                        if let Some(index) = tab.selected.lead() {
+                        if !quiet && let Some(index) = tab.selected.lead() {
                             tab.scroll.scroll_to_item(index, ScrollStrategy::Center);
                         }
                         tab.path = path;
@@ -525,15 +585,29 @@ impl Deck {
                         }
                     }
                     Err(e) => {
+                        if quiet {
+                            tab.restore = Some(Selection::capture(tab));
+                            tab.clear_selection();
+                        }
                         tab.entries = Vec::new();
                         tab.error = Some(e.to_string());
                     }
+                }
+                deck.sync_watches(cx);
+                if pending
+                    && deck.panes[..deck.layout.count()]
+                        .iter()
+                        .any(|p| p.tab().id == id)
+                {
+                    deck.load(id, Load::Watch, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
+        if !quiet {
+            cx.notify();
+        }
     }
     pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         self.focused = pane;
@@ -549,7 +623,7 @@ impl Deck {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
         tab.sort.choose(col);
-        let mode = if tab.loading || tab.error.is_some() {
+        let mode = if tab.loading || tab.refreshing || tab.error.is_some() {
             Load::Restore
         } else {
             Load::Resort
@@ -586,6 +660,8 @@ impl Deck {
             let _ = this.update(cx, |deck, cx| {
                 if let Some(p) = deck.panes.iter().position(|pane| pane.tab().id == id) {
                     let tab = deck.panes[p].tab_mut();
+                    // A watch refresh may have moved the clicked row during the delay.
+                    let Some(i) = tab.selected.lead() else { return };
                     tab.preview_task = None;
                     tab.preview_index = Some(i);
                     tab.preview = None;
@@ -611,7 +687,10 @@ impl Deck {
         let tab = self.panes[p].tab();
         if p < self.layout.count() && tab.restore.is_some() && tab.revision == 0 {
             self.load(tab.id, Load::Restore, cx);
+        } else if p < self.layout.count() && tab.revision > 0 {
+            self.load(tab.id, Load::Watch, cx);
         } else {
+            self.sync_watches(cx);
             self.sync_preview(p, cx);
         }
     }
