@@ -12,7 +12,7 @@ AwesomeTools 收录了桌面工具、浏览器扩展和即开即用的轻量工�
 | [Clipboard](clipboard/README.md) | 在 Windows 托盘保存和置顶复制过的文本 | 复制几段文字，按 Ctrl+Shift+V 打开历史，选中一条按 Enter，再到目标窗口粘贴。 |
 | [Payroll 工资单](payroll/README.md) | 记录每月工资、五险一金和扣税，查看滚动区间的到手合计 | 到手金额留空即可自动计算，填好月份和金额后回车保存。 |
 | [QuickKit 随手工具箱](quickkit/README.md) | 还原日志或文本中的换行、引号和其他转义字符 | 双击本地的 `quickkit/text-unescape.html`，在左栏粘贴文本。 |
-| [Repoman 仓库管家](repoman/README.md) | 按组管理本地 Git 克隆，查看远端变化并快进更新 | 添加已有克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |
+| [Repoman 仓库管家](repoman/README.md) | 克隆和分组管理 Git 仓库，查看远端变化并快进更新 | 在「添加仓库」中选择本地仓库或从链接克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |
 | [VideoSeek](videoskip/README.md) | 在 Chrome 的 HTML5 视频中按步长或时间点跳转 | 按 Shift+→ 前进一个步长（默认 30 秒），或按 Shift+G 输入 `1:30` 跳到 1 分 30 秒处。 |
 
 ## 获取与运行

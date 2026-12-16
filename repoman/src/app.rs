@@ -65,8 +65,21 @@ pub struct View {
 #[derive(Clone, Debug, Default)]
 pub struct AddForm {
     pub path: String,
+    pub from_url: bool,
+    pub url: String,
+    pub parent: String,
     pub group: Option<u64>,
     pub error: Option<String>,
+}
+
+impl AddForm {
+    pub(crate) fn clone_request(&self) -> Result<git::CloneRequest, String> {
+        if self.url.trim().is_empty() {
+            return Err("请粘贴仓库链接".into());
+        }
+        let parent = model::expand_path(&self.parent).map_err(|_| "请选择保存位置")?;
+        git::CloneRequest::new(&self.url, &parent)
+    }
 }
 
 /// What the settings dialog holds.
@@ -136,6 +149,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewDialog {
     Add,
+    Clone,
     Edit(u64),
     Group,
     Delete(u64),
@@ -164,6 +178,8 @@ pub struct RepoMan {
     /// What the search box holds.
     pub(crate) search: String,
     pub(crate) add: Option<AddForm>,
+    /// While queued or running the add form stays intact, even if the dialog is hidden.
+    pub(crate) cloning: Option<git::CloneRequest>,
     pub(crate) edit: Option<EditForm>,
     pub(crate) group_form: Option<GroupForm>,
     pub(crate) confirm_delete: Option<u64>,
@@ -229,6 +245,7 @@ impl RepoMan {
             log_failed: false,
             search: String::new(),
             add: None,
+            cloning: None,
             edit: None,
             group_form: None,
             confirm_delete: None,
@@ -285,6 +302,25 @@ impl RepoMan {
                 }
                 Event::Fetched(id, result, elapsed) => self.fetched(id, result, elapsed),
                 Event::Inspected(id, status) => self.view(id).status = Some(status),
+                Event::Cloned(result) => {
+                    self.cloning = None;
+                    let group = self.add.as_ref().and_then(|form| form.group);
+                    match result.and_then(|repo| self.track(repo, group)) {
+                        Ok(()) => {
+                            self.add = None;
+                            ui.close_dialog(ADD_DIALOG);
+                        }
+                        Err(error) => {
+                            self.log(Level::Error, APP, &format!("克隆添加失败：{error}"));
+                            if let Some(form) = self.add.as_mut() {
+                                form.error = Some(error.clone());
+                            }
+                            if !ui.is_dialog_open(ADD_DIALOG) {
+                                self.notify(format!("克隆添加失败：{error}"), false);
+                            }
+                        }
+                    }
+                }
                 Event::Done => self.finish_batch(),
             }
         }
@@ -463,11 +499,26 @@ impl RepoMan {
     }
 
     fn start_pending(&mut self) {
-        if self.runner.busy() || self.pending.is_empty() {
+        if self.runner.busy() {
             return;
         }
-        let jobs = std::mem::take(&mut self.pending);
-        self.start(jobs);
+        if let Some(request) = self.cloning.clone() {
+            let Some(waker) = self.waker.clone() else {
+                return;
+            };
+            if request.uses_network() {
+                self.refresh_proxy();
+            }
+            self.log(
+                Level::Info,
+                APP,
+                &format!("开始克隆到 {}", request.target.display()),
+            );
+            self.runner.start_clone(request, waker);
+        } else if !self.pending.is_empty() {
+            let jobs = std::mem::take(&mut self.pending);
+            self.start(jobs);
+        }
     }
 
     fn inspect_all(&mut self) {
@@ -536,6 +587,7 @@ impl RepoMan {
             Some((work, done, total)) => {
                 format!("{repos} 个仓库 · {} {done}/{total}", work.verb())
             }
+            None if self.cloning.is_some() => format!("{repos} 个仓库 · 正在克隆"),
             None if repos == 0 => "还没有仓库".to_string(),
             None => format!("{repos} 个仓库 · {groups} 个分组"),
         }
@@ -584,14 +636,32 @@ impl RepoMan {
 
     /// Adds the clone the add form points at, then asks git what state it is in.
     pub(crate) fn submit_add(&mut self, form: &AddForm) -> Result<(), String> {
+        if form.from_url {
+            let request = form.clone_request()?;
+            // A missing working tree can still be tracked with its old branch and remote.
+            if self
+                .config
+                .repos
+                .iter()
+                .any(|repo| repo.path == request.target)
+            {
+                return Err("目标路径已在跟踪列表中，请选择其他保存位置".into());
+            }
+            self.cloning = Some(request);
+            self.start_pending();
+            return Ok(());
+        }
         let path = model::expand_path(&form.path)?;
-        let detected = git::detect(&path)?;
+        self.track(git::detect(&path)?, form.group)
+    }
+
+    fn track(&mut self, detected: git::Detected, group: Option<u64>) -> Result<(), String> {
         let branch = detected.branch.clone();
         let id = self
             .config
             .add_repo(
                 detected.root.clone(),
-                form.group,
+                group,
                 detected.branch,
                 detected.remote,
             )
@@ -666,6 +736,11 @@ impl RepoMan {
             return;
         };
         self.config.remove_group(id);
+        if let Some(form) = &mut self.add
+            && form.group == Some(id)
+        {
+            form.group = None;
+        }
         self.persist();
         self.log(Level::Info, APP, &format!("删除分组「{name}」"));
         self.notify(format!("已删除分组「{name}」，组里的仓库移到未分组"), true);
@@ -696,9 +771,12 @@ impl RepoMan {
     #[doc(hidden)]
     pub fn preview_dialog(&mut self, dialog: PreviewDialog) {
         match dialog {
-            PreviewDialog::Add => {
+            PreviewDialog::Add | PreviewDialog::Clone => {
                 self.add = Some(AddForm {
                     path: "~/projects/repos/octos".to_string(),
+                    from_url: dialog == PreviewDialog::Clone,
+                    url: "https://github.com/wsp1911/AwesomeTools.git".into(),
+                    parent: "~/projects".into(),
                     group: self.config.groups.first().map(|group| group.id),
                     error: None,
                 });
@@ -816,7 +894,7 @@ impl RepoMan {
                 }
                 Action::Inspect => self.inspect_all(),
                 Action::AddRepo => {
-                    self.add = Some(AddForm::default());
+                    self.add.get_or_insert_default();
                     ui.open_dialog(ADD_DIALOG);
                 }
                 Action::Edit(id) => {
@@ -919,6 +997,72 @@ mod tests {
     /// The same app, with a log of its own in a throwaway directory.
     fn app_with_log(names: &[&str], sandbox: &logs::Sandbox) -> RepoMan {
         app_with(names).with_log(Log::open(&sandbox.root).expect("the log"))
+    }
+
+    #[test]
+    fn failed_clone_can_be_retried_and_only_success_is_tracked() {
+        let sandbox = logs::Sandbox::new("clone");
+        let parent = sandbox.root.join("my projects");
+        fs::create_dir_all(&parent).unwrap();
+        let origin = sandbox.root.join("sample.git");
+        let mut app = RepoMan::from_config(Config::new(), sandbox.root.join("repos.json"));
+        let group = app.config.add_group("工作").unwrap();
+        let form = AddForm {
+            from_url: true,
+            url: format!(
+                "file:///{}",
+                origin
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            ),
+            parent: parent.display().to_string(),
+            group: Some(group),
+            ..Default::default()
+        };
+        let mut context = cpui::Context::new(cpui::Theme::light());
+        let mut target = cpui::Offscreen::new(940.0, 620.0, 1.0).unwrap();
+        let mut submit = |app: &mut RepoMan| {
+            app.add = Some(form.clone());
+            app.submit_add(&form).unwrap();
+            assert!(app.repos().is_empty());
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while app.cloning.is_some() || app.runner.busy() {
+                assert!(std::time::Instant::now() < deadline, "clone did not finish");
+                context.frame(&mut target, app);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        submit(&mut app);
+        assert!(app.add.as_ref().unwrap().error.is_some());
+        assert!(app.repos().is_empty());
+        assert!(!app.storage.exists());
+        assert!(!parent.join("sample").exists());
+
+        let init = std::process::Command::new("git")
+            .args(["init", "--bare", "-b", "trunk"])
+            .arg(&origin)
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        submit(&mut app);
+        assert!(app.add.is_none());
+        assert_eq!(app.repos().len(), 1);
+        let repo = &app.repos()[0];
+        assert_eq!(repo.group, Some(group));
+        assert_eq!(repo.remote, "origin");
+        assert_eq!(repo.branch, "trunk");
+        assert_eq!(
+            app.views[&repo.id]
+                .status
+                .as_ref()
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("trunk")
+        );
+        assert_eq!(model::load(&app.storage), app.config);
     }
 
     #[test]

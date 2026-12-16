@@ -161,9 +161,7 @@ impl RepoMan {
                     add = ui
                         .empty("还没有仓库")
                         .icon(IconName::FileGit)
-                        .description(
-                            "把本地克隆加进来：选文件夹，或粘贴 ~/projects/repos/codex 这样的路径。",
-                        )
+                        .description("选择已有的本地仓库，或粘贴仓库链接克隆到电脑。")
                         .children(|ui| {
                             ui.button("添加仓库")
                                 .primary()
@@ -404,6 +402,10 @@ impl RepoMan {
                             ui.text(format!("{} {done}/{total}", work.progressive()))
                                 .text_sm();
                         }
+                        None if self.cloning.is_some() => {
+                            ui.spinner().size(13);
+                            ui.text("正在克隆…").text_sm();
+                        }
                         None => {
                             ui.text(format!("{repos} 个仓库 · {groups} 个分组"))
                                 .text_sm()
@@ -452,20 +454,24 @@ impl RepoMan {
     }
 
     fn add_dialog(&mut self, ui: &mut Ui) {
-        if self.add.is_none() {
+        if !ui.is_dialog_open(ADD_DIALOG) {
             return;
         }
-        if let Some(paths) = ui.file_dialog_result(FOLDER_KEY).map(<[PathBuf]>::to_vec)
-            && let Some(path) = paths.first()
-            && let Some(form) = self.add.as_mut()
-        {
-            form.path = path.display().to_string();
-            form.error = None;
-        }
-
         let Some(mut form) = self.add.take() else {
             return;
         };
+        if let Some(path) = ui
+            .file_dialog_result(FOLDER_KEY)
+            .and_then(|paths| paths.first())
+        {
+            let field = if form.from_url {
+                &mut form.parent
+            } else {
+                &mut form.path
+            };
+            *field = path.display().to_string();
+            form.error = None;
+        }
         let theme = ui.theme();
         let options = self.group_options();
         let mut submit = false;
@@ -473,51 +479,134 @@ impl RepoMan {
         let mut choose = false;
 
         let _ = ui.dialog(ADD_DIALOG).title("添加仓库").children(|ui| {
-            ui.text("选一个本地已有的克隆。加入时读取它当前的分支，之后可以在设置里改。")
-                .text_sm()
-                .muted()
-                .w_fill();
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text("仓库路径").text_sm().muted();
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    submit = ui
-                        .text_input(&mut form.path)
-                        .placeholder("~/projects/repos/codex")
+            if let Some(request) = &self.cloning {
+                let waiting = self.batch_activity().is_some();
+                ui.row().gap(8).items_center().children(|ui| {
+                    ui.spinner().size(14);
+                    ui.text(if waiting {
+                        "等待当前任务完成后克隆…"
+                    } else {
+                        "正在克隆，完成后将自动加入跟踪…"
+                    });
+                });
+                let path = short_path(&request.target);
+                ui.text(&path)
+                    .text_sm()
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&path);
+                ui.row().w_fill().justify_end().children(|ui| {
+                    cancel = ui.button("后台运行").outline().clicked();
+                });
+                return;
+            }
+            if ui
+                .tabs(
+                    &mut form.from_url,
+                    &[(false, "本地仓库"), (true, "从链接克隆")],
+                )
+                .changed()
+            {
+                form.error = None;
+            }
+            if form.from_url {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text("仓库链接").text_sm().muted();
+                    let input = ui
+                        .text_input(&mut form.url)
+                        .placeholder("粘贴 HTTPS 或 SSH 链接")
                         .w_fill()
-                        .submitted();
+                        .response();
+                    if input.changed() {
+                        form.error = None;
+                    }
+                    submit = input.submitted();
+                });
+            }
+            ui.column().w_fill().gap(4).children(|ui| {
+                let (label, field, placeholder) = if form.from_url {
+                    ("保存位置", &mut form.parent, "~/projects")
+                } else {
+                    ("仓库路径", &mut form.path, "~/projects/repos/codex")
+                };
+                ui.text(label).text_sm().muted();
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    let input = ui.key(label, |ui| {
+                        ui.text_input(field)
+                            .placeholder(placeholder)
+                            .w_fill()
+                            .response()
+                    });
+                    if input.changed() {
+                        form.error = None;
+                    }
+                    submit |= input.submitted();
                     choose = ui
                         .button("选择文件夹…")
                         .outline()
                         .icon(IconName::FolderOpen)
                         .clicked();
                 });
+                if form.from_url {
+                    let hint = match form.clone_request() {
+                        Ok(request) => format!("将克隆到 {}", short_path(&request.target)),
+                        Err(_) => "将在所选文件夹下新建与仓库同名的目录".into(),
+                    };
+                    ui.text(&hint)
+                        .text_sm()
+                        .muted()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&hint);
+                } else {
+                    ui.text("添加后跟踪当前分支，可在设置中更改。")
+                        .text_sm()
+                        .muted();
+                }
             });
             ui.column().w(220).gap(4).children(|ui| {
                 ui.text("分组").text_sm().muted();
                 ui.select(&mut form.group, &options).w_fill();
             });
             if let Some(error) = &form.error {
-                ui.text(error).text_sm().text_color(theme.danger).w_fill();
+                ui.text(error)
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(error);
             }
             ui.row().w_fill().justify_end().gap(8).children(|ui| {
                 cancel = ui.button("取消").ghost().clicked();
-                submit |= ui.button("添加").primary().icon(IconName::Check).clicked();
+                let (label, icon) = if form.from_url {
+                    ("克隆并添加", IconName::Download)
+                } else {
+                    ("添加", IconName::Check)
+                };
+                submit |= ui.button(label).primary().icon(icon).clicked();
             });
         });
         // The first frame of a dialog animates from nothing, so the state follows whether the
         // dialog is open rather than whether it drew anything.
         if choose {
-            ui.show_file_dialog(FOLDER_KEY, FileDialog::open_folder().title("选择 Git 仓库"));
+            let title = if form.from_url {
+                "选择保存位置"
+            } else {
+                "选择 Git 仓库"
+            };
+            ui.show_file_dialog(FOLDER_KEY, FileDialog::open_folder().title(title));
         }
         if submit {
             match self.submit_add(&form) {
+                Ok(()) if form.from_url => form.error = None,
                 Ok(()) => ui.close_dialog(ADD_DIALOG),
                 Err(error) => form.error = Some(error),
             }
         } else if cancel {
             ui.close_dialog(ADD_DIALOG);
         }
-        if ui.is_dialog_open(ADD_DIALOG) {
+        if ui.is_dialog_open(ADD_DIALOG) || self.cloning.is_some() {
             self.add = Some(form);
         }
     }

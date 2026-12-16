@@ -99,6 +99,91 @@ impl Report {
     }
 }
 
+/// The destination is always one new directory under the chosen folder.
+#[derive(Clone, Debug)]
+pub(crate) struct CloneRequest {
+    url: String,
+    pub target: PathBuf,
+}
+
+impl CloneRequest {
+    pub fn new(url: &str, parent: &Path) -> Result<Self, String> {
+        let url = url.trim();
+        let invalid = "请粘贴完整的 Git 仓库链接（HTTPS 或 SSH）";
+        if url.starts_with('-')
+            || url.contains(['\\', '?', '#'])
+            || url.chars().any(char::is_control)
+        {
+            return Err(invalid.into());
+        }
+        let path = if let Some((scheme, rest)) = url.split_once("://") {
+            let (host, path) = rest.split_once('/').ok_or(invalid)?;
+            match scheme {
+                "file" if host.is_empty() => {}
+                "https" | "http" if host.contains('@') => {
+                    return Err("请移除链接中的凭据，使用 Git 凭据管理器或 SSH".into());
+                }
+                "https" | "http" | "ssh" | "git"
+                    if !host.is_empty() && !host.contains(char::is_whitespace) => {}
+                _ => return Err(invalid.into()),
+            }
+            path
+        } else {
+            // SCP-style SSH, e.g. git@github.com:owner/project.git. Never accept a
+            // remote helper invocation (scheme::command) from the clipboard.
+            let (host, path) = url.split_once(':').ok_or(invalid)?;
+            if host.is_empty()
+                || host.contains('/')
+                || host.contains(char::is_whitespace)
+                || path.starts_with(':')
+                || (host.len() == 1 && path.starts_with('/'))
+            {
+                return Err(invalid.into());
+            }
+            path
+        };
+        let leaf = path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        let name = leaf.strip_suffix(".git").unwrap_or(leaf);
+        if matches!(name, "" | "." | "..")
+            || name.eq_ignore_ascii_case(".git")
+            || name.contains(':')
+            || name.ends_with([' ', '.'])
+        {
+            return Err("无法从链接确定仓库目录名，请检查链接".into());
+        }
+        Ok(Self {
+            url: url.to_string(),
+            target: parent.join(name),
+        })
+    }
+
+    pub fn uses_network(&self) -> bool {
+        !self.url.starts_with("file://")
+    }
+
+    pub fn run(&self) -> Result<Detected, String> {
+        // Reserve the directory atomically. Git alone would reuse an existing empty one.
+        fs::create_dir(&self.target).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "目标已存在，请更换保存位置，或从「本地仓库」添加".to_string()
+            }
+            std::io::ErrorKind::NotFound => "保存位置不存在，请选择已有文件夹".to_string(),
+            _ => format!("无法创建仓库目录：{error}"),
+        })?;
+        if let Err(error) = run(&self.target, &["clone", "--quiet", "--", &self.url, "."]) {
+            // Never remove files left by a partial checkout or another process.
+            let _ = fs::remove_dir(&self.target);
+            return Err(network_hint(error));
+        }
+        detect(&self.target)
+            .map_err(|error| format!("已克隆到 {}，但读取失败：{error}", self.target.display()))
+    }
+}
+
 /// Reads `path` as a clone: its root, the branch to track and the remote to fetch.
 pub fn detect(path: &Path) -> Result<Detected, String> {
     if !path.exists() {
@@ -396,9 +481,9 @@ fn tracking_ref(spec: &Spec) -> String {
 }
 
 fn current_branch(dir: &Path) -> Option<String> {
-    run(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .ok()
-        .filter(|name| name != "HEAD")
+    // A newly cloned empty remote has a branch name but no commit to resolve yet.
+    let head = run(dir, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    head.strip_prefix("refs/heads/").map(str::to_owned)
 }
 
 /// The branch `origin/HEAD` points at, which a detached clone falls back to.
@@ -667,6 +752,76 @@ mod tests {
             branch: "main".to_string(),
             stash: false,
         }
+    }
+
+    #[test]
+    fn clone_links_resolve_to_one_safe_child_directory() {
+        let parent = Path::new("my projects");
+        for url in [
+            " https://github.com/org/example.git/ ",
+            "https://host/team/example",
+            "git@host:org/example.git",
+            "git@host:example",
+            "ssh://git@host:2222/org/example.git",
+        ] {
+            let request = CloneRequest::new(url, parent).expect(url);
+            assert_eq!(request.target, parent.join("example"));
+            assert_eq!(request.url, url.trim());
+        }
+        for url in [
+            "",
+            "not a link",
+            "https://host/",
+            "https://host/.git",
+            "https://host/..",
+            "git@host:org/...git",
+            "https://host/a\\b",
+            "--upload-pack=cmd",
+            "ext::command",
+            "https://token@host/repo",
+            "https://host/repo?token=secret",
+        ] {
+            assert!(CloneRequest::new(url, parent).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn clone_never_reuses_an_existing_destination() {
+        let sandbox = Sandbox::new("clone-existing");
+        let request = CloneRequest::new("file:///missing/example.git", &sandbox.root).unwrap();
+        fs::create_dir(&request.target).unwrap();
+        assert!(request.run().unwrap_err().contains("目标已存在"));
+        let keep = request.target.join("important");
+        fs::write(&keep, "keep me").unwrap();
+        assert!(request.run().unwrap_err().contains("目标已存在"));
+        assert_eq!(fs::read_to_string(keep).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn a_new_clone_can_fetch_and_update_like_an_existing_one() {
+        let (sandbox, origin, _) = fixture("clone-and-track");
+        let parent = sandbox.join("my projects");
+        fs::create_dir(&parent).unwrap();
+        let url = format!(
+            "file:///{}",
+            origin
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+        let request = CloneRequest::new(&url, &parent).unwrap();
+        let detected = request.run().unwrap();
+        assert_eq!(detected.root, parent.join("origin").canonicalize().unwrap());
+        assert_eq!(detected.branch, "main");
+        assert_eq!(detected.remote, "origin");
+        advance_origin(&sandbox.join("seed"), "two\n", "second");
+        let repo = spec(&detected.root);
+        assert_eq!(fetch(&repo), Ok(1));
+        assert_eq!(update(&repo, &mut |_| {}).unwrap().gained, 1);
+        assert_eq!(
+            fs::read_to_string(repo.path.join("README.md")).unwrap(),
+            "two\n"
+        );
     }
 
     #[test]

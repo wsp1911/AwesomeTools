@@ -71,15 +71,16 @@ pub enum Event {
     Fetched(u64, Result<u32, String>, Duration),
     /// The repository as it stands after the job.
     Inspected(u64, Status),
+    /// A clone is a batch of its own. It has no repository id until it succeeds.
+    Cloned(Result<git::Detected, String>),
     /// Every job of the batch has reported.
     Done,
 }
 
-/// Owns the channel of the running batch and how many batches are in flight.
+/// Owns the channel of the one running batch.
 #[derive(Default)]
 pub struct Runner {
     receiver: Option<Receiver<Event>>,
-    batches: usize,
 }
 
 impl Runner {
@@ -88,7 +89,22 @@ impl Runner {
     }
 
     pub fn busy(&self) -> bool {
-        self.batches > 0
+        self.receiver.is_some()
+    }
+
+    fn begin(&mut self) -> mpsc::Sender<Event> {
+        debug_assert!(!self.busy());
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        sender
+    }
+
+    pub(crate) fn start_clone(&mut self, request: git::CloneRequest, waker: Waker) {
+        let sender = self.begin();
+        thread::spawn(move || {
+            let _ = sender.send(Event::Cloned(request.run()));
+            waker.wake();
+        });
     }
 
     /// Starts a batch, replacing any finished channel. Callers keep one batch at a time.
@@ -96,9 +112,7 @@ impl Runner {
         if jobs.is_empty() {
             return;
         }
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = Some(receiver);
-        self.batches += 1;
+        let sender = self.begin();
 
         let workers = WORKERS.min(jobs.len());
         let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
@@ -121,25 +135,25 @@ impl Runner {
     /// Takes everything that arrived since the last call.
     pub fn poll(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
-        let mut finished = 0;
         if let Some(receiver) = &self.receiver {
             loop {
                 match receiver.try_recv() {
+                    Ok(event @ (Event::Done | Event::Cloned(_))) => {
+                        events.push(event);
+                        self.receiver = None;
+                        break;
+                    }
                     Ok(event) => {
-                        if matches!(event, Event::Done) {
-                            finished += 1;
-                        }
                         events.push(event);
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        finished = self.batches;
+                        self.receiver = None;
                         break;
                     }
                 }
             }
         }
-        self.batches = self.batches.saturating_sub(finished);
         events
     }
 }

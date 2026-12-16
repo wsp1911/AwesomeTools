@@ -44,6 +44,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         let mut dialog = sample();
+        dialog.preview_dialog(PreviewDialog::Clone);
+        render_at(
+            &mut dialog,
+            theme,
+            940.0,
+            620.0,
+            &format!("target/preview-{name}-clone.png"),
+        )?;
+
+        let mut dialog = sample();
         let dirty = dialog.repos()[2].id;
         dialog.preview_dialog(PreviewDialog::Edit(dirty));
         render(
