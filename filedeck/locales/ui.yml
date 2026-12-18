@@ -207,6 +207,9 @@ dialog:
   choose_app:
     zh-CN: "选择打开文件的应用"
     en: "Choose an application to open this file"
+  choose_folder_app:
+    zh-CN: "选择打开文件夹的应用"
+    en: "Choose an application to open this folder"
   trash_item:
     zh-CN: "将「%{path}」移入回收站？"
     en: "Move “%{path}” to the Trash?"
@@ -238,6 +241,12 @@ menu:
   open:
     zh-CN: "打开"
     en: "Open"
+  open_new_tab:
+    zh-CN: "在新标签页中打开"
+    en: "Open in New Tab"
+  file_explorer:
+    zh-CN: "文件资源管理器"
+    en: "File Explorer"
   open_with:
     zh-CN: "打开方式"
     en: "Open With"

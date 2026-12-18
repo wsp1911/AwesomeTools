@@ -734,11 +734,11 @@ impl Deck {
     }
     pub fn open_with(
         &mut self,
-        path: PathBuf,
+        target: crate::open_with::Target,
         app: Option<crate::open_with::AppId>,
         cx: &mut Context<Self>,
     ) {
-        self.operation(None, move |_| crate::open_with::launch(&path, app), cx);
+        self.operation(None, move |_| target.launch(app), cx);
     }
     pub fn open_in_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.operation(None, move |_| crate::platform::open_in_terminal(&path), cx);

@@ -1,26 +1,29 @@
-use super::{Application, Applications, Icon, cached_icon};
+use super::{Application, Applications, Icon, Target, cached_icon};
 use image::{Frame, RgbaImage};
 use objc2::{available, rc::autoreleasepool};
 use objc2_app_kit::{NSImage, NSWorkspace};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
-use objc2_foundation::{NSFileManager, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSFileManager, NSPoint, NSRect, NSSize, NSString, NSURL};
 use objc2_uniform_type_identifiers::{UTType, UTTypeData};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::PathBuf};
 
 pub type AppId = PathBuf;
 
-pub fn applications(path: &Path) -> Option<Applications> {
+pub fn applications(target: &Target) -> Option<Applications> {
     autoreleasepool(|_| {
-        let url = NSURL::from_file_path(path)?;
+        let path = &target.path;
+        let url = if target.dir {
+            NSURL::from_directory_path(path)
+        } else {
+            NSURL::from_file_path(path)
+        }?;
         let workspace = NSWorkspace::sharedWorkspace();
         let default = workspace.URLForApplicationToOpenURL(&url);
         let mut urls = workspace.URLsForApplicationsToOpenURL(&url);
         // Unknown extensions such as CACHEDIR.TAG can have no handlers. Offer
         // generic data viewers without inventing a default for this file.
-        if default.is_none()
+        if !target.dir
+            && default.is_none()
             && urls.is_empty()
             && available!(macos = 12.0)
             && let Some(ext) = path.extension().and_then(|ext| ext.to_str())
@@ -31,6 +34,13 @@ pub fn applications(path: &Path) -> Option<Applications> {
             urls = workspace.URLsForApplicationsToOpenContentType(unsafe { UTTypeData });
         }
         let application = |app: &NSURL| {
+            if target.dir
+                && NSBundle::bundleWithURL(app)
+                    .and_then(|bundle| bundle.bundleIdentifier())
+                    .is_some_and(|id| id.to_string() == crate::macos::defaults::FILEDECK)
+            {
+                return None;
+            }
             let id = app.to_file_path()?;
             let path = app.path()?;
             let name = NSFileManager::defaultManager()
@@ -75,6 +85,6 @@ fn render_icon(icon: &NSImage) -> Option<Icon> {
     Some(Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
 }
 
-pub fn launch(path: &Path, app: &AppId) -> io::Result<()> {
-    crate::platform::open_in_app(path, app)
+pub fn launch(target: &Target, app: &AppId) -> io::Result<()> {
+    crate::platform::open_in_app(&target.path, app)
 }

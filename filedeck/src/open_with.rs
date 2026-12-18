@@ -2,7 +2,7 @@ use gpui_kit::RenderImage;
 use std::{
     collections::HashMap,
     io,
-    path::Path,
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex},
 };
 
@@ -10,6 +10,8 @@ use std::{
 #[cfg_attr(windows, path = "open_with/windows.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "open_with/linux.rs")]
 mod system;
+#[cfg(any(windows, test))]
+mod windows_command;
 pub use system::AppId;
 
 type Icon = Arc<RenderImage>;
@@ -58,14 +60,24 @@ fn cached_icon(id: &AppId, load: impl FnOnce() -> Option<Icon>) -> Option<Icon> 
     Some(icon)
 }
 
-pub fn applications(path: &Path) -> Applications {
-    system::applications(path).unwrap_or_default()
+// Capture the menu target before starting the asynchronous lookup. A tab
+// may change while the menu is open and a folder name may have an extension.
+#[derive(Clone)]
+pub struct Target {
+    pub path: PathBuf,
+    pub dir: bool,
 }
 
-pub fn launch(path: &Path, app: Option<AppId>) -> io::Result<()> {
-    match app {
-        Some(id) => system::launch(path, &id),
-        None => crate::platform::open_with(path),
+impl Target {
+    pub fn applications(&self) -> Applications {
+        system::applications(self).unwrap_or_default()
+    }
+
+    pub fn launch(&self, app: Option<AppId>) -> io::Result<()> {
+        match app {
+            Some(id) => system::launch(self, &id),
+            None => crate::platform::open_with(&self.path, self.dir),
+        }
     }
 }
 

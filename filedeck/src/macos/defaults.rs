@@ -11,7 +11,7 @@ use objc2_uniform_type_identifiers::UTTypeFolder;
 use rust_i18n::t;
 use std::{cell::Cell, io, path::Path};
 
-const FILEDECK: &str = "com.wsp1911.awesome-tools.filedeck";
+pub(crate) const FILEDECK: &str = "com.wsp1911.awesome-tools.filedeck";
 const FINDER: &str = "com.apple.finder";
 
 #[derive(Clone, Copy)]

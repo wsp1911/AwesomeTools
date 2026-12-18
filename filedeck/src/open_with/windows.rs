@@ -1,4 +1,4 @@
-use super::{Application, Applications, Icon, cached_icon};
+use super::{Application, Applications, Icon, Target, cached_icon};
 use image::{Frame, RgbaImage};
 use std::{io, path::Path};
 use windows::{
@@ -81,8 +81,11 @@ fn extension(path: &Path) -> Option<HSTRING> {
     (!ext.is_empty()).then(|| HSTRING::from(format!(".{ext}")))
 }
 
-pub fn applications(path: &Path) -> Option<Applications> {
-    let ext = extension(path)?;
+pub fn applications(target: &Target) -> Option<Applications> {
+    if target.dir {
+        return crate::platform::shell_sta(|| Ok(folder_apps())).ok();
+    }
+    let ext = extension(&target.path)?;
     crate::platform::shell_sta(move || {
         let prog_id = association(&ext, ASSOCSTR_PROGID);
         let executable = association(&ext, ASSOCSTR_EXECUTABLE);
@@ -122,7 +125,70 @@ pub fn applications(path: &Path) -> Option<Applications> {
     .ok()
 }
 
-pub fn launch(path: &Path, id: &AppId) -> io::Result<()> {
+fn folder_apps() -> Applications {
+    use super::windows_command::folder_executable;
+    use windows_registry::CLASSES_ROOT;
+
+    let default = ["Directory", "Folder"]
+        .into_iter()
+        .find_map(|class| association(&HSTRING::from(class), ASSOCSTR_EXECUTABLE));
+    let mut apps = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |id: String, name: String| {
+        if seen.insert(id.to_lowercase()) && Path::new(&id).is_file() {
+            let icon = cached_icon(&id, || icon_for(&id));
+            apps.push(Application { id, name, icon });
+        }
+    };
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let explorer = Path::new(&root).join("explorer.exe");
+        add(
+            explorer.to_string_lossy().into_owned(),
+            rust_i18n::t!("menu.file_explorer").into_owned(),
+        );
+    }
+    for key in [
+        r"Directory\shell",
+        r"Directory\Background\shell",
+        r"Folder\shell",
+    ] {
+        let Ok(shell) = CLASSES_ROOT.open(key) else {
+            continue;
+        };
+        let Ok(verbs) = shell.keys() else { continue };
+        for verb in verbs {
+            let Ok(entry) = shell.open(&verb) else {
+                continue;
+            };
+            if ["LegacyDisable", "ProgrammaticAccessOnly", "Extended"]
+                .iter()
+                .any(|flag| entry.get_type(flag).is_ok())
+            {
+                continue;
+            }
+            let Ok(command) = entry.open("command").and_then(|key| key.get_string("")) else {
+                continue;
+            };
+            let label = entry.get_string("").unwrap_or_default();
+            if let Some(exe) = folder_executable(&verb, &label, &command)
+                && let Some(name) = Path::new(exe).file_stem()
+            {
+                add(exe.to_owned(), name.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let default = default
+        .and_then(|id| apps.iter().position(|app| app.id.eq_ignore_ascii_case(&id)))
+        .map(|index| apps.remove(index));
+    Applications::new(default, apps)
+}
+
+pub fn launch(target: &Target, id: &AppId) -> io::Result<()> {
+    let path = target.path.as_path();
+    if target.dir {
+        std::process::Command::new(id).arg(path).spawn()?;
+        return Ok(());
+    }
     let ext = extension(path).ok_or(io::ErrorKind::InvalidInput)?;
     let path = HSTRING::from(path);
     let id = id.clone();

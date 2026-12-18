@@ -264,11 +264,16 @@ impl PathMenu<'_> {
         menu.item(self.item(t!("menu.open"), icon, move |d, path, _, cx| {
             d.activate(p, path, dir, cx)
         }))
-        .when(dir, |menu| menu.item(self.search(p)))
-        .item(if dir {
-            self.open_in_terminal()
-        } else {
-            self.open_with_menu(window, cx)
+        .when(dir, |menu| {
+            menu.item(self.item(
+                t!("menu.open_new_tab"),
+                IconName::CopyPlus,
+                move |deck, path, _, cx| deck.open_tab(p, path, None, cx),
+            ))
+        })
+        .item(self.open_with_menu(dir, window, cx))
+        .when(dir, |menu| {
+            menu.item(self.search(p)).item(self.open_in_terminal())
         })
         .separator()
     }
@@ -1507,7 +1512,8 @@ impl Deck {
         p: usize,
         index: usize,
         mut menu: PopupMenu,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> PopupMenu {
         let pane = &owner.read(cx).panes[p];
         let Some(tab) = pane.tabs.get(index) else {
@@ -1558,15 +1564,24 @@ impl Deck {
                     }),
             );
         }
-        Self::folder_menu(owner, p, &tab.path, menu.separator())
+        let path = tab.path.clone();
+        Self::folder_menu(owner, p, &path, menu.separator(), window, cx)
     }
 
-    fn folder_menu(owner: &Entity<Self>, p: usize, path: &Path, menu: PopupMenu) -> PopupMenu {
+    fn folder_menu(
+        owner: &Entity<Self>,
+        p: usize,
+        path: &Path,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PopupMenu {
         let target = PathMenu {
             owner: owner.downgrade(),
             path,
         };
-        menu.item(target.search(p))
+        menu.item(target.open_with_menu(true, window, cx))
+            .item(target.search(p))
             .item(target.open_in_terminal())
             .item(
                 target.item(t!("menu.copy_folder"), IconName::Copy, |d, path, _, cx| {
@@ -1792,7 +1807,9 @@ impl Deck {
                             |drag, _, _, cx| cx.new(|_| drag.clone()),
                         )
                     })
-                    .context_menu(move |menu, _, cx| Self::tab_menu(&owner, p, index, menu, cx))
+                    .context_menu(move |menu, window, cx| {
+                        Self::tab_menu(&owner, p, index, menu, window, cx)
+                    })
             }));
         let tabs = Tabs::new(("tabs", p))
             .relative()
@@ -2020,13 +2037,9 @@ impl Deck {
                                     cx.notify();
                                 }),
                             )
-                            .context_menu(move |menu, _, cx| {
-                                Self::folder_menu(
-                                    &owner,
-                                    p,
-                                    &owner.read(cx).panes[p].tab().path,
-                                    menu,
-                                )
+                            .context_menu(move |menu, window, cx| {
+                                let path = owner.read(cx).panes[p].tab().path.clone();
+                                Self::folder_menu(&owner, p, &path, menu, window, cx)
                             }),
                     )
                     .on_drag_move(cx.listener(

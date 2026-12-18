@@ -115,11 +115,16 @@ pub fn open_in_terminal(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn open_with(path: &Path) -> io::Result<()> {
+pub fn open_with(path: &Path, dir: bool) -> io::Result<()> {
     use std::process::Command;
+    let prompt = if dir {
+        t!("dialog.choose_folder_app")
+    } else {
+        t!("dialog.choose_app")
+    };
     let choice = Command::new("/usr/bin/osascript").args(["-e",
         "on run argv\ntry\nreturn POSIX path of (choose application with prompt (item 1 of argv) as alias)\non error number -128\nreturn \"\"\nend try\nend run"
-    ]).arg(t!("dialog.choose_app").as_ref()).output()?;
+    ]).arg(prompt.as_ref()).output()?;
     if !choice.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&choice.stderr).into_owned(),
@@ -148,11 +153,23 @@ pub fn open_in_app(path: &Path, app: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn open_with(path: &Path) -> io::Result<()> {
+pub fn open_with(path: &Path, dir: bool) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
     use windows_sys::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
     let path = path.to_owned();
+    if dir {
+        return shell_sta(move || {
+            if let Some(app) = rfd::FileDialog::new()
+                .set_title(t!("dialog.choose_folder_app"))
+                .add_filter("*.exe", &["exe"])
+                .pick_file()
+            {
+                std::process::Command::new(app).arg(path).spawn()?;
+            }
+            Ok(())
+        });
+    }
     shell_sta(move || {
         let wide = path
             .as_os_str()
@@ -196,9 +213,13 @@ pub fn shell_sta<T: Send + 'static>(
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn open_with(path: &Path) -> io::Result<()> {
+pub fn open_with(path: &Path, dir: bool) -> io::Result<()> {
     if let Some(app) = rfd::FileDialog::new()
-        .set_title(t!("dialog.choose_app"))
+        .set_title(if dir {
+            t!("dialog.choose_folder_app")
+        } else {
+            t!("dialog.choose_app")
+        })
         .set_directory("/usr/bin")
         .pick_file()
     {
