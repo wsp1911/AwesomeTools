@@ -162,8 +162,7 @@ impl Deck {
                 deck.changing_defaults = false;
                 let mut note = match result {
                     Ok(()) => Notification::success(change.message())
-                        .id1::<Change>(SharedString::from(change.kind.clone()))
-                        .placement(Anchor::BottomCenter),
+                        .id1::<Change>(SharedString::from(change.kind.clone())),
                     Err(error) => {
                         window.push_notification(Notification::error(error.to_string()), cx);
                         return;

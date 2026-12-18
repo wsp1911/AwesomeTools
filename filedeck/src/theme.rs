@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Hsla, Rgba, WindowAppearance,
+    Anchor, App, Hsla, Rgba, WindowAppearance,
     component::{Theme, ThemeMode},
     rgb,
 };
@@ -227,6 +227,7 @@ impl Palette {
         }));
         Theme::change(self.mode, None, cx);
         Theme::update(cx, |theme| {
+            theme.notification.placement = Anchor::BottomCenter;
             let c = &mut theme.colors;
             c.background = self.canvas;
             c.foreground = self.ink;
