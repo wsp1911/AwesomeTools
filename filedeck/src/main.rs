@@ -9,6 +9,7 @@ mod files;
 mod image_preview;
 #[cfg(target_os = "macos")]
 mod macos;
+mod open_with;
 mod places;
 mod platform;
 mod search;

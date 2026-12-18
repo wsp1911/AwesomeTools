@@ -1,0 +1,183 @@
+use super::{Application, Applications, Icon, cached_icon};
+use image::{Frame, RgbaImage};
+use std::{io, path::Path};
+use windows::{
+    Win32::{
+        Foundation::{S_OK, SIZE},
+        Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+            DeleteObject, GetDIBits,
+        },
+        System::Com::{CoTaskMemFree, IDataObject},
+        UI::Shell::{
+            ASSOC_FILTER_NONE, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE,
+            ASSOCSTR_PROGID, AssocQueryStringW, BHID_DataObject, IAssocHandler, IObjectWithProgID,
+            IShellItem, IShellItemImageFactory, SHAssocEnumHandlers, SHCreateItemFromParsingName,
+            SIIGBF_ICONONLY,
+        },
+    },
+    core::{HSTRING, Interface, PWSTR},
+};
+
+pub type AppId = String;
+
+// Handler strings are allocated by the Shell with the COM task allocator.
+fn take_string(value: PWSTR) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    unsafe {
+        let text = value.to_string().ok();
+        CoTaskMemFree(Some(value.0.cast()));
+        text.filter(|s| !s.is_empty())
+    }
+}
+
+fn association(ext: &HSTRING, kind: ASSOCSTR) -> Option<String> {
+    let mut size = 0;
+    // SAFETY: the first call gives the required UTF-16 length including NUL.
+    unsafe {
+        AssocQueryStringW(ASSOCF_NONE, kind, ext, None, None, &mut size)
+            .ok()
+            .ok()?;
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; size as usize];
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            kind,
+            ext,
+            None,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut size,
+        )
+        .ok()
+        .ok()?;
+        let end = buf.iter().position(|c| *c == 0)?;
+        String::from_utf16(&buf[..end]).ok()
+    }
+}
+
+// COM handlers stay on the STA. Only identities, labels and pixels travel to
+// GPUI; look up the chosen handler again on the launch thread.
+fn handlers(ext: &HSTRING) -> io::Result<impl Iterator<Item = (String, IAssocHandler)>> {
+    // SAFETY: the extension is nul-terminated and the caller owns the apartment.
+    let handlers = unsafe { SHAssocEnumHandlers(ext, ASSOC_FILTER_NONE) }?;
+    Ok(std::iter::from_fn(move || {
+        let mut slot = [None];
+        let mut fetched = 0;
+        unsafe { handlers.Next(&mut slot, Some(&mut fetched)) }.ok()?;
+        slot[0].take()
+    })
+    .filter_map(|handler| {
+        let id = take_string(unsafe { handler.GetName() }.ok()?)?;
+        Some((id, handler))
+    }))
+}
+
+fn extension(path: &Path) -> Option<HSTRING> {
+    let ext = path.extension()?.to_str()?;
+    (!ext.is_empty()).then(|| HSTRING::from(format!(".{ext}")))
+}
+
+pub fn applications(path: &Path) -> Option<Applications> {
+    let ext = extension(path)?;
+    crate::platform::shell_sta(move || {
+        let prog_id = association(&ext, ASSOCSTR_PROGID);
+        let executable = association(&ext, ASSOCSTR_EXECUTABLE);
+        let app_id = association(&ext, ASSOCSTR_APPID);
+        let mut apps = Vec::new();
+        let mut default = None;
+        for (id, handler) in handlers(&ext)? {
+            let is_default = executable
+                .iter()
+                .chain(&app_id)
+                .any(|s| s.eq_ignore_ascii_case(&id))
+                || prog_id.as_ref().is_some_and(|prog| {
+                    handler
+                        .cast::<IObjectWithProgID>()
+                        .ok()
+                        .and_then(|obj| unsafe { obj.GetProgID() }.ok())
+                        .and_then(take_string)
+                        .is_some_and(|s| s.eq_ignore_ascii_case(prog))
+                });
+            // The effective default need not be marked as recommended.
+            if !is_default && unsafe { handler.IsRecommended() } != S_OK {
+                continue;
+            }
+            let Some(name) = unsafe { handler.GetUIName() }.ok().and_then(take_string) else {
+                continue;
+            };
+            let icon = cached_icon(&id, || icon_for(&id));
+            let app = Application { id, name, icon };
+            if is_default && default.is_none() {
+                default = Some(app);
+            } else {
+                apps.push(app);
+            }
+        }
+        Ok(Applications::new(default, apps))
+    })
+    .ok()
+}
+
+pub fn launch(path: &Path, id: &AppId) -> io::Result<()> {
+    let ext = extension(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let path = HSTRING::from(path);
+    let id = id.clone();
+    crate::platform::shell_sta(move || {
+        let (_, handler) = handlers(&ext)?
+            .find(|(name, _)| *name == id)
+            .ok_or(io::ErrorKind::NotFound)?;
+        // SAFETY: the file, data object and handler all live in this apartment.
+        unsafe {
+            let file: IShellItem = SHCreateItemFromParsingName(&path, None)?;
+            let data: IDataObject = file.BindToHandler(None, &BHID_DataObject)?;
+            handler.Invoke(&data)?;
+        }
+        Ok(())
+    })
+}
+
+fn icon_for(id: &str) -> Option<Icon> {
+    let path = if Path::new(id).is_absolute() {
+        HSTRING::from(id)
+    } else {
+        HSTRING::from(format!("shell:AppsFolder\\{id}"))
+    };
+    let mut pixels = RgbaImage::new(32, 32);
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: 32,
+            biHeight: -32,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: request a top-down 32-bit DIB matching the buffer and release
+    // both GDI handles before returning, including on conversion failure.
+    let rows = unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None).ok()?;
+        let bitmap = factory
+            .GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_ICONONLY)
+            .ok()?;
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        rows
+    };
+    (rows == 32).then(|| Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
+}

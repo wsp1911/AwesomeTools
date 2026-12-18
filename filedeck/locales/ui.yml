@@ -239,8 +239,20 @@ menu:
     zh-CN: "打开"
     en: "Open"
   open_with:
-    zh-CN: "选择打开方式…"
-    en: "Open With…"
+    zh-CN: "打开方式"
+    en: "Open With"
+  default_app:
+    zh-CN: "（默认）"
+    en: " (default)"
+  other_app:
+    zh-CN: "其他…"
+    en: "Other…"
+  loading_apps:
+    zh-CN: "正在查找应用…"
+    en: "Finding applications…"
+  no_apps:
+    zh-CN: "未找到关联应用"
+    en: "No associated applications"
   open_in_terminal:
     zh-CN: "在终端中打开"
     en: "Open in Terminal"

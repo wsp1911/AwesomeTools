@@ -130,7 +130,12 @@ pub fn open_with(path: &Path) -> io::Result<()> {
     if app.is_empty() {
         return Ok(());
     }
-    if !Command::new("/usr/bin/open")
+    open_in_app(path, Path::new(app))
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_in_app(path: &Path, app: &Path) -> io::Result<()> {
+    if !std::process::Command::new("/usr/bin/open")
         .arg("-a")
         .arg(app)
         .arg(path)
@@ -146,13 +151,9 @@ pub fn open_with(path: &Path) -> io::Result<()> {
 pub fn open_with(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
-    use windows_sys::Win32::{
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-        UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog},
-    };
+    use windows_sys::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
     let path = path.to_owned();
-    // The shell dialog needs an STA. Its dedicated thread owns the COM lifetime.
-    std::thread::spawn(move || {
+    shell_sta(move || {
         let wide = path
             .as_os_str()
             .encode_wide()
@@ -164,17 +165,31 @@ pub fn open_with(path: &Path) -> io::Result<()> {
             oaifInFlags: OAIF_EXEC,
         };
         unsafe {
-            let init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-            if init < 0 {
-                return Err(io::Error::from_raw_os_error(init));
-            }
             let result = SHOpenWithDialog(null_mut(), &info);
-            CoUninitialize();
             if result < 0 && result as u32 != 0x800704c7 {
                 return Err(io::Error::from_raw_os_error(result));
             }
         }
         Ok(())
+    })
+}
+
+#[cfg(windows)]
+pub fn shell_sta<T: Send + 'static>(
+    run: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+    };
+    // Own the COM apartment for the entire Shell operation on a dedicated thread.
+    std::thread::spawn(move || {
+        let init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        if init < 0 {
+            return Err(io::Error::from_raw_os_error(init));
+        }
+        let result = run();
+        unsafe { CoUninitialize() };
+        result
     })
     .join()
     .map_err(|_| io::Error::other(t!("error.app_picker")))?

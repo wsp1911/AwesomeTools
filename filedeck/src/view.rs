@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod integration;
+mod open_with;
 
 use crate::{
     app::{
@@ -247,9 +248,34 @@ impl PathMenu<'_> {
         )
     }
 
-    fn entry_menu(
+    fn open_menu(
         &self,
         menu: PopupMenu,
+        p: usize,
+        dir: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PopupMenu {
+        let icon = if dir {
+            IconName::FolderOpen
+        } else {
+            IconName::ExternalLink
+        };
+        menu.item(self.item(t!("menu.open"), icon, move |d, path, _, cx| {
+            d.activate(p, path, dir, cx)
+        }))
+        .when(dir, |menu| menu.item(self.search(p)))
+        .item(if dir {
+            self.open_in_terminal()
+        } else {
+            self.open_with_menu(window, cx)
+        })
+        .separator()
+    }
+
+    fn entry_menu(
+        &self,
+        mut menu: PopupMenu,
         p: usize,
         dir: bool,
         paths: Vec<PathBuf>,
@@ -257,29 +283,6 @@ impl PathMenu<'_> {
     ) -> PopupMenu {
         let single = paths.len() == 1;
         let paths = Rc::new(paths);
-        let mut menu = menu.when(single, |menu| {
-            let open_icon = if dir {
-                IconName::FolderOpen
-            } else {
-                IconName::ExternalLink
-            };
-            menu.item(
-                self.item(t!("menu.open"), open_icon, move |d, path, _, cx| {
-                    d.activate(p, path, dir, cx)
-                }),
-            )
-            .when(dir, |menu| menu.item(self.search(p)))
-            .item(if dir {
-                self.open_in_terminal()
-            } else {
-                self.item(
-                    t!("menu.open_with"),
-                    IconName::AppWindow,
-                    |d, path, _, cx| d.open_with(path, cx),
-                )
-            })
-            .separator()
-        });
         let sources = paths.clone();
         menu = menu.item(self.item(
             t!("menu.compress"),
@@ -1322,7 +1325,7 @@ impl Deck {
                     }
                 }
             }))
-            .context_menu(move |menu, _, cx| {
+            .context_menu(move |menu, window, cx| {
                 let Some(deck) = owner.upgrade() else {
                     return menu;
                 };
@@ -1340,6 +1343,9 @@ impl Deck {
                     owner: owner.clone(),
                     path: &path,
                 };
+                let menu = menu.when(paths.len() == 1, |menu| {
+                    target.open_menu(menu, p, dir, window, cx)
+                });
                 target.entry_menu(menu, p, dir, paths, can_extract)
             })
             .into_any_element()

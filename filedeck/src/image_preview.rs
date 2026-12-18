@@ -29,6 +29,10 @@ fn invalid_image() -> io::Error {
 }
 
 pub fn load(path: &Path, file_bytes: u64) -> io::Result<Arc<RenderImage>> {
+    load_sized(path, file_bytes, MAX_EDGE)
+}
+
+pub fn load_sized(path: &Path, file_bytes: u64, max_edge: u32) -> io::Result<Arc<RenderImage>> {
     if file_bytes > MAX_FILE_BYTES {
         return Err(too_large());
     }
@@ -36,9 +40,9 @@ pub fn load(path: &Path, file_bytes: u64) -> io::Result<Arc<RenderImage>> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
     {
-        svg(path)?
+        svg(path, max_edge)?
     } else {
-        raster(ImageReader::open(path)?).map_err(|error| match error {
+        raster(ImageReader::open(path)?, max_edge).map_err(|error| match error {
             ImageError::Limits(_) => too_large(),
             ImageError::IoError(err) => err,
             _ => invalid_image(),
@@ -47,7 +51,10 @@ pub fn load(path: &Path, file_bytes: u64) -> io::Result<Arc<RenderImage>> {
     Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
 }
 
-fn raster(mut reader: ImageReader<io::BufReader<File>>) -> image::ImageResult<RgbaImage> {
+fn raster(
+    mut reader: ImageReader<io::BufReader<File>>,
+    max_edge: u32,
+) -> image::ImageResult<RgbaImage> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits.clone());
@@ -55,8 +62,8 @@ fn raster(mut reader: ImageReader<io::BufReader<File>>) -> image::ImageResult<Rg
     limits.reserve(decoder.total_bytes())?;
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
-    if image.width().max(image.height()) > MAX_EDGE {
-        image = image.thumbnail(MAX_EDGE, MAX_EDGE);
+    if image.width().max(image.height()) > max_edge {
+        image = image.thumbnail(max_edge, max_edge);
     }
     image.apply_orientation(orientation);
     let mut pixels = image.into_rgba8();
@@ -66,7 +73,7 @@ fn raster(mut reader: ImageReader<io::BufReader<File>>) -> image::ImageResult<Rg
     Ok(pixels)
 }
 
-fn svg(path: &Path) -> io::Result<RgbaImage> {
+fn svg(path: &Path, max_edge: u32) -> io::Result<RgbaImage> {
     static OPTIONS: LazyLock<usvg::Options> = LazyLock::new(|| {
         let mut options = usvg::Options::default();
         options.fontdb_mut().load_system_fonts();
@@ -82,7 +89,7 @@ fn svg(path: &Path) -> io::Result<RgbaImage> {
     }
     let tree = usvg::Tree::from_str(&source, &OPTIONS).map_err(|_| invalid_image())?;
     let size = tree.size();
-    let scale = MAX_EDGE as f32 / size.width().max(size.height());
+    let scale = max_edge as f32 / size.width().max(size.height());
     let width = (size.width() * scale).round().max(1.) as u32;
     let height = (size.height() * scale).round().max(1.) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(invalid_image)?;
