@@ -1908,14 +1908,15 @@ impl Deck {
                 .into_any_element();
         }
         let owner = cx.entity();
-        uniform_list(("files", tab.id), tab.entries.len(), move |range, _, cx| {
+        // Scroll one blank row past the last entry for the pane's folder menu.
+        let row_count = tab.entries.len() + 1;
+        uniform_list(("files", tab.id), row_count, move |range, _, cx| {
             owner.update(cx, |d, cx| {
                 let tab = d.panes[p].tab();
                 range
-                    .filter_map(|i| {
-                        tab.entries
-                            .get(i)
-                            .map(|e| d.item(p, i, e, tab.selected.contains(i), cx))
+                    .map(|i| match tab.entries.get(i) {
+                        Some(e) => d.item(p, i, e, tab.selected.contains(i), cx),
+                        None => div().size_full().into_any_element(),
                     })
                     .collect::<Vec<_>>()
             })
