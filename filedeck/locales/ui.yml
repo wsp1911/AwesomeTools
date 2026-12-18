@@ -219,6 +219,56 @@ dialog:
   move_to_trash:
     zh-CN: "移入回收站"
     en: "Move to Trash"
+file_default:
+  title:
+    zh-CN: "更改 %{kind} 的默认应用"
+    en: "Change Default App for %{kind}"
+  current:
+    zh-CN: "当前默认 · %{app}"
+    en: "Current default · %{app}"
+  none:
+    zh-CN: "未设置"
+    en: "None"
+  choose:
+    zh-CN: "选择应用"
+    en: "Choose an app"
+  scope:
+    zh-CN: "这会更改当前用户所有同类型文件的系统默认应用。"
+    en: "This changes the system default for all files of this type in your account."
+  set:
+    zh-CN: "设为默认"
+    en: "Set as Default"
+  saved:
+    zh-CN: "%{kind} 现在默认用 %{app} 打开。"
+    en: "%{app} is now the default for %{kind}."
+  undo:
+    zh-CN: "撤销"
+    en: "Undo"
+  unsupported:
+    zh-CN: "无法确定具体的文件类型，不能更改默认应用。"
+    en: "Cannot change the default without a specific file type."
+  no_alternatives:
+    zh-CN: "未找到其他可设为 %{kind} 默认应用的程序。"
+    en: "No other apps are available as the default for %{kind}."
+  busy:
+    zh-CN: "正在更改默认应用，请稍后再试。"
+    en: "A default app change is in progress. Try again shortly."
+  changed:
+    zh-CN: "默认应用已在别处更改。请重新打开「打开方式」确认。"
+    en: "The default app changed elsewhere. Reopen Open With to check it."
+  unconfirmed:
+    zh-CN: "系统尚未确认更改。请重新打开「打开方式」检查默认应用。"
+    en: "The system has not confirmed the change. Reopen Open With to check the default app."
+  requires_monterey:
+    zh-CN: "更改文件的默认应用需要 macOS 12 或更高版本。"
+    en: "Changing default apps for files requires macOS 12 or later."
+  windows:
+    zh-CN: "在 Windows「默认应用」设置中搜索 %{ext}，选择用于打开所有 %{ext} 文件的应用。"
+    en: "Search for %{ext} in Windows Default apps, then choose an app for all %{ext} files."
+  settings:
+    zh-CN: "打开系统设置"
+    en: "Open Settings"
+
 menu:
   compress:
     zh-CN: "压缩…"
@@ -256,6 +306,9 @@ menu:
   other_app:
     zh-CN: "其他…"
     en: "Other…"
+  change_default:
+    zh-CN: "更改默认应用…"
+    en: "Change Default App…"
   loading_apps:
     zh-CN: "正在查找应用…"
     en: "Finding applications…"

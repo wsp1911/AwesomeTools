@@ -6,8 +6,8 @@ use objc2_core_foundation::{
     CFPreferencesCopyValue, CFPreferencesSetValue, CFPreferencesSynchronize, CFString,
     kCFPreferencesAnyApplication, kCFPreferencesAnyHost, kCFPreferencesCurrentUser,
 };
-use objc2_foundation::{NSBundle, NSError, NSString};
-use objc2_uniform_type_identifiers::UTTypeFolder;
+use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
+use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 use rust_i18n::t;
 use std::{cell::Cell, io, path::Path};
 
@@ -130,6 +130,11 @@ async fn set_folder_app(id: &str) -> io::Result<()> {
             .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
             .ok_or_else(|| io::Error::other(t!("settings.app_missing", id = id).into_owned()))?
     };
+    // SAFETY: UTTypeFolder is available on macOS 11 and later.
+    set_default_app(&app, unsafe { UTTypeFolder }).await
+}
+
+pub(crate) async fn set_default_app(app: &NSURL, kind: &UTType) -> io::Result<()> {
     // macOS can show a consent prompt. Never block the main run loop waiting for it.
     let (sender, receiver) = smol::channel::bounded(1);
     let completion = RcBlock::new(move |error: *mut NSError| {
@@ -140,9 +145,9 @@ async fn set_folder_app(id: &str) -> io::Result<()> {
         };
         let _ = sender.try_send(result);
     });
-    workspace.setDefaultApplicationAtURL_toOpenContentType_completionHandler(
-        &app,
-        unsafe { UTTypeFolder },
+    NSWorkspace::sharedWorkspace().setDefaultApplicationAtURL_toOpenContentType_completionHandler(
+        app,
+        kind,
         Some(&completion),
     );
     receiver.recv().await.map_err(io::Error::other)?

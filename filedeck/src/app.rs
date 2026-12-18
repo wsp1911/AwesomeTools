@@ -215,7 +215,7 @@ pub struct Deck {
     pub drives: Vec<Drive>,
     pub notice: String,
     pub settings: Settings,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     pub changing_defaults: bool,
     pub wallpaper: Option<Entity<Wallpaper>>,
     pub palette: crate::theme::Palette,
@@ -293,7 +293,7 @@ impl Deck {
                 cx,
             ),
             settings,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(windows))]
             changing_defaults: false,
             palette,
             can_save: saved.is_ok(),
@@ -740,6 +740,11 @@ impl Deck {
     ) {
         self.operation(None, move |_| target.launch(app), cx);
     }
+    #[cfg(windows)]
+    pub fn open_default_app_settings(&mut self, cx: &mut Context<Self>) {
+        self.operation(None, |_| open::that("ms-settings:defaultapps"), cx);
+    }
+
     pub fn open_in_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.operation(None, move |_| crate::platform::open_in_terminal(&path), cx);
     }

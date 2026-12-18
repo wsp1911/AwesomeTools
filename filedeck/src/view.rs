@@ -1,3 +1,5 @@
+#[cfg(not(windows))]
+mod file_default;
 #[cfg(target_os = "macos")]
 mod integration;
 mod open_with;

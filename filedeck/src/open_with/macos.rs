@@ -1,11 +1,18 @@
+use super::defaults::{FileDefaults, unsupported};
 use super::{Application, Applications, Icon, Target, cached_icon};
 use image::{Frame, RgbaImage};
 use objc2::{available, rc::autoreleasepool};
 use objc2_app_kit::{NSImage, NSWorkspace};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
-use objc2_foundation::{NSBundle, NSFileManager, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{
+    NSBundle, NSFileManager, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLContentTypeKey,
+};
 use objc2_uniform_type_identifiers::{UTType, UTTypeData};
-use std::{io, path::PathBuf};
+use rust_i18n::t;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 pub type AppId = PathBuf;
 
@@ -33,7 +40,7 @@ pub fn applications(target: &Target) -> Option<Applications> {
             // SAFETY: UTTypeData is an immutable system constant on macOS 11+.
             urls = workspace.URLsForApplicationsToOpenContentType(unsafe { UTTypeData });
         }
-        let application = |app: &NSURL| {
+        let candidate = |app: &NSURL| {
             if target.dir
                 && NSBundle::bundleWithURL(app)
                     .and_then(|bundle| bundle.bundleIdentifier())
@@ -41,19 +48,75 @@ pub fn applications(target: &Target) -> Option<Applications> {
             {
                 return None;
             }
-            let id = app.to_file_path()?;
-            let path = app.path()?;
-            let name = NSFileManager::defaultManager()
-                .displayNameAtPath(&path)
-                .to_string();
-            let icon = cached_icon(&id, || render_icon(&workspace.iconForFile(&path)));
-            Some(Application { id, name, icon })
+            application(&workspace, app)
         };
         Some(Applications::new(
-            default.as_deref().and_then(application),
-            urls.iter().filter_map(|app| application(&app)),
+            default.as_deref().and_then(candidate),
+            urls.iter().filter_map(|app| candidate(&app)),
         ))
     })
+}
+
+fn application(workspace: &NSWorkspace, app: &NSURL) -> Option<Application> {
+    let id = app.to_file_path()?;
+    let path = app.path()?;
+    let name = NSFileManager::defaultManager()
+        .displayNameAtPath(&path)
+        .to_string();
+    let icon = cached_icon(&id, || render_icon(&workspace.iconForFile(&path)));
+    Some(Application { id, name, icon })
+}
+
+pub fn file_defaults(path: &Path) -> io::Result<FileDefaults> {
+    if !available!(macos = 12.0) {
+        return Err(io::Error::other(t!("file_default.requires_monterey")));
+    }
+    autoreleasepool(|_| {
+        let url = NSURL::from_file_path(path).ok_or_else(unsupported)?;
+        let mut value = None;
+        // SAFETY: NSURLContentTypeKey is available since macOS 11. The output
+        // is an optional object, checked for UTType before use.
+        unsafe { url.getResourceValue_forKey_error(&mut value, NSURLContentTypeKey) }
+            .map_err(|err| io::Error::other(err.localizedDescription().to_string()))?;
+        let ty = value
+            .and_then(|v| v.downcast::<UTType>().ok())
+            .ok_or_else(unsupported)?;
+        // Never promote the one-off fallback for unknown files to a system default.
+        // SAFETY: UTTypeData is an immutable constant available since macOS 11.
+        if !ty.isDeclared() || ty.isDynamic() || !ty.isSubtypeOfType(unsafe { UTTypeData }) {
+            return Err(unsupported());
+        }
+        let kind = ty.identifier().to_string();
+        let label = ty
+            .localizedDescription()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| kind.clone());
+        let workspace = NSWorkspace::sharedWorkspace();
+        let default = workspace
+            .URLForApplicationToOpenContentType(&ty)
+            .map(|url| application(&workspace, &url).ok_or_else(unsupported))
+            .transpose()?;
+        let urls = workspace.URLsForApplicationsToOpenContentType(&ty);
+        let apps = Applications::new(
+            default,
+            urls.iter().filter_map(|url| application(&workspace, &url)),
+        );
+        Ok(FileDefaults { kind, label, apps })
+    })
+}
+
+pub fn current_default(kind: &str) -> io::Result<Option<AppId>> {
+    let ty = UTType::typeWithIdentifier(&NSString::from_str(kind)).ok_or_else(unsupported)?;
+    NSWorkspace::sharedWorkspace()
+        .URLForApplicationToOpenContentType(&ty)
+        .map(|url| url.to_file_path().ok_or_else(unsupported))
+        .transpose()
+}
+
+pub async fn set_default(kind: &str, id: &AppId) -> io::Result<()> {
+    let ty = UTType::typeWithIdentifier(&NSString::from_str(kind)).ok_or_else(unsupported)?;
+    let app = NSURL::from_directory_path(id).ok_or_else(unsupported)?;
+    crate::macos::defaults::set_default_app(&app, &ty).await
 }
 
 fn render_icon(icon: &NSImage) -> Option<Icon> {

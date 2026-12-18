@@ -64,8 +64,21 @@ impl AppMenu {
         for app in apps.others {
             menu = menu.item(self.application_item(app, false));
         }
-        menu.separator()
-            .item(self.action(PopupMenuItem::new(t!("menu.other_app")), None))
+        menu = menu
+            .separator()
+            .item(self.action(PopupMenuItem::new(t!("menu.other_app")), None));
+        if self.target.dir {
+            return menu;
+        }
+        let owner = self.owner.clone();
+        let path = self.target.path.clone();
+        menu.item(
+            PopupMenuItem::new(t!("menu.change_default")).on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |deck, cx| {
+                    deck.choose_file_default(path.clone(), window, cx)
+                });
+            }),
+        )
     }
 
     fn action(&self, item: PopupMenuItem, id: Option<AppId>) -> PopupMenuItem {
@@ -79,28 +92,55 @@ impl AppMenu {
     }
 
     fn application_item(&self, app: Application, default: bool) -> PopupMenuItem {
-        let Application { id, name, icon } = app;
+        let id = app.id.clone();
         let suffix = default.then(|| t!("menu.default_app").into_owned());
-        let label = format!("{name}{}", suffix.as_deref().unwrap_or_default());
+        let label = format!("{}{}", app.name, suffix.as_deref().unwrap_or_default());
         let item = PopupMenuItem::element(move |_, _| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w(px(0.))
-                .child(match &icon {
-                    Some(image) => img(image.clone())
-                        .size(px(16.))
-                        .flex_shrink_0()
-                        .into_any_element(),
-                    None => kit_icon("app-window").size(px(16.)).into_any_element(),
-                })
-                .child(div().min_w(px(0.)).truncate().child(name.clone()))
-                .when_some(suffix.clone(), |row, suffix| {
-                    row.child(div().flex_shrink_0().opacity(0.7).child(suffix))
-                })
+            application_row(&app).when_some(suffix.clone(), |row, suffix| {
+                row.child(div().flex_shrink_0().opacity(0.7).child(suffix))
+            })
         })
         .accessibility_label(label);
         self.action(item, Some(id))
+    }
+}
+
+pub(super) fn application_row(app: &Application) -> Div {
+    row()
+        .gap_2()
+        .min_w_0()
+        .child(match &app.icon {
+            Some(image) => img(image.clone())
+                .size(px(16.))
+                .flex_shrink_0()
+                .into_any_element(),
+            None => kit_icon("app-window").size(px(16.)).into_any_element(),
+        })
+        .child(div().min_w_0().truncate().child(app.name.clone()))
+}
+
+#[cfg(windows)]
+impl Deck {
+    fn choose_file_default(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ext) = path.extension().filter(|ext| !ext.is_empty()) else {
+            self.notice = t!("file_default.unsupported").into_owned();
+            cx.notify();
+            return;
+        };
+        let ext = format!(".{}", ext.to_string_lossy());
+        let owner = cx.entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            dialog
+                .confirm()
+                .title(SharedString::from(t!("file_default.title", kind = ext)))
+                .description(SharedString::from(t!("file_default.windows", ext = ext)))
+                .cancel_text(t!("dialog.cancel"))
+                .ok_text(t!("file_default.settings"))
+                .on_ok(move |_, _, cx| {
+                    owner.update(cx, |deck, cx| deck.open_default_app_settings(cx));
+                    true
+                })
+        });
     }
 }

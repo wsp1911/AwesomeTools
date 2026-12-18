@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+#[cfg(not(windows))]
+pub mod defaults;
 #[cfg_attr(target_os = "macos", path = "open_with/macos.rs")]
 #[cfg_attr(windows, path = "open_with/windows.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "open_with/linux.rs")]
@@ -16,6 +18,7 @@ pub use system::AppId;
 
 type Icon = Arc<RenderImage>;
 
+#[derive(Clone)]
 pub struct Application {
     pub id: AppId,
     pub name: String,
