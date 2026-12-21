@@ -1,4 +1,4 @@
-use super::{Deck, Layout, Pane, PreviewHeight, Rows, Tab};
+use super::{Deck, Layout, Pane, PreviewState, Rows, Tab};
 use crate::{
     config,
     files::{Entry, Sort},
@@ -46,12 +46,24 @@ impl Default for Session {
     }
 }
 
+// Keep the original previewHeight representation for existing layouts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PreviewHeight {
+    Default,
+    Custom(Pixels),
+    #[default]
+    Collapsed,
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct SavedPane {
     tabs: Vec<SavedTab>,
     active: usize,
     preview_height: PreviewHeight,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_width: Option<Pixels>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -134,7 +146,12 @@ impl Selection {
 impl SavedPane {
     fn capture(pane: &Pane) -> Self {
         let mut saved = Self {
-            preview_height: pane.preview_height,
+            preview_height: match (pane.preview.expanded, pane.preview.height) {
+                (false, _) => PreviewHeight::Collapsed,
+                (true, Some(h)) => PreviewHeight::Custom(h),
+                (true, None) => PreviewHeight::Default,
+            },
+            preview_width: pane.preview.width,
             ..Self::default()
         };
         for (index, tab) in pane.tabs.iter().enumerate() {
@@ -215,15 +232,24 @@ impl Session {
                 };
                 tabs.push(fresh(path.to_owned()));
             }
-            let preview_height = match saved.preview_height {
-                PreviewHeight::Custom(h) if h < MIN_OPEN_PREVIEW => PreviewHeight::Collapsed,
-                height => height,
+            let preview = match saved.preview_height {
+                PreviewHeight::Collapsed => PreviewState::default(),
+                PreviewHeight::Custom(h) if h < MIN_OPEN_PREVIEW => PreviewState::default(),
+                height => PreviewState {
+                    expanded: true,
+                    height: if let PreviewHeight::Custom(h) = height {
+                        Some(h)
+                    } else {
+                        None
+                    },
+                    width: saved.preview_width.filter(|w| *w >= MIN_OPEN_PREVIEW),
+                },
             };
             panes.push(Pane {
                 tabs,
                 active,
                 tab_scroll: ScrollHandle::new(),
-                preview_height,
+                preview,
             });
         }
         let reveal = start.and_then(|(path, name)| {
@@ -326,7 +352,7 @@ mod tests {
                     {"path":cwd,"selected":"A","preview":"B"},
                     {"path":cwd,"sort":{"column":"size","reverse":true}}
                 ]},
-                {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default"},
+                {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default","previewWidth":320},
                 {"tabs":[{"path":cwd.join("third")}]},
                 {"tabs":[{"path":cwd.join("fourth")}]}
             ]
@@ -336,6 +362,11 @@ mod tests {
         let mut session: Session = config::read(&file).unwrap();
         let (panes, next_id, _) = session.restore_panes(cwd.into(), None, cwd);
         assert_eq!(next_id, 5);
+        assert!(panes[0].preview.expanded);
+        assert_eq!(panes[0].preview.height, Some(px(152.5)));
+        assert_eq!(panes[0].preview.width, None);
+        assert!(panes[1].preview.expanded);
+        assert_eq!(panes[1].preview.width, Some(px(320.)));
         assert_eq!(panes[0].tab().sort.column, Column::Size);
         assert!(panes[0].tab().sort.reverse);
         assert_ne!(panes[0].tabs[0].id, panes[0].tabs[1].id);
@@ -385,7 +416,7 @@ mod tests {
         let (panes, _, _) = session.restore_panes(cwd.into(), None, cwd);
         assert_eq!(panes.len(), 4);
         assert_eq!(panes[0].tab().path, cwd.join("last"));
-        assert_eq!(panes[0].preview_height, PreviewHeight::Collapsed);
+        assert!(!panes[0].preview.expanded);
         assert_eq!(panes[1].tab().path, cwd);
         assert_eq!(session.focused, 0);
         assert_eq!(session.sidebar_width, MIN_SIDEBAR_WIDTH);

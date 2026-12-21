@@ -37,6 +37,7 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
     Ok(())
 }
 
+const PREVIEW_POSITION: &str = "previewPosition";
 const SEARCH_THREADS: &str = "searchThreads";
 const NEW_TAB_PATH: &str = "newTabPath";
 pub const HOME: &str = "~";
@@ -107,8 +108,17 @@ impl Language {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewPosition {
+    #[default]
+    Bottom,
+    Right,
+}
+
 #[derive(Default)]
 pub struct Settings {
+    pub preview_position: PreviewPosition,
     pub language: Language,
     pub appearance: Appearance,
     pub new_tab_path: Option<String>,
@@ -148,6 +158,10 @@ impl Settings {
             .get("language")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
+        let preview_position = overrides
+            .get(PREVIEW_POSITION)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         let search_threads = overrides
             .get(SEARCH_THREADS)
             .and_then(Value::as_u64)
@@ -185,6 +199,7 @@ impl Settings {
         Ok(Self {
             appearance,
             language,
+            preview_position,
             new_tab_path,
             search_threads,
             disabled,
@@ -235,6 +250,12 @@ impl Settings {
             &self.search_threads,
             &draft.search_threads,
         )?;
+        update_override(
+            &mut overrides,
+            PREVIEW_POSITION,
+            &self.preview_position,
+            &draft.preview_position,
+        )?;
         update_override(&mut overrides, "language", &self.language, &draft.language)?;
         if draft.language == Language::default()
             && overrides.get("language").and_then(Value::as_str) == Some("zh-CN")
@@ -280,6 +301,42 @@ fn expand(value: &str, home: Option<&Path>) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_position_defaults_to_bottom_and_only_stores_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let file = home.join("settings.json");
+        let mut settings = Settings::default();
+        assert_eq!(settings.preview_position, PreviewPosition::Bottom);
+        settings
+            .save_at(
+                &file,
+                Settings {
+                    preview_position: PreviewPosition::Right,
+                    ..Settings::default()
+                },
+                Some(home),
+            )
+            .unwrap();
+        let stored = read(&file).unwrap();
+        assert_eq!(
+            Settings::from_overrides(&stored).unwrap().preview_position,
+            PreviewPosition::Right
+        );
+        assert_eq!(stored[PREVIEW_POSITION], "right");
+        settings
+            .save_at(&file, Settings::default(), Some(home))
+            .unwrap();
+        assert!(!file.exists());
+
+        let mut invalid = stored;
+        invalid.insert(PREVIEW_POSITION.into(), Value::from("unknown"));
+        assert_eq!(
+            Settings::from_overrides(&invalid).unwrap().preview_position,
+            PreviewPosition::Bottom
+        );
+    }
+
     #[test]
     fn stores_only_overrides_and_preserves_other_keys() {
         let temp = tempfile::tempdir().unwrap();

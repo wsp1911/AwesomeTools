@@ -136,20 +136,18 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PreviewHeight {
-    Default,
-    Custom(Pixels),
-    #[default]
-    Collapsed,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewState {
+    pub expanded: bool,
+    pub height: Option<Pixels>,
+    pub width: Option<Pixels>,
 }
 
 pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub tab_scroll: ScrollHandle,
-    pub preview_height: PreviewHeight,
+    pub preview: PreviewState,
 }
 impl Pane {
     pub fn tab(&self) -> &Tab {
@@ -328,7 +326,7 @@ impl Deck {
             tabs: vec![tab],
             active: 0,
             tab_scroll: ScrollHandle::new(),
-            preview_height: PreviewHeight::Collapsed,
+            preview: PreviewState::default(),
         });
         self.load(id, mode, cx);
     }
@@ -671,13 +669,13 @@ impl Deck {
             });
         }));
     }
-    pub fn set_preview_height(&mut self, p: usize, height: PreviewHeight, cx: &mut Context<Self>) {
-        let previous = self.panes[p].preview_height;
-        if previous == height {
+    pub fn set_preview(&mut self, p: usize, preview: PreviewState, cx: &mut Context<Self>) {
+        let previous = self.panes[p].preview;
+        if previous == preview {
             return;
         }
-        self.panes[p].preview_height = height;
-        if previous == PreviewHeight::Collapsed || height == PreviewHeight::Collapsed {
+        self.panes[p].preview = preview;
+        if previous.expanded != preview.expanded {
             self.sync_preview(p, cx);
         }
         cx.notify();
@@ -697,7 +695,7 @@ impl Deck {
 
     fn sync_preview(&mut self, p: usize, cx: &mut Context<Self>) {
         let pane = &mut self.panes[p];
-        let visible = p < self.layout.count() && pane.preview_height != PreviewHeight::Collapsed;
+        let visible = p < self.layout.count() && pane.preview.expanded;
         let tab = pane.tab_mut();
         if !visible {
             tab.preview_task = None;

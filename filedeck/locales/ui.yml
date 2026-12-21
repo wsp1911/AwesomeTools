@@ -55,6 +55,15 @@ settings:
   language:
     zh-CN: "界面语言"
     en: "Interface language"
+  preview_position:
+    zh-CN: "预览位置"
+    en: "Preview position"
+  preview_bottom:
+    zh-CN: "面板底部"
+    en: "Bottom"
+  preview_right:
+    zh-CN: "面板右侧"
+    en: "Right"
   new_tab_path:
     zh-CN: "新标签路径"
     en: "New tab path"

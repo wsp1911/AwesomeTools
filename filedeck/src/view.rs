@@ -6,11 +6,11 @@ mod open_with;
 
 use crate::{
     app::{
-        ClipboardAction, CloseTabs, Deck, Edit, Layout, PreviewHeight, Select, Tab, can_move_to,
+        ClipboardAction, CloseTabs, Deck, Edit, Layout, PreviewState, Select, Tab, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
-    config::{Language, Settings, Toggle},
+    config::{Language, PreviewPosition, Settings, Toggle},
     files::{self, Column, Entry, Preview},
     places::{DraggedEntry, PlaceAction, SidebarPlace},
     search::SearchThreads,
@@ -49,7 +49,37 @@ const TAB_ROW_HEIGHT: Pixels = px(35.);
 const MIN_PANE_WIDTH: f32 = 300.;
 const SIDEBAR_ROW_HEIGHT: Pixels = px(29.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
-const PREVIEW_BAR_HEIGHT: Pixels = px(12.);
+const MIN_LIST_WIDTH: Pixels = px(220.);
+const PREVIEW_BAR: Pixels = px(12.);
+
+impl PreviewState {
+    fn resized(
+        mut self,
+        position: PreviewPosition,
+        bounds: Bounds<Pixels>,
+        mouse: Point<Pixels>,
+    ) -> Self {
+        let (distance, limit, dimension) = match position {
+            PreviewPosition::Bottom => (
+                bounds.bottom() - mouse.y,
+                bounds.size.height - MIN_LIST_HEIGHT,
+                &mut self.height,
+            ),
+            PreviewPosition::Right => (
+                bounds.right() - mouse.x,
+                bounds.size.width - MIN_LIST_WIDTH,
+                &mut self.width,
+            ),
+        };
+        let size = (distance + PREVIEW_BAR * 0.5).min(limit);
+        if size < MIN_OPEN_PREVIEW {
+            return Self::default();
+        }
+        *dimension = Some(size);
+        self.expanded = true;
+        self
+    }
+}
 
 struct ResizeSidebar;
 struct ResizePreview(usize);
@@ -191,15 +221,6 @@ fn section(title: impl Into<SharedString>, colors: Palette) -> Div {
         .flex_shrink_0()
         .px(px(8.))
         .child(text(title, 12., colors.muted).font_weight(FontWeight::SEMIBOLD))
-}
-fn cell(col: Column) -> Div {
-    let base = div().min_w_0().overflow_hidden();
-    match col {
-        Column::Name => base.flex_1(),
-        Column::Kind => base.w(relative(0.115)),
-        Column::Modified => base.w(px(150.)).flex_shrink_0(),
-        Column::Size => base.w(relative(0.14)).text_right(),
-    }
 }
 fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
     if entry.dir {
@@ -847,6 +868,7 @@ impl Deck {
                 cx,
             )
         });
+        let preview_position = Rc::new(Cell::new(self.settings.preview_position));
         let language = Rc::new(Cell::new(self.settings.language));
         let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
         #[cfg(target_os = "macos")]
@@ -867,6 +889,27 @@ impl Deck {
                         .selected_index(Language::ALL.iter().position(|lang| *lang == draft.get()))
                         .on_change(move |index, window, _| {
                             draft.set(Language::ALL[*index]);
+                            window.refresh();
+                        }),
+                );
+            let draft = preview_position.clone();
+            let positions = [PreviewPosition::Bottom, PreviewPosition::Right];
+            let preview = row()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    text(t!("settings.preview_position"), 13., colors.ink)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    RadioGroup::horizontal("preview-position")
+                        .children(
+                            [t!("settings.preview_bottom"), t!("settings.preview_right")]
+                                .map(SharedString::from),
+                        )
+                        .selected_index(positions.iter().position(|pos| *pos == draft.get()))
+                        .on_change(move |index, window, _| {
+                            draft.set(positions[*index]);
                             window.refresh();
                         }),
                 );
@@ -957,6 +1000,7 @@ impl Deck {
             #[cfg(target_os = "macos")]
             let integration = integration.clone();
             let language = language.clone();
+            let preview_position = preview_position.clone();
             let disabled = disabled.clone();
             let message = error.borrow().clone();
             let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
@@ -968,6 +1012,7 @@ impl Deck {
                 .title(SharedString::from(t!("settings.title")))
                 .child(theme_editor.clone())
                 .child(languages)
+                .child(preview)
                 .child(field)
                 .child(search)
                 .child(sections);
@@ -1005,6 +1050,7 @@ impl Deck {
                             new_tab_path: Some(value.to_string()),
                             disabled: disabled.borrow().clone(),
                             language: language.get(),
+                            preview_position: preview_position.get(),
                             search_threads,
                             appearance,
                         })?;
@@ -1200,6 +1246,21 @@ impl Deck {
             }))
     }
 
+    fn cell(&self, p: usize, col: Column) -> Div {
+        let base = div().min_w_0().overflow_hidden();
+        match col {
+            Column::Name => base.flex_1(),
+            Column::Kind => base.w(relative(0.115)),
+            // Keep the file name readable when a side preview narrows the list.
+            Column::Modified => base.w(px(150.)).flex_shrink_0().when(
+                self.settings.preview_position == PreviewPosition::Right
+                    && self.panes[p].preview.expanded,
+                |s| s.max_w(relative(0.32)),
+            ),
+            Column::Size => base.w(relative(0.14)).text_right(),
+        }
+    }
+
     fn item(
         &self,
         p: usize,
@@ -1270,14 +1331,14 @@ impl Deck {
             .when(dir, |row| {
                 self.file_drop_target(row, &path, colors.accent.opacity(0.25), cx)
             })
-            .child(cell(Column::Name).child(
+            .child(self.cell(p, Column::Name).child(
                 row().gap(px(8.)).child(glyph(icon, 17., tint)).child(text(
                     e.name.clone(),
                     13.,
                     colors.ink,
                 )),
             ))
-            .child(cell(Column::Kind).child(text(
+            .child(self.cell(p, Column::Kind).child(text(
                 if e.dir {
                     t!("file.folder")
                 } else if let Some(extension) = &e.extension {
@@ -1288,8 +1349,8 @@ impl Deck {
                 11.,
                 colors.secondary,
             )))
-            .child(cell(Column::Modified).child(modified))
-            .child(cell(Column::Size).child(text(
+            .child(self.cell(p, Column::Modified).child(modified))
+            .child(self.cell(p, Column::Size).child(text(
                 e.size.map(files::size).unwrap_or_else(|| "—".into()),
                 11.,
                 colors.secondary,
@@ -1417,11 +1478,16 @@ impl Deck {
         div()
             .id(("preview", tab.id))
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .map(|s| match tab.preview {
                 Some(Ok(Preview::Image(_))) => s.flex().overflow_hidden(),
                 _ => s.overflow_y_scroll(),
             })
+            .when(
+                self.settings.preview_position == PreviewPosition::Right,
+                |s| s.pt(px(8.)),
+            )
             .px(px(13.))
             .pb(px(8.))
             .child(body)
@@ -1431,17 +1497,13 @@ impl Deck {
         &mut self,
         p: usize,
         bounds: Bounds<Pixels>,
-        y: Pixels,
+        mouse: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let height = (bounds.bottom() - y + PREVIEW_BAR_HEIGHT * 0.5)
-            .min(bounds.size.height - MIN_LIST_HEIGHT);
-        let height = if height < MIN_OPEN_PREVIEW {
-            PreviewHeight::Collapsed
-        } else {
-            PreviewHeight::Custom(height)
-        };
-        self.set_preview_height(p, height, cx);
+        let preview = self.panes[p]
+            .preview
+            .resized(self.settings.preview_position, bounds, mouse);
+        self.set_preview(p, preview, cx);
     }
 
     fn preview(
@@ -1453,60 +1515,79 @@ impl Deck {
     ) -> Div {
         let owner = cx.entity();
         let colors = self.palette;
-        let height = self.panes[p].preview_height;
-        let collapsed = height == PreviewHeight::Collapsed;
+        let preview = self.panes[p].preview;
+        let position = self.settings.preview_position;
         let bar = row()
             .id(("preview-edge", p))
             .role(Role::Button)
             .focusable()
-            .aria_expanded(!collapsed)
-            .h(PREVIEW_BAR_HEIGHT)
-            .w_full()
+            .aria_expanded(preview.expanded)
+            .map(|s| match position {
+                PreviewPosition::Bottom => s
+                    .h(PREVIEW_BAR)
+                    .w_full()
+                    .border_t_1()
+                    .cursor(CursorStyle::ResizeUpDown),
+                PreviewPosition::Right => s
+                    .w(PREVIEW_BAR)
+                    .h_full()
+                    .border_l_1()
+                    .cursor(CursorStyle::ResizeLeftRight),
+            })
             .flex_shrink_0()
             .justify_center()
-            .border_t_1()
             .border_color(colors.line)
-            .cursor(CursorStyle::ResizeUpDown)
             .hover(|s| s.bg(colors.strip))
-            .aria_label(if collapsed {
-                t!("preview.expand")
-            } else {
+            .aria_label(if preview.expanded {
                 t!("preview.collapse")
+            } else {
+                t!("preview.expand")
             })
             .child(glyph(
-                if collapsed {
-                    "chevron-up"
-                } else {
-                    "chevron-down"
+                match (position, preview.expanded) {
+                    (PreviewPosition::Bottom, false) => "chevron-up",
+                    (PreviewPosition::Bottom, true) => "chevron-down",
+                    (PreviewPosition::Right, false) => "chevron-left",
+                    (PreviewPosition::Right, true) => "chevron-right",
                 },
                 12.,
                 colors.secondary,
             ))
             .on_drag(ResizePreview(p), move |_, _, window, cx| {
                 owner.update(cx, |deck, cx| {
-                    deck.resize_preview(p, area.get(), window.mouse_position().y, cx)
+                    deck.resize_preview(p, area.get(), window.mouse_position(), cx)
                 });
                 cx.new(|_| EmptyView)
             })
             .on_click(cx.listener(move |d, _, _, cx| {
-                let height = if collapsed {
-                    PreviewHeight::Default
-                } else {
-                    PreviewHeight::Collapsed
-                };
-                d.set_preview_height(p, height, cx);
+                d.set_preview(
+                    p,
+                    PreviewState {
+                        expanded: !preview.expanded,
+                        ..Default::default()
+                    },
+                    cx,
+                );
             }));
         column()
             .bg(colors.rail)
-            .map(|s| match height {
-                PreviewHeight::Collapsed => s.h(PREVIEW_BAR_HEIGHT).flex_shrink_0(),
-                PreviewHeight::Custom(h) => s.h(h).min_h(MIN_OPEN_PREVIEW),
-                PreviewHeight::Default => {
-                    s.h(relative(0.38)).max_h(px(210.)).min_h(MIN_OPEN_PREVIEW)
+            .map(|s| match position {
+                PreviewPosition::Bottom => match (preview.expanded, preview.height) {
+                    (false, _) => s.h(PREVIEW_BAR).flex_shrink_0(),
+                    (true, Some(h)) => s.h(h).min_h(MIN_OPEN_PREVIEW),
+                    (true, None) => s.h(relative(0.38)).max_h(px(210.)).min_h(MIN_OPEN_PREVIEW),
+                },
+                PreviewPosition::Right => {
+                    let s = s.flex_row();
+                    match (preview.expanded, preview.width) {
+                        (false, _) => s.w(PREVIEW_BAR).flex_shrink_0(),
+                        (true, Some(w)) => s.w(w).min_w(MIN_OPEN_PREVIEW),
+                        (true, None) => s.w(relative(0.38)).max_w(px(420.)).min_w(MIN_OPEN_PREVIEW),
+                    }
                 }
             })
             .child(bar)
-            .when(!collapsed, |s| s.child(self.preview_contents(tab)))
+            .when(preview.expanded, |s| s.child(self.preview_contents(tab)))
     }
 
     fn tab_menu(
@@ -1876,7 +1957,7 @@ impl Deck {
                 name
             };
             heads = heads.child(
-                cell(col)
+                self.cell(p, col)
                     .id(("sort", index))
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.strip))
@@ -1957,6 +2038,46 @@ impl Deck {
         let owner = cx.entity();
         let parent = tab.path.parent().map(|it| it.to_owned());
         let area = Rc::new(Cell::new(Bounds::default()));
+        let right = self.settings.preview_position == PreviewPosition::Right;
+        let list = div()
+            .id(("file-list", tab.id))
+            .relative()
+            .flex_1()
+            .min_h(MIN_LIST_HEIGHT)
+            .overflow_hidden()
+            .when(!tab.loading && tab.error.is_none(), |list| {
+                self.file_drop_target(list, &tab.path, colors.accent.opacity(0.08), cx)
+            })
+            .child(self.file_list(p, tab, cx))
+            .when(!tab.loading && !tab.entries.is_empty(), |el| {
+                el.vertical_scrollbar(&tab.scroll)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |deck, _, _, cx| {
+                    deck.select(p, Select::Clear, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |deck, _, window, cx| {
+                    deck.focused = p;
+                    deck.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .context_menu(move |menu, window, cx| {
+                let path = owner.read(cx).panes[p].tab().path.clone();
+                Self::folder_menu(&owner, p, &path, menu, window, cx)
+            });
+        let list = column()
+            .flex_1()
+            .min_h(MIN_LIST_HEIGHT)
+            .when(right, |s| {
+                s.min_w(MIN_LIST_WIDTH)
+                    .child(self.column_headers(p, tab, cx))
+            })
+            .child(list);
         column()
             .id(("pane", p))
             .size_full()
@@ -2002,52 +2123,16 @@ impl Deck {
                             .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
                     ),
             )
-            .child(self.column_headers(p, tab, cx))
+            .when(!right, |s| s.child(self.column_headers(p, tab, cx)))
             .child(
                 column()
                     .flex_1()
-                    .child(
-                        div()
-                            .id(("file-list", tab.id))
-                            .relative()
-                            .flex_1()
-                            .min_h(MIN_LIST_HEIGHT)
-                            .overflow_hidden()
-                            .when(!tab.loading && tab.error.is_none(), |list| {
-                                self.file_drop_target(
-                                    list,
-                                    &tab.path,
-                                    colors.accent.opacity(0.08),
-                                    cx,
-                                )
-                            })
-                            .child(self.file_list(p, tab, cx))
-                            .when(!tab.loading && !tab.entries.is_empty(), |el| {
-                                el.vertical_scrollbar(&tab.scroll)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |deck, _, _, cx| {
-                                    deck.select(p, Select::Clear, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |deck, _, window, cx| {
-                                    deck.focused = p;
-                                    deck.focus.focus(window, cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .context_menu(move |menu, window, cx| {
-                                let path = owner.read(cx).panes[p].tab().path.clone();
-                                Self::folder_menu(&owner, p, &path, menu, window, cx)
-                            }),
-                    )
+                    .when(right, |s| s.flex_row())
+                    .child(list)
                     .on_drag_move(cx.listener(
                         move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
                             if event.drag(cx).0 == p {
-                                deck.resize_preview(p, event.bounds, event.event.position.y, cx);
+                                deck.resize_preview(p, event.bounds, event.event.position, cx);
                             }
                         },
                     ))
@@ -2246,5 +2331,37 @@ impl Render for Deck {
                     )
                     .child(self.workspace(window, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_LIST_WIDTH, PreviewPosition, PreviewState};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn preview_drag_sizes_each_axis_independently_and_preserves_list_space() {
+        let bounds = Bounds::new(point(px(200.), px(100.)), size(px(600.), px(400.)));
+        let bottom = PreviewState::default().resized(
+            PreviewPosition::Bottom,
+            bounds,
+            point(px(790.), px(350.)),
+        );
+        assert!(bottom.expanded);
+        assert_eq!(bottom.height, Some(px(156.)));
+        assert_eq!(bottom.width, None);
+
+        let right = bottom.resized(PreviewPosition::Right, bounds, point(px(550.), px(498.)));
+        assert_eq!(right.width, Some(px(256.)));
+        assert_eq!(right.height, bottom.height);
+
+        let max = right.resized(PreviewPosition::Right, bounds, bounds.origin);
+        assert_eq!(max.width, Some(bounds.size.width - MIN_LIST_WIDTH));
+        for position in [PreviewPosition::Bottom, PreviewPosition::Right] {
+            assert!(
+                !max.resized(position, bounds, bounds.bottom_right())
+                    .expanded
+            );
+        }
     }
 }
