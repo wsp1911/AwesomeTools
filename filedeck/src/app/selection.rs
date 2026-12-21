@@ -1,8 +1,8 @@
-use super::{Deck, Tab};
-use gpui_kit::Context;
+use super::{Deck, FileView, Tab, ViewMode};
+use gpui_kit::{Bounds, Context, Pixels, Point, point, px, size};
 use std::{collections::BTreeSet, path::PathBuf};
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
     pub(super) indices: BTreeSet<usize>,
     pub(super) lead: Option<usize>,
@@ -94,14 +94,179 @@ impl Deck {
             return;
         }
         tab.pending_click = None;
+        tab.marquee = None;
         tab.selected.apply(action, tab.entries.len());
         cx.notify();
     }
 }
 
+pub struct Marquee {
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    before: Rows,
+    additive: bool,
+    pub dragging: bool,
+}
+
+impl Marquee {
+    pub fn rect(&self) -> Bounds<Pixels> {
+        Bounds::from_corners(self.start.min(&self.end), self.start.max(&self.end))
+    }
+
+    fn rows(&self, view: FileView, width: Pixels, count: usize) -> Rows {
+        let rect = self.rect();
+        let columns = view.columns(width);
+        let height = view.row_height();
+        let first = (rect.top() / height).floor() as usize;
+        let end = ((rect.bottom() / height).floor() as usize + 1).min(count.div_ceil(columns));
+        let cell = (width - FileView::GUTTER * 2.) / columns as f32;
+        let mut rows = if self.additive {
+            self.before.clone()
+        } else {
+            Rows::default()
+        };
+        let pad = FileView::CELL_PADDING;
+        for i in first * columns..(end * columns).min(count) {
+            let y = height * (i / columns);
+            let bounds = if view.mode == ViewMode::List {
+                Bounds::new(
+                    point(FileView::GUTTER, y),
+                    size(width - FileView::GUTTER, height),
+                )
+            } else {
+                let x = FileView::GUTTER + cell * (i % columns);
+                let gap = if view.mode == ViewMode::Icons {
+                    pad
+                } else {
+                    px(1.)
+                };
+                Bounds::new(
+                    point(x + pad, y + gap),
+                    size(cell - pad * 2., height - gap * 2.),
+                )
+            };
+            if rect.intersects(&bounds) {
+                rows.indices.insert(i);
+                rows.anchor.get_or_insert(i);
+                rows.lead = Some(i);
+            }
+        }
+        rows
+    }
+}
+
+impl Deck {
+    pub fn begin_marquee(
+        &mut self,
+        p: usize,
+        position: Point<Pixels>,
+        additive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.focused = p;
+        let tab = self.panes[p].tab_mut();
+        if tab.loading || tab.entries.is_empty() {
+            return;
+        }
+        tab.pending_click = None;
+        let scroll = &tab.scroll.0.borrow().base_handle;
+        let start = position - scroll.bounds().origin - scroll.offset();
+        let before = if additive {
+            tab.selected.clone()
+        } else {
+            std::mem::take(&mut tab.selected)
+        };
+        tab.marquee = Some(Marquee {
+            start,
+            end: start,
+            before,
+            additive,
+            dragging: false,
+        });
+        cx.notify();
+    }
+
+    pub fn extend_marquee(&mut self, p: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let tab = self.panes[p].tab_mut();
+        let Some(drag) = tab.marquee.as_mut() else {
+            return;
+        };
+        let scroll = &tab.scroll.0.borrow().base_handle;
+        let area = scroll.bounds();
+        let end =
+            position.clamp(&area.origin, &area.bottom_right()) - area.origin - scroll.offset();
+        if !drag.dragging
+            && (end.x - drag.start.x)
+                .abs()
+                .max((end.y - drag.start.y).abs())
+                < px(3.)
+        {
+            return;
+        }
+        drag.dragging = true;
+        drag.end = end;
+        tab.selected = drag.rows(tab.view, area.size.width, tab.entries.len());
+        cx.notify();
+    }
+
+    pub fn end_marquee(&mut self, p: usize, cancel: bool, cx: &mut Context<Self>) {
+        let tab = self.panes[p].tab_mut();
+        if let Some(drag) = tab.marquee.take() {
+            if cancel {
+                tab.selected = drag.before;
+            }
+            cx.notify();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Rows, Select::*};
+    use super::{FileView, Marquee, Rows, Select::*, ViewMode, point, px};
+
+    #[test]
+    fn marquee_uses_cells_in_both_directions_and_ignores_empty_slots() {
+        let grid = FileView {
+            mode: ViewMode::Icons,
+            ..Default::default()
+        };
+        let mut drag = Marquee {
+            start: point(px(8.), px(0.)),
+            end: point(px(180.), px(160.)),
+            before: Rows::single(2),
+            additive: false,
+            dragging: true,
+        };
+        let rows = drag.rows(grid, px(400.), 5);
+        assert_eq!(rows.indices, [0, 1, 4].into());
+        std::mem::swap(&mut drag.start, &mut drag.end);
+        assert_eq!(drag.rows(grid, px(400.), 5), rows);
+        drag.additive = true;
+        assert_eq!(drag.rows(grid, px(400.), 5).indices, [0, 1, 2, 4].into());
+        drag.start = point(px(102.), px(4.));
+        drag.end = point(px(106.), px(52.));
+        assert_eq!(drag.rows(grid, px(400.), 5), drag.before);
+    }
+
+    #[test]
+    fn compact_and_list_marquees_work_far_below_the_first_page() {
+        let drag = Marquee {
+            start: point(px(15.), px(2603.)),
+            end: point(px(80.), px(2650.)),
+            before: Rows::default(),
+            additive: false,
+            dragging: true,
+        };
+        let compact = FileView {
+            mode: ViewMode::Compact,
+            ..Default::default()
+        };
+        assert_eq!(drag.rows(compact, px(400.), 500).indices, [200, 202].into());
+        assert_eq!(
+            drag.rows(FileView::default(), px(400.), 500).indices,
+            [92, 93, 94].into()
+        );
+    }
 
     #[test]
     fn press_preserves_group_until_click_and_unselected_press_replaces_it() {

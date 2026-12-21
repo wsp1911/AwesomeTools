@@ -14,7 +14,7 @@ pub mod defaults;
 mod system;
 #[cfg(any(windows, test))]
 mod windows_command;
-pub use system::AppId;
+pub use system::{AppId, file_icon};
 
 type Icon = Arc<RenderImage>;
 

@@ -80,20 +80,35 @@ fn application(app: AppInfo, dir: bool) -> Option<Application> {
         return None;
     }
     let name = app.display_name().to_string();
-    let icon = cached_icon(&id, || load_icon(app.icon()?));
+    let icon = cached_icon(&id, || load_icon(app.icon()?, 32));
     Some(Application { id, name, icon })
 }
 
-fn load_icon(icon: gio::Icon) -> Option<Icon> {
+pub fn file_icon(path: &Path, edge: u32) -> Option<Icon> {
+    let info = File::for_path(path)
+        .query_info(
+            "standard::icon",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    load_icon(info.icon()?, edge)
+}
+
+fn load_icon(icon: gio::Icon, edge: u32) -> Option<Icon> {
     let path = if let Some(file) = icon.downcast_ref::<gio::FileIcon>() {
         file.file().path()?
     } else {
         icon.downcast_ref::<gio::ThemedIcon>()?
             .names()
             .iter()
-            .find_map(|name| freedesktop_icons::lookup(name).with_size(32).find())?
+            .find_map(|name| {
+                freedesktop_icons::lookup(name)
+                    .with_size(edge as u16)
+                    .find()
+            })?
     };
-    crate::image_preview::load_sized(&path, path.metadata().ok()?.len(), 32).ok()
+    crate::image_preview::load_sized(&path, path.metadata().ok()?.len(), edge).ok()
 }
 
 pub fn launch(target: &Target, id: &AppId) -> io::Result<()> {

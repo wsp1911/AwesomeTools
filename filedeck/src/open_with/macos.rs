@@ -63,7 +63,7 @@ fn application(workspace: &NSWorkspace, app: &NSURL) -> Option<Application> {
     let name = NSFileManager::defaultManager()
         .displayNameAtPath(&path)
         .to_string();
-    let icon = cached_icon(&id, || render_icon(&workspace.iconForFile(&path)));
+    let icon = cached_icon(&id, || render_icon(&workspace.iconForFile(&path), 32));
     Some(Application { id, name, icon })
 }
 
@@ -119,23 +119,30 @@ pub async fn set_default(kind: &str, id: &AppId) -> io::Result<()> {
     crate::macos::defaults::set_default_app(&app, &ty).await
 }
 
-fn render_icon(icon: &NSImage) -> Option<Icon> {
+pub fn file_icon(path: &Path, edge: u32) -> Option<Icon> {
+    autoreleasepool(|_| {
+        let path = NSURL::from_file_path(path)?.path()?;
+        render_icon(&NSWorkspace::sharedWorkspace().iconForFile(&path), edge)
+    })
+}
+
+fn render_icon(icon: &NSImage, edge: u32) -> Option<Icon> {
     // Draw one Retina-sized representation. TIFFRepresentation would serialize
     // every resolution and appearance of the application icon.
-    let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(32., 32.));
+    let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(edge.into(), edge.into()));
     let mut proposed = rect;
     // SAFETY: proposed is writable for this call and no hints are supplied.
     let image = unsafe { icon.CGImageForProposedRect_context_hints(&mut proposed, None, None) }?;
-    let mut pixels = RgbaImage::new(32, 32);
+    let mut pixels = RgbaImage::new(edge, edge);
     let space = CGColorSpace::new_device_rgb()?;
-    // SAFETY: the 32x32 RGBA buffer outlives the context and has a 128-byte stride.
+    // SAFETY: the RGBA buffer outlives the context and has four bytes per pixel.
     let context = unsafe {
         CGBitmapContextCreate(
             pixels.as_mut_ptr().cast(),
-            32,
-            32,
+            edge as usize,
+            edge as usize,
             8,
-            128,
+            edge as usize * 4,
             Some(&space),
             CGImageAlphaInfo::PremultipliedLast.0,
         )

@@ -1,8 +1,12 @@
+mod file_images;
+mod file_view;
 mod operations;
 mod selection;
 pub mod session;
 mod watch;
 
+pub use file_images::ImageKey;
+pub use file_view::{FileView, IconSize, ViewMode};
 pub use operations::{ClipboardAction, can_move_to};
 pub use selection::{Rows, Select};
 
@@ -61,10 +65,14 @@ pub struct Tab {
     pub id: usize,
     pub path: PathBuf,
     pub sort: Sort,
+    pub view: FileView,
+    pub list_width: Pixels,
     pub entries: Vec<Entry>,
     pub loading: bool,
     pub error: Option<String>,
     pub selected: Rows,
+    pub marquee: Option<selection::Marquee>,
+    wheel_delta: Pixels,
     pub preview_index: Option<usize>,
     pending_click: Option<Task<()>>,
     pub preview: Option<Result<Preview, String>>,
@@ -84,10 +92,14 @@ impl Tab {
             id,
             path,
             sort: Sort::default(),
+            view: FileView::default(),
+            list_width: px(0.),
             entries: Vec::new(),
             loading: true,
             error: None,
             selected: Rows::default(),
+            marquee: None,
+            wheel_delta: px(0.),
             preview_index: None,
             pending_click: None,
             preview: None,
@@ -115,6 +127,7 @@ impl Tab {
     }
 
     fn clear_selection(&mut self) {
+        self.marquee = None;
         self.selected = Rows::default();
         self.pending_click = None;
         self.preview_index = None;
@@ -201,6 +214,8 @@ enum Load {
 
 pub struct Deck {
     pub panes: Vec<Pane>,
+    pub images: file_images::FileImages,
+    pub folder_views: BTreeMap<PathBuf, FileView>,
     pub sidebar_width: Pixels,
     pub sidebar_scroll: ScrollHandle,
     pub layout: Layout,
@@ -277,6 +292,8 @@ impl Deck {
         let (panes, next_id, reveal) = session.restore_panes(cwd, start, &new_tab);
         let mut deck = Self {
             panes,
+            images: Default::default(),
+            folder_views: session.folder_views,
             sidebar_width: session.sidebar_width,
             sidebar_scroll: ScrollHandle::new(),
             layout: session.layout,
@@ -320,12 +337,18 @@ impl Deck {
         }
         deck
     }
-    fn fresh(&mut self, path: PathBuf) -> Tab {
+    fn fresh(&mut self, path: PathBuf, fallback: FileView) -> Tab {
         self.next_id += 1;
-        Tab::new(self.next_id, path)
+        let mut tab = Tab::new(self.next_id, path);
+        tab.view = self
+            .folder_views
+            .get(&tab.path)
+            .copied()
+            .unwrap_or(fallback);
+        tab
     }
     fn add_pane(&mut self, path: PathBuf, mode: Load, cx: &mut Context<Self>) {
-        let tab = self.fresh(path);
+        let tab = self.fresh(path, FileView::default());
         let id = tab.id;
         self.panes.push(Pane {
             tabs: vec![tab],
@@ -371,7 +394,7 @@ impl Deck {
         reveal: Option<&OsStr>,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.fresh(path);
+        let tab = self.fresh(path, self.panes[pane].tab().view);
         let id = tab.id;
         self.insert_tab(pane, self.panes[pane].tabs.len(), tab, cx);
         self.load(
@@ -412,9 +435,10 @@ impl Deck {
             return;
         };
         let original = &self.panes[pane].tabs[index];
-        let sort = original.sort;
-        let mut tab = self.fresh(original.path.clone());
+        let (sort, view) = (original.sort, original.view);
+        let mut tab = self.fresh(original.path.clone(), view);
         tab.sort = sort;
+        tab.view = view;
         let id = tab.id;
         self.insert_tab(pane, index + 1, tab, cx);
         self.load(id, Load::Read, cx);
@@ -437,7 +461,7 @@ impl Deck {
         };
         if self.panes[from].tabs.len() == 1 {
             let path = self.new_tab_path();
-            let replacement = self.fresh(path);
+            let replacement = self.fresh(path, self.panes[from].tab().view);
             let replacement_id = replacement.id;
             self.panes[from].tabs.push(replacement);
             self.load(replacement_id, Load::Read, cx);
@@ -452,6 +476,7 @@ impl Deck {
         let pane = &mut self.panes[p];
         if pane.active != index {
             let previous = pane.tab_mut();
+            previous.marquee = None;
             previous.pending_click = None;
             previous.preview_task = None;
             pane.active = index;
@@ -552,6 +577,11 @@ impl Deck {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |deck, cx| {
+                let resolved_view = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|(path, ..)| deck.folder_views.get(path))
+                    .copied();
                 let Some(tab) = deck.tab_by_id(id).filter(|t| t.revision == rev) else {
                     return;
                 };
@@ -567,12 +597,20 @@ impl Deck {
                                 (selected, preview) = current.resolve(&entries);
                             }
                         }
+                        // A typed path containing ".." was resolved by the worker.
+                        if tab.path != path
+                            && let Some(view) = resolved_view
+                        {
+                            tab.view = view;
+                        }
                         tab.error = None;
                         tab.restore = None;
                         tab.update_preview(&entries, preview);
+                        tab.marquee = None;
                         tab.selected = selected;
                         if !quiet && let Some(index) = tab.selected.lead() {
-                            tab.scroll.scroll_to_item(index, ScrollStrategy::Center);
+                            tab.scroll
+                                .scroll_to_item(index / tab.columns(), ScrollStrategy::Center);
                         }
                         tab.path = path;
                         tab.entries = entries;
@@ -615,6 +653,11 @@ impl Deck {
     pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         self.focused = pane;
         let tab = self.panes[pane].tab_mut();
+        if tab.path != path
+            && let Some(view) = self.folder_views.get(&path)
+        {
+            tab.view = *view;
+        }
         tab.record_visit = tab.path != path || tab.record_visit;
         tab.path = path;
         tab.scroll = UniformListScrollHandle::new();

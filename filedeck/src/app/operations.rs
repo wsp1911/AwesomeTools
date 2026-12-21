@@ -226,11 +226,31 @@ impl Changes {
             return;
         }
         deck.clipboard.update_cut(&self);
+        if !self.moved.is_empty() || !self.deleted.is_empty() {
+            deck.folder_views = std::mem::take(&mut deck.folder_views)
+                .into_iter()
+                .filter_map(|(mut path, view)| {
+                    if path.ancestors().any(|parent| self.deleted.contains(parent)) {
+                        return None;
+                    }
+                    self.rebase(&mut path);
+                    path.to_str().is_some().then_some((path, view))
+                })
+                .collect();
+        }
         let reload: Vec<_> = deck
             .panes
             .iter_mut()
             .flat_map(|pane| &mut pane.tabs)
-            .filter_map(|tab| self.reload(tab).map(|mode| (tab.id, mode)))
+            .filter_map(|tab| {
+                let mode = self.reload(tab)?;
+                if matches!(mode, Load::Read)
+                    && let Some(view) = deck.folder_views.get(&tab.path)
+                {
+                    tab.view = *view;
+                }
+                Some((tab.id, mode))
+            })
             .collect();
         if !self.moved.is_empty() {
             let mut changed = false;

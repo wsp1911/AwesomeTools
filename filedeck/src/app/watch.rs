@@ -64,6 +64,9 @@ impl Deck {
         cx.observe_window_activation(window, move |deck, window, cx| {
             if !window.is_window_active() {
                 was_inactive = true;
+                for p in 0..deck.layout.count() {
+                    deck.end_marquee(p, true, cx);
+                }
             } else if std::mem::take(&mut was_inactive) {
                 deck.refresh_visible(None, cx);
             }

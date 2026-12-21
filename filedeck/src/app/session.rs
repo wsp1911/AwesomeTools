@@ -1,4 +1,4 @@
-use super::{Deck, Layout, Pane, PreviewState, Rows, Tab};
+use super::{Deck, FileView, Layout, Pane, PreviewState, Rows, Tab};
 use crate::{
     config,
     files::{Entry, Sort},
@@ -30,6 +30,8 @@ pub struct Session {
     pub(super) focused: usize,
     pub(super) sidebar_width: Pixels,
     pub(super) splits: BTreeMap<String, f32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) folder_views: BTreeMap<PathBuf, FileView>,
     panes: Vec<SavedPane>,
 }
 
@@ -41,6 +43,7 @@ impl Default for Session {
             focused: 0,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             splits: BTreeMap::new(),
+            folder_views: BTreeMap::new(),
             panes: Vec::new(),
         }
     }
@@ -71,6 +74,8 @@ struct SavedTab {
     path: PathBuf,
     #[serde(default)]
     sort: Sort,
+    #[serde(default)]
+    view: FileView,
     #[serde(flatten)]
     selection: Selection,
 }
@@ -165,6 +170,7 @@ impl SavedPane {
             saved.tabs.push(SavedTab {
                 path: tab.path.clone(),
                 sort: tab.sort,
+                view: tab.view,
                 selection: Selection::capture(tab),
             });
         }
@@ -184,6 +190,7 @@ impl Session {
             focused: deck.focused,
             sidebar_width: deck.sidebar_width,
             splits: deck.splits.clone(),
+            folder_views: deck.folder_views.clone(),
             panes: deck.panes.iter().map(SavedPane::capture).collect(),
         }
     }
@@ -220,6 +227,7 @@ impl Session {
                 }
                 let mut restored = fresh(tab.path);
                 restored.sort = tab.sort;
+                restored.view = tab.view;
                 restored.record_visit = false;
                 restored.restore = Some(tab.selection);
                 tabs.push(restored);
@@ -230,7 +238,9 @@ impl Session {
                 } else {
                     new_tab
                 };
-                tabs.push(fresh(path.to_owned()));
+                let mut tab = fresh(path.to_owned());
+                tab.view = self.folder_views.get(path).copied().unwrap_or_default();
+                tabs.push(tab);
             }
             let preview = match saved.preview_height {
                 PreviewHeight::Collapsed => PreviewState::default(),
@@ -256,7 +266,13 @@ impl Session {
             self.focused = 0;
             let first = &mut panes[0];
             first.active = first.find_tab(&path).unwrap_or_else(|| {
-                first.tabs.push(fresh(path));
+                let mut tab = fresh(path);
+                tab.view = self
+                    .folder_views
+                    .get(&tab.path)
+                    .copied()
+                    .unwrap_or(first.tab().view);
+                first.tabs.push(tab);
                 first.tabs.len() - 1
             });
             name
@@ -319,6 +335,7 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{IconSize, ViewMode};
     use crate::files::{self, Column};
     use serde_json::json;
 
@@ -339,6 +356,35 @@ mod tests {
     }
 
     #[test]
+    fn remembered_folders_apply_to_new_tabs_without_overriding_existing_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photos");
+        let remembered = FileView {
+            mode: ViewMode::Compact,
+            icon_size: IconSize::Small,
+        };
+        let mut session = Session::default();
+        session.folder_views.insert(path.clone(), remembered);
+        session.panes.push(SavedPane {
+            tabs: vec![SavedTab {
+                path: dir.path().into(),
+                view: FileView::default(),
+                sort: Sort::default(),
+                selection: Selection::default(),
+            }],
+            ..Default::default()
+        });
+        session.folder_views.insert(dir.path().into(), remembered);
+        let mut session: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        let (panes, _, _) =
+            session.restore_panes(dir.path().into(), Some((path.clone(), None)), &path);
+        assert_eq!(panes[0].tabs[0].view, FileView::default());
+        assert_eq!(panes[0].tab().view, remembered);
+        assert_eq!(panes[1].tab().view, remembered);
+    }
+
+    #[test]
     fn hidden_panes_duplicate_tabs_and_independent_splits_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -350,11 +396,11 @@ mod tests {
             "panes":[
                 {"active":1,"previewHeight":{"custom":152.5},"tabs":[
                     {"path":cwd,"selected":"A","preview":"B"},
-                    {"path":cwd,"sort":{"column":"size","reverse":true}}
+                    {"path":cwd,"sort":{"column":"size","reverse":true},"view":{"mode":"icons","iconSize":"extraLarge"}}
                 ]},
                 {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default","previewWidth":320},
                 {"tabs":[{"path":cwd.join("third")}]},
-                {"tabs":[{"path":cwd.join("fourth")}]}
+                {"tabs":[{"path":cwd.join("fourth"),"view":{"iconSize":"small"}}]}
             ]
         }))
         .unwrap();
@@ -369,6 +415,21 @@ mod tests {
         assert_eq!(panes[1].preview.width, Some(px(320.)));
         assert_eq!(panes[0].tab().sort.column, Column::Size);
         assert!(panes[0].tab().sort.reverse);
+        assert_eq!(panes[0].tabs[0].view, FileView::default());
+        assert_eq!(
+            panes[0].tab().view,
+            FileView {
+                mode: ViewMode::Icons,
+                icon_size: IconSize::ExtraLarge
+            }
+        );
+        assert_eq!(
+            panes[3].tab().view,
+            FileView {
+                mode: ViewMode::List,
+                icon_size: IconSize::Small
+            }
+        );
         assert_ne!(panes[0].tabs[0].id, panes[0].tabs[1].id);
         assert!(
             panes
@@ -387,7 +448,7 @@ mod tests {
         for (target, count) in [(cwd.join("a"), 2), (cwd.join("new"), 3)] {
             let mut session: Session = serde_json::from_value(json!({
                 "focused":1,
-                "panes":[{"active":1,"tabs":[{"path":cwd.join("a")},{"path":cwd.join("b")}]}]
+                "panes":[{"active":1,"tabs":[{"path":cwd.join("a")},{"path":cwd.join("b"),"view":{"mode":"icons"}}]}]
             }))
             .unwrap();
             let start = Some((target.clone(), Some("main.rs".into())));
@@ -395,6 +456,14 @@ mod tests {
             assert_eq!(session.focused, 0);
             assert_eq!(panes[0].tabs.len(), count);
             assert_eq!(panes[0].tab().path, target);
+            assert_eq!(
+                panes[0].tab().view.mode,
+                if count == 2 {
+                    ViewMode::List
+                } else {
+                    ViewMode::Icons
+                }
+            );
             assert_eq!(panes[0].tabs[1].path, cwd.join("b"));
             assert_eq!(reveal, Some("main.rs".into()));
         }

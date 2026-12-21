@@ -417,6 +417,49 @@ properties:
   path:
     zh-CN: "路径"
     en: "Path"
+view:
+  compact:
+    zh-CN: "紧凑视图"
+    en: "Compact view"
+  remember:
+    zh-CN: "记住此文件夹的显示方式"
+    en: "Remember view for this folder"
+  invalid_path:
+    zh-CN: "无法保存此文件夹的显示方式，路径含有无效字符。"
+    en: "Cannot remember the view for a folder with an invalid path."
+  title:
+    zh-CN: "显示方式"
+    en: "View"
+  icons:
+    zh-CN: "图标视图"
+    en: "Icon view"
+  list:
+    zh-CN: "列表视图"
+    en: "List view"
+  sort:
+    zh-CN: "排序方式"
+    en: "Sort by"
+  reverse:
+    zh-CN: "反转排序"
+    en: "Reverse sort order"
+  size:
+    zh-CN: "图标大小"
+    en: "Icon size"
+  small:
+    zh-CN: "小"
+    en: "S"
+  medium:
+    zh-CN: "中"
+    en: "M"
+  large:
+    zh-CN: "大"
+    en: "L"
+  extra_large:
+    zh-CN: "特大"
+    en: "XL"
+  icon_size:
+    zh-CN: "%{size}图标（%{pixels} px）"
+    en: "Icons · %{size} (%{pixels} px)"
 column:
   name:
     zh-CN: "名称"

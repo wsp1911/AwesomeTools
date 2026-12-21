@@ -1,12 +1,15 @@
 #[cfg(not(windows))]
 mod file_default;
+mod file_gestures;
+mod file_view;
 #[cfg(target_os = "macos")]
 mod integration;
 mod open_with;
 
 use crate::{
     app::{
-        ClipboardAction, CloseTabs, Deck, Edit, Layout, PreviewState, Select, Tab, can_move_to,
+        ClipboardAction, CloseTabs, Deck, Edit, FileView, IconSize, Layout, PreviewState, Select,
+        Tab, ViewMode, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
@@ -148,12 +151,8 @@ impl Render for EntryPreview {
             let Some(scroll) = scrolls.iter().find(|s| s.bounds().contains(&mouse)) else {
                 return;
             };
-            let bounds = scroll.bounds();
-            let edge = px(28.).min(bounds.size.height / 2.);
-            let top = (edge - (mouse.y - bounds.top())).max(px(0.));
-            let bottom = (edge - (bounds.bottom() - mouse.y)).max(px(0.));
             let offset = scroll.offset();
-            let y = (offset.y + (top - bottom) * 0.25).clamp(-scroll.max_offset().y, px(0.));
+            let y = file_gestures::edge_scroll(scroll, mouse.y);
             if y != offset.y {
                 scroll.set_offset(point(offset.x, y));
                 window.refresh();
@@ -1298,43 +1297,25 @@ impl Deck {
         &self,
         p: usize,
         i: usize,
-        e: &Entry,
-        selected: bool,
+        tab: &Tab,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let e = &tab.entries[i];
+        let selected = tab.selected.contains(i);
         let colors = self.palette;
-        let (icon, tint) = mark(e, colors);
-        let age = e.modified.map(files::modified);
-        let modified = if let Some((age, tone, date)) = age {
-            row()
-                .gap(px(6.))
-                .child(
-                    row()
-                        .w(px(40.))
-                        .h(px(18.))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .rounded(px(3.))
-                        .bg(colors.age[tone])
-                        .child(text(age, 11., colors.ink)),
-                )
-                .child(text(date, 11., colors.secondary))
-        } else {
-            text("—", 12., colors.muted)
-        };
+        let (icon, _) = mark(e, colors);
+        let artwork = self.file_image(tab, i, window, cx);
         let path = e.path.clone();
         let dir = e.dir;
         let owner = cx.weak_entity();
         let deck = cx.entity();
-        row()
-            .id(("entry", i))
-            .w_full()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(colors.row_line)
-            .when(selected, |s| s.bg(colors.selection))
+        let item = match tab.view.mode {
+            ViewMode::Compact => self.compact_item(i, e, artwork),
+            ViewMode::List => self.list_item(p, e, artwork).id(("entry", i)),
+            ViewMode::Icons => Self::icon_item(i, tab, artwork, window, cx),
+        };
+        item.when(selected, |s| s.bg(colors.selection))
             .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
             .on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
                 let deck = deck.read(cx);
@@ -1364,30 +1345,6 @@ impl Deck {
             .when(dir, |row| {
                 self.file_drop_target(row, &path, colors.accent.opacity(0.25), cx)
             })
-            .child(self.cell(p, Column::Name).child(
-                row().gap(px(8.)).child(glyph(icon, 17., tint)).child(text(
-                    e.name.clone(),
-                    13.,
-                    colors.ink,
-                )),
-            ))
-            .child(self.cell(p, Column::Kind).child(text(
-                if e.dir {
-                    t!("file.folder")
-                } else if let Some(extension) = &e.extension {
-                    extension.as_str().into()
-                } else {
-                    t!("file.generic")
-                },
-                11.,
-                colors.secondary,
-            )))
-            .child(self.cell(p, Column::Modified).child(modified))
-            .child(self.cell(p, Column::Size).child(text(
-                e.size.map(files::size).unwrap_or_else(|| "—".into()),
-                11.,
-                colors.secondary,
-            )))
             .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, w, cx| {
                 let additive = event.modifiers.secondary(cx);
                 let action = match event.button {
@@ -1989,67 +1946,6 @@ impl Deck {
             )
     }
 
-    fn column_headers(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
-        let mut heads = row()
-            .h(px(27.))
-            .flex_shrink_0()
-            .px(px(12.))
-            .gap(px(6.))
-            .bg(colors.rail)
-            .border_y_1()
-            .border_color(colors.line);
-        for (index, (col, name)) in [
-            (Column::Name, t!("column.name")),
-            (Column::Kind, t!("column.kind")),
-            (Column::Modified, t!("column.modified")),
-            (Column::Size, t!("column.size")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = col == tab.sort.column;
-            let name = if col == Column::Name && tab.selected.len() > 1 {
-                t!("file.selected", count = tab.selected.len())
-            } else {
-                name
-            };
-            heads = heads.child(
-                self.cell(p, col)
-                    .id(("sort", index))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.strip))
-                    .child(
-                        row()
-                            .gap(px(4.))
-                            .when(col == Column::Size, |s| s.justify_end())
-                            .child(text(
-                                name,
-                                11.,
-                                if selected {
-                                    colors.accent
-                                } else {
-                                    colors.secondary
-                                },
-                            ))
-                            .when(selected, |s| {
-                                s.child(glyph(
-                                    if tab.sort.reverse {
-                                        "arrow-down"
-                                    } else {
-                                        "arrow-up"
-                                    },
-                                    10.,
-                                    colors.accent,
-                                ))
-                            }),
-                    )
-                    .on_click(cx.listener(move |d, _, _, cx| d.sort(p, col, cx))),
-            );
-        }
-        heads
-    }
-
     fn file_list(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> AnyElement {
         let colors = self.palette;
         let message = if tab.loading {
@@ -2073,14 +1969,37 @@ impl Deck {
         }
         let owner = cx.entity();
         // Scroll one blank row past the last entry for the pane's folder menu.
-        let row_count = tab.entries.len() + 1;
-        uniform_list(("files", tab.id), row_count, move |range, _, cx| {
+        let columns = tab.columns();
+        let row_count = tab.entries.len().div_ceil(columns) + 1;
+        uniform_list(("files", tab.id), row_count, move |range, window, cx| {
             owner.update(cx, |d, cx| {
                 let tab = d.panes[p].tab();
                 range
-                    .map(|i| match tab.entries.get(i) {
-                        Some(e) => d.item(p, i, e, tab.selected.contains(i), cx),
-                        None => div().size_full().into_any_element(),
+                    .map(|line| {
+                        let start = line * columns;
+                        if start >= tab.entries.len() {
+                            return div().w_full().h(tab.view.row_height()).into_any_element();
+                        }
+                        if tab.view.mode == ViewMode::List {
+                            return div()
+                                .w_full()
+                                .pl(FileView::GUTTER)
+                                .child(d.item(p, start, tab, window, cx))
+                                .into_any_element();
+                        }
+                        let end = (start + columns).min(tab.entries.len());
+                        row()
+                            .w_full()
+                            .px(FileView::GUTTER)
+                            .h(tab.view.row_height())
+                            .children((start..end).map(|i| {
+                                div()
+                                    .w(relative(1. / columns as f32))
+                                    .min_w_0()
+                                    .px(FileView::CELL_PADDING)
+                                    .child(d.item(p, i, tab, window, cx))
+                            }))
+                            .into_any_element()
                     })
                     .collect::<Vec<_>>()
             })
@@ -2097,6 +2016,8 @@ impl Deck {
         let parent = tab.path.parent().map(|it| it.to_owned());
         let area = Rc::new(Cell::new(Bounds::default()));
         let right = self.settings.preview_position == PreviewPosition::Right;
+        let measure = cx.weak_entity();
+        let (tab_id, width) = (tab.id, tab.list_width);
         let list = div()
             .id(("file-list", tab.id))
             .relative()
@@ -2107,13 +2028,29 @@ impl Deck {
                 self.file_drop_target(list, &tab.path, colors.accent.opacity(0.08), cx)
             })
             .child(self.file_list(p, tab, cx))
+            .child(self.file_gestures(p, tab, cx))
+            .on_prepaint(move |bounds, window, _| {
+                let measured = bounds.size.width;
+                if measured > px(0.) && measured != width {
+                    window.on_next_frame(move |_, cx| {
+                        let _ =
+                            measure.update(cx, |deck, cx| deck.measure_list(tab_id, measured, cx));
+                    });
+                }
+            })
             .when(!tab.loading && !tab.entries.is_empty(), |el| {
                 el.vertical_scrollbar(&tab.scroll)
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |deck, _, _, cx| {
-                    deck.select(p, Select::Clear, cx);
+                cx.listener(move |deck, event: &MouseDownEvent, window, cx| {
+                    deck.focus.focus(window, cx);
+                    deck.begin_marquee(
+                        p,
+                        event.position,
+                        event.modifiers.secondary(cx) || event.modifiers.shift,
+                        cx,
+                    );
                 }),
             )
             .on_mouse_down(
@@ -2126,14 +2063,23 @@ impl Deck {
             )
             .context_menu(move |menu, window, cx| {
                 let path = owner.read(cx).panes[p].tab().path.clone();
+                let picker = owner.clone();
+                let menu = menu
+                    .submenu_with_icon(
+                        Some(kit_icon("layout-grid")),
+                        t!("view.title"),
+                        window,
+                        cx,
+                        move |menu, _, cx| Self::view_menu(&picker, p, menu, true, cx),
+                    )
+                    .separator();
                 Self::folder_menu(&owner, p, &path, menu, window, cx)
             });
         let list = column()
             .flex_1()
             .min_h(MIN_LIST_HEIGHT)
             .when(right, |s| {
-                s.min_w(MIN_LIST_WIDTH)
-                    .child(self.column_headers(p, tab, cx))
+                s.min_w(MIN_LIST_WIDTH).child(self.file_headers(p, tab, cx))
             })
             .child(list);
         column()
@@ -2176,12 +2122,13 @@ impl Deck {
                         )),
                     )
                     .child(self.address(p, tab, cx))
+                    .child(self.view_buttons(p, tab.view, cx))
                     .child(
                         tool(("refresh", p), "refresh-cw", t!("folder.refresh"))
                             .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
                     ),
             )
-            .when(!right, |s| s.child(self.column_headers(p, tab, cx)))
+            .when(!right, |s| s.child(self.file_headers(p, tab, cx)))
             .child(
                 column()
                     .relative()
@@ -2293,7 +2240,31 @@ impl Deck {
             .filter(|_| tab.selected.len() == 1)
             .and_then(|i| tab.entries.get(i));
         match (primary, k.key.as_str()) {
+            (false, "escape") if tab.marquee.is_some() => self.end_marquee(p, true, cx),
             (false, "escape") if cx.stop_active_drag(window) => {}
+            (true, "1" | "2" | "3") => {
+                let mode = match k.key.as_str() {
+                    "1" => ViewMode::Icons,
+                    "2" => ViewMode::List,
+                    _ => ViewMode::Compact,
+                };
+                self.set_view(p, FileView { mode, ..tab.view }, cx);
+            }
+            (true, "+" | "=" | "-" | "0") if tab.view.mode == ViewMode::Icons => {
+                let icon_size = match k.key.as_str() {
+                    "0" => IconSize::default(),
+                    "-" => tab.view.icon_size.step(-1),
+                    _ => tab.view.icon_size.step(1),
+                };
+                self.set_view(
+                    p,
+                    FileView {
+                        icon_size,
+                        ..tab.view
+                    },
+                    cx,
+                );
+            }
             (true, "t") => self.new_tab(p, cx),
             (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
             (true, "l") => self.prompt(p, Edit::Path, window, cx),
@@ -2328,19 +2299,14 @@ impl Deck {
                 }
             }
             (false, "f5") => self.refresh(p, cx),
-            (false, "up" | "down") if !tab.loading && !tab.entries.is_empty() => {
-                let i = tab
-                    .selected
-                    .lead()
-                    .map(|v| {
-                        if k.key == "up" {
-                            v.saturating_sub(1)
-                        } else {
-                            (v + 1).min(tab.entries.len() - 1)
-                        }
-                    })
-                    .unwrap_or(0);
-                tab.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+            (false, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
+                if !tab.loading =>
+            {
+                let Some(i) = tab.adjacent(&k.key) else {
+                    return;
+                };
+                tab.scroll
+                    .scroll_to_item(i / tab.columns(), ScrollStrategy::Nearest);
                 self.select(
                     p,
                     if k.modifiers.shift {

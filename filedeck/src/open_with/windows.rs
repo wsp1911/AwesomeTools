@@ -13,7 +13,7 @@ use windows::{
             ASSOC_FILTER_NONE, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE,
             ASSOCSTR_PROGID, AssocQueryStringW, BHID_DataObject, IAssocHandler, IObjectWithProgID,
             IShellItem, IShellItemImageFactory, SHAssocEnumHandlers, SHCreateItemFromParsingName,
-            SIIGBF_ICONONLY,
+            SIIGBF_ICONONLY, SIIGBF_SCALEUP,
         },
     },
     core::{HSTRING, Interface, PWSTR},
@@ -212,12 +212,26 @@ fn icon_for(id: &str) -> Option<Icon> {
     } else {
         HSTRING::from(format!("shell:AppsFolder\\{id}"))
     };
-    let mut pixels = RgbaImage::new(32, 32);
+    shell_icon(path, 32)
+}
+
+pub fn file_icon(path: &Path, edge: u32) -> Option<Icon> {
+    let path = path.to_owned();
+    crate::platform::shell_sta(move || {
+        Ok(shell_icon(HSTRING::from(path.as_os_str()), edge.min(256)))
+    })
+    .ok()
+    .flatten()
+}
+
+fn shell_icon(path: HSTRING, edge: u32) -> Option<Icon> {
+    let mut pixels = RgbaImage::new(edge, edge);
+    let side = edge as i32;
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: 32,
-            biHeight: -32,
+            biWidth: side,
+            biHeight: -side,
             biPlanes: 1,
             biBitCount: 32,
             ..Default::default()
@@ -229,14 +243,17 @@ fn icon_for(id: &str) -> Option<Icon> {
     let rows = unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None).ok()?;
         let bitmap = factory
-            .GetImage(SIZE { cx: 32, cy: 32 }, SIIGBF_ICONONLY)
+            .GetImage(
+                SIZE { cx: side, cy: side },
+                SIIGBF_ICONONLY | SIIGBF_SCALEUP,
+            )
             .ok()?;
         let dc = CreateCompatibleDC(None);
         let rows = GetDIBits(
             dc,
             bitmap,
             0,
-            32,
+            edge,
             Some(pixels.as_mut_ptr().cast()),
             &mut info,
             DIB_RGB_COLORS,
@@ -245,5 +262,5 @@ fn icon_for(id: &str) -> Option<Icon> {
         let _ = DeleteObject(bitmap.into());
         rows
     };
-    (rows == 32).then(|| Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
+    (rows == side).then(|| Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
 }
