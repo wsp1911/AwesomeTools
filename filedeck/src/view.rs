@@ -1836,7 +1836,14 @@ impl Deck {
                     .min_w_0()
                     .gap(px(6.))
                     .child(glyph("folder", 14., colors.folder))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(px(20.))
+                            .truncate()
+                            .child(name.clone()),
+                    )
                     .when(pane.tabs.len() > 1, |row| {
                         let close = tool(("close-tab", t.id), "x", t!("tabs.close"))
                             .xsmall()
