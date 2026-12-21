@@ -10,12 +10,12 @@ use crate::{
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
-    config::{Language, PreviewPosition, Settings, Toggle},
+    config::{Language, PreviewHandleOpacity, PreviewPosition, Settings, Toggle},
     files::{self, Column, Entry, Preview},
     places::{DraggedEntry, PlaceAction, SidebarPlace},
     search::SearchThreads,
     theme::Palette,
-    theme_editor::ThemeEditor,
+    theme_editor::{ThemeEditor, opacity_slider},
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
@@ -51,6 +51,8 @@ const SIDEBAR_ROW_HEIGHT: Pixels = px(29.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const MIN_LIST_WIDTH: Pixels = px(220.);
 const PREVIEW_BAR: Pixels = px(12.);
+const PREVIEW_HANDLE_LENGTH: Pixels = px(68.);
+const PREVIEW_HANDLE_THICKNESS: Pixels = px(22.);
 
 impl PreviewState {
     fn resized(
@@ -869,13 +871,14 @@ impl Deck {
             )
         });
         let preview_position = Rc::new(Cell::new(self.settings.preview_position));
+        let handle_opacity = self.preview_handle_opacity.clone();
         let language = Rc::new(Cell::new(self.settings.language));
         let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
         #[cfg(target_os = "macos")]
         let integration = Rc::new(integration::Integration::load(self.changing_defaults));
         let error = Rc::new(RefCell::new(String::new()));
         let owner = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let draft = language.clone();
             let languages = row()
                 .justify_between()
@@ -912,6 +915,23 @@ impl Deck {
                             draft.set(positions[*index]);
                             window.refresh();
                         }),
+                );
+            let percent = handle_opacity.read(cx).value().start();
+            let opacity = row()
+                .gap(px(12.))
+                .child(
+                    text(t!("settings.handle_opacity"), 13., colors.ink)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(opacity_slider(
+                    &handle_opacity,
+                    t!("settings.handle_opacity").into(),
+                    cx,
+                ))
+                .child(
+                    text(format!("{percent:.0}%"), 12., colors.ink)
+                        .w(px(36.))
+                        .text_right(),
                 );
             let reset = |id: &'static str, field: &Entity<InputState>, value: String| {
                 let field = field.clone();
@@ -1006,6 +1026,7 @@ impl Deck {
             let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
             let theme_editor = theme_editor.clone();
             let threads = threads.clone();
+            let restore_owner = owner.clone();
             let dialog = dialog
                 .confirm()
                 .width(px(510.))
@@ -1013,6 +1034,7 @@ impl Deck {
                 .child(theme_editor.clone())
                 .child(languages)
                 .child(preview)
+                .child(opacity)
                 .child(field)
                 .child(search)
                 .child(sections);
@@ -1025,6 +1047,13 @@ impl Deck {
                 })
                 .ok_text(t!("dialog.save"))
                 .cancel_text(t!("dialog.cancel"))
+                .on_close(move |_, window, cx| {
+                    // End the live preview with the saved value, including on cancel.
+                    let deck = restore_owner.read(cx);
+                    let saved = deck.settings.preview_handle_opacity.percent();
+                    let slider = deck.preview_handle_opacity.clone();
+                    slider.update(cx, |state, cx| state.set_value(saved, window, cx));
+                })
                 .on_ok(move |_, window, cx| {
                     let value = input.read(cx).value();
                     let Some(search_threads) = threads
@@ -1051,6 +1080,10 @@ impl Deck {
                             disabled: disabled.borrow().clone(),
                             language: language.get(),
                             preview_position: preview_position.get(),
+                            preview_handle_opacity: PreviewHandleOpacity::new(
+                                deck.preview_handle_opacity.read(cx).value().start().round() as u8,
+                            )
+                            .unwrap_or_default(),
                             search_threads,
                             appearance,
                         })?;
@@ -1522,22 +1555,12 @@ impl Deck {
             .role(Role::Button)
             .focusable()
             .aria_expanded(preview.expanded)
-            .map(|s| match position {
-                PreviewPosition::Bottom => s
-                    .h(PREVIEW_BAR)
-                    .w_full()
-                    .border_t_1()
-                    .cursor(CursorStyle::ResizeUpDown),
-                PreviewPosition::Right => s
-                    .w(PREVIEW_BAR)
-                    .h_full()
-                    .border_l_1()
-                    .cursor(CursorStyle::ResizeLeftRight),
-            })
             .flex_shrink_0()
             .justify_center()
-            .border_color(colors.line)
-            .hover(|s| s.bg(colors.strip))
+            .cursor(match position {
+                PreviewPosition::Bottom => CursorStyle::ResizeUpDown,
+                PreviewPosition::Right => CursorStyle::ResizeLeftRight,
+            })
             .aria_label(if preview.expanded {
                 t!("preview.collapse")
             } else {
@@ -1550,7 +1573,7 @@ impl Deck {
                     (PreviewPosition::Right, false) => "chevron-left",
                     (PreviewPosition::Right, true) => "chevron-right",
                 },
-                12.,
+                if preview.expanded { 12. } else { 16. },
                 colors.secondary,
             ))
             .on_drag(ResizePreview(p), move |_, _, window, cx| {
@@ -1569,25 +1592,60 @@ impl Deck {
                     cx,
                 );
             }));
+        if !preview.expanded {
+            // Only the handle intercepts clicks. The rest of the list stays interactive.
+            let opacity = self.preview_handle_opacity.read(cx).value().start() / 100.;
+            let handle = bar
+                .block_mouse_except_scroll()
+                .rounded_full()
+                .bg(colors.strip.opacity(opacity))
+                .border_1()
+                .border_color(colors.line)
+                .shadow_sm()
+                .hover(|s| {
+                    s.bg(colors.selection)
+                        .border_color(colors.accent.opacity(0.6))
+                })
+                .focus(|s| s.bg(colors.selection))
+                .focus_visible(|s| s.border_color(colors.accent));
+            let overlay = column().absolute();
+            return match position {
+                PreviewPosition::Bottom => overlay
+                    .bottom(px(6.))
+                    .left_0()
+                    .w_full()
+                    .items_center()
+                    .child(handle.w(PREVIEW_HANDLE_LENGTH).h(PREVIEW_HANDLE_THICKNESS)),
+                PreviewPosition::Right => overlay
+                    .right(px(12.))
+                    .top_0()
+                    .h_full()
+                    .justify_center()
+                    .child(handle.w(PREVIEW_HANDLE_THICKNESS).h(PREVIEW_HANDLE_LENGTH)),
+            };
+        }
+
+        let bar = bar.border_color(colors.line).hover(|s| s.bg(colors.strip));
         column()
             .bg(colors.rail)
             .map(|s| match position {
-                PreviewPosition::Bottom => match (preview.expanded, preview.height) {
-                    (false, _) => s.h(PREVIEW_BAR).flex_shrink_0(),
-                    (true, Some(h)) => s.h(h).min_h(MIN_OPEN_PREVIEW),
-                    (true, None) => s.h(relative(0.38)).max_h(px(210.)).min_h(MIN_OPEN_PREVIEW),
-                },
-                PreviewPosition::Right => {
-                    let s = s.flex_row();
-                    match (preview.expanded, preview.width) {
-                        (false, _) => s.w(PREVIEW_BAR).flex_shrink_0(),
-                        (true, Some(w)) => s.w(w).min_w(MIN_OPEN_PREVIEW),
-                        (true, None) => s.w(relative(0.38)).max_w(px(420.)).min_w(MIN_OPEN_PREVIEW),
-                    }
-                }
+                PreviewPosition::Bottom => s
+                    .min_h(MIN_OPEN_PREVIEW)
+                    .map(|s| match preview.height {
+                        Some(h) => s.h(h),
+                        None => s.h(relative(0.38)).max_h(px(210.)),
+                    })
+                    .child(bar.h(PREVIEW_BAR).w_full().border_t_1()),
+                PreviewPosition::Right => s
+                    .flex_row()
+                    .min_w(MIN_OPEN_PREVIEW)
+                    .map(|s| match preview.width {
+                        Some(w) => s.w(w),
+                        None => s.w(relative(0.38)).max_w(px(420.)),
+                    })
+                    .child(bar.w(PREVIEW_BAR).h_full().border_l_1()),
             })
-            .child(bar)
-            .when(preview.expanded, |s| s.child(self.preview_contents(tab)))
+            .child(self.preview_contents(tab))
     }
 
     fn tab_menu(
@@ -2126,6 +2184,7 @@ impl Deck {
             .when(!right, |s| s.child(self.column_headers(p, tab, cx)))
             .child(
                 column()
+                    .relative()
                     .flex_1()
                     .when(right, |s| s.flex_row())
                     .child(list)

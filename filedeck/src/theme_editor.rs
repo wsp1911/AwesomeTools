@@ -26,6 +26,32 @@ pub struct ThemeEditor {
     folder_name: String,
 }
 
+pub(crate) fn opacity_slider(state: &Entity<SliderState>, label: SharedString, cx: &App) -> Div {
+    let slider_state = state.clone();
+    div()
+        .flex_1()
+        // A fast drag may end before the slider receives its first drag move.
+        .capture_any_mouse_up(move |event: &MouseUpEvent, window, cx| {
+            if event.button == MouseButton::Left && cx.has_active_drag() {
+                slider_state.update(cx, |slider, cx| {
+                    slider.update_value_by_position(
+                        Axis::Horizontal,
+                        event.position,
+                        false,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        })
+        .child(
+            Slider::new(state)
+                .bg(cx.theme().primary)
+                .text_color(cx.theme().background)
+                .accessibility_label(label),
+        )
+}
+
 impl ThemeEditor {
     pub fn new(
         draft: Appearance,
@@ -93,31 +119,6 @@ impl ThemeEditor {
             });
         })
         .detach();
-    }
-
-    fn opacity_slider(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex_1()
-            // A fast drag may end before the slider receives its first drag move.
-            .capture_any_mouse_up(cx.listener(|editor, event: &MouseUpEvent, window, cx| {
-                if event.button == MouseButton::Left && cx.has_active_drag() {
-                    editor.opacity.update(cx, |slider, cx| {
-                        slider.update_value_by_position(
-                            Axis::Horizontal,
-                            event.position,
-                            false,
-                            window,
-                            cx,
-                        );
-                    });
-                }
-            }))
-            .child(
-                Slider::new(&self.opacity)
-                    .bg(cx.theme().primary)
-                    .text_color(cx.theme().background)
-                    .accessibility_label(t!("theme.opacity")),
-            )
     }
 
     fn opacity(&self, cx: &App) -> u8 {
@@ -261,7 +262,11 @@ impl Render for ThemeEditor {
                 Some(Ok(_)) => row()
                     .gap(px(12.))
                     .child(text(t!("theme.opacity"), 12., muted))
-                    .child(self.opacity_slider(cx))
+                    .child(opacity_slider(
+                        &self.opacity,
+                        t!("theme.opacity").into(),
+                        cx,
+                    ))
                     .child(
                         text(format!("{opacity}%"), 12., ink)
                             .w(px(34.))

@@ -58,6 +58,9 @@ settings:
   preview_position:
     zh-CN: "预览位置"
     en: "Preview position"
+  handle_opacity:
+    zh-CN: "预览把手背景不透明度"
+    en: "Preview handle background opacity"
   preview_bottom:
     zh-CN: "面板底部"
     en: "Bottom"

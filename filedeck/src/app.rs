@@ -16,6 +16,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         input::{Input, InputState},
+        slider::SliderState,
     },
     *,
 };
@@ -213,6 +214,7 @@ pub struct Deck {
     pub drives: Vec<Drive>,
     pub notice: String,
     pub settings: Settings,
+    pub preview_handle_opacity: Entity<SliderState>,
     #[cfg(not(windows))]
     pub changing_defaults: bool,
     pub wallpaper: Option<Entity<Wallpaper>>,
@@ -290,6 +292,9 @@ impl Deck {
                 None,
                 cx,
             ),
+            preview_handle_opacity: cx.new(|_| {
+                SliderState::new().default_value(settings.preview_handle_opacity.percent())
+            }),
             settings,
             #[cfg(not(windows))]
             changing_defaults: false,

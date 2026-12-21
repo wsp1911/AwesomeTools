@@ -37,6 +37,7 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
     Ok(())
 }
 
+const PREVIEW_HANDLE_OPACITY: &str = "previewHandleOpacity";
 const PREVIEW_POSITION: &str = "previewPosition";
 const SEARCH_THREADS: &str = "searchThreads";
 const NEW_TAB_PATH: &str = "newTabPath";
@@ -116,8 +117,28 @@ pub enum PreviewPosition {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PreviewHandleOpacity(u8);
+
+impl PreviewHandleOpacity {
+    pub fn new(percent: u8) -> Option<Self> {
+        (percent <= 100).then_some(Self(percent))
+    }
+
+    pub fn percent(self) -> f32 {
+        f32::from(self.0)
+    }
+}
+
+impl Default for PreviewHandleOpacity {
+    fn default() -> Self {
+        Self(35)
+    }
+}
+
 #[derive(Default)]
 pub struct Settings {
+    pub preview_handle_opacity: PreviewHandleOpacity,
     pub preview_position: PreviewPosition,
     pub language: Language,
     pub appearance: Appearance,
@@ -162,6 +183,11 @@ impl Settings {
             .get(PREVIEW_POSITION)
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
+        let preview_handle_opacity = overrides
+            .get(PREVIEW_HANDLE_OPACITY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(PreviewHandleOpacity::new)
+            .unwrap_or_default();
         let search_threads = overrides
             .get(SEARCH_THREADS)
             .and_then(Value::as_u64)
@@ -200,6 +226,7 @@ impl Settings {
             appearance,
             language,
             preview_position,
+            preview_handle_opacity,
             new_tab_path,
             search_threads,
             disabled,
@@ -255,6 +282,12 @@ impl Settings {
             PREVIEW_POSITION,
             &self.preview_position,
             &draft.preview_position,
+        )?;
+        update_override(
+            &mut overrides,
+            PREVIEW_HANDLE_OPACITY,
+            &self.preview_handle_opacity,
+            &draft.preview_handle_opacity,
         )?;
         update_override(&mut overrides, "language", &self.language, &draft.language)?;
         if draft.language == Language::default()
@@ -335,6 +368,44 @@ mod tests {
             Settings::from_overrides(&invalid).unwrap().preview_position,
             PreviewPosition::Bottom
         );
+    }
+
+    #[test]
+    fn preview_handle_opacity_round_trips_and_defaults_to_35() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        assert_eq!(settings.preview_handle_opacity.percent(), 35.);
+        for percent in [0, 72, 100, 35] {
+            let opacity = PreviewHandleOpacity::new(percent).unwrap();
+            settings
+                .save_at(
+                    &file,
+                    Settings {
+                        preview_handle_opacity: opacity,
+                        ..Settings::default()
+                    },
+                    Some(dir.path()),
+                )
+                .unwrap();
+            let stored = read(&file).unwrap();
+            assert_eq!(
+                Settings::from_overrides(&stored)
+                    .unwrap()
+                    .preview_handle_opacity,
+                opacity
+            );
+            assert_eq!(file.exists(), percent != 35);
+        }
+
+        let mut stored = Map::new();
+        stored.insert(PREVIEW_POSITION.into(), Value::from("right"));
+        for invalid in [Value::from(-1), Value::from(101), Value::from("50")] {
+            stored.insert(PREVIEW_HANDLE_OPACITY.into(), invalid);
+            let loaded = Settings::from_overrides(&stored).unwrap();
+            assert_eq!(loaded.preview_handle_opacity.percent(), 35.);
+            assert_eq!(loaded.preview_position, PreviewPosition::Right);
+        }
     }
 
     #[test]
