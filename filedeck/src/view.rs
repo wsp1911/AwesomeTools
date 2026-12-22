@@ -1700,43 +1700,54 @@ impl Deck {
                 .into_any_element();
         }
         let owner = cx.entity();
-        // Scroll one blank row past the last entry for the pane's folder menu.
         let columns = tab.columns();
-        let row_count = tab.entries.len().div_ceil(columns) + 1;
+        let row_count = tab.entries.len().div_ceil(columns);
+        let row_height = tab.view.row_height();
         uniform_list(("files", tab.id), row_count, move |range, window, cx| {
             owner.update(cx, |d, cx| {
                 let tab = d.panes[p].tab();
-                range
-                    .map(|line| {
+                let render_row =
+                    |line: usize| {
                         let start = line * columns;
-                        if start >= tab.entries.len() {
-                            return div().w_full().h(tab.view.row_height()).into_any_element();
-                        }
                         if tab.view.mode == ViewMode::List {
                             return div()
                                 .w_full()
                                 .pl(FileView::GUTTER)
-                                .child(d.item(p, start, tab, window, cx))
-                                .into_any_element();
+                                .child(d.item(p, start, tab, window, cx));
                         }
                         let end = (start + columns).min(tab.entries.len());
-                        row()
-                            .w_full()
-                            .px(FileView::GUTTER)
-                            .h(tab.view.row_height())
-                            .children((start..end).map(|i| {
+                        row().w_full().px(FileView::GUTTER).h(row_height).children(
+                            (start..end).map(|i| {
                                 div()
                                     .w(relative(1. / columns as f32))
                                     .min_w_0()
                                     .px(FileView::CELL_PADDING)
                                     .child(d.item(p, i, tab, window, cx))
-                            }))
-                            .into_any_element()
+                            }),
+                        )
+                    };
+                // GPUI excludes bottom padding from the visible range. Let the next
+                // row paint into that space until we reach the end of the directory.
+                let next = range.end;
+                range
+                    .map(|line| {
+                        let row = render_row(line);
+                        if line + 1 == next && next < row_count {
+                            div()
+                                .w_full()
+                                .h(row_height)
+                                .child(row)
+                                .child(render_row(next))
+                        } else {
+                            row
+                        }
                     })
                     .collect::<Vec<_>>()
             })
         })
         .track_scroll(&tab.scroll)
+        // Keep room for the folder menu without scaling it with the icons.
+        .pb(row_height.min(FileView::LIST_ROW))
         .size_full()
         .into_any_element()
     }
