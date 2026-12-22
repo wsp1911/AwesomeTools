@@ -207,18 +207,19 @@ impl Changes {
     }
 
     fn reload(&self, tab: &mut Tab) -> Option<Load> {
-        if let Some(parent) = tab
-            .path
+        let super::Location::Path(path) = &mut tab.location else {
+            return None;
+        };
+        if let Some(parent) = path
             .ancestors()
             .find(|path| self.deleted.contains(*path))
             .and_then(Path::parent)
         {
-            tab.path = parent.to_owned();
+            *path = parent.to_owned();
             tab.scroll = UniformListScrollHandle::new();
             return Some(Load::Read);
         }
-        (self.rebase(&mut tab.path) || self.directories.contains(&tab.path))
-            .then_some(Load::Restore)
+        (self.rebase(path) || self.directories.contains(path)).then_some(Load::Restore)
     }
 
     fn apply(self, deck: &mut Deck, cx: &mut Context<Deck>) {
@@ -245,7 +246,7 @@ impl Changes {
             .filter_map(|tab| {
                 let mode = self.reload(tab)?;
                 if matches!(mode, Load::Read)
-                    && let Some(view) = deck.folder_views.get(&tab.path)
+                    && let Some(view) = deck.folder_views.get(tab.location.folder()?)
                 {
                     tab.view = *view;
                 }
@@ -329,7 +330,9 @@ impl Deck {
 
     pub fn paste(&mut self, p: usize, cx: &mut Context<Self>) {
         self.focused = p;
-        self.paste_into(self.panes[p].tab().path.clone(), cx);
+        if let Some(path) = self.panes[p].tab().location.folder() {
+            self.paste_into(path.to_owned(), cx);
+        }
     }
 
     pub fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
@@ -486,7 +489,7 @@ mod tests {
         assert_eq!(changes.moved.len(), 1);
         let mut tab = Tab::new(1, left.join("folder/nested"));
         assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
-        assert_eq!(tab.path, right.join("folder/nested"));
+        assert_eq!(tab.location.folder().unwrap(), right.join("folder/nested"));
         assert!(!changes.rebase(&mut left.join("a")));
         clipboard.update_cut(&changes);
         let (retry, action) = clipboard
@@ -565,7 +568,7 @@ mod tests {
         let mut removed = Tab::new(1, "left/removed/sub".into());
         let mut kept = Tab::new(2, "left/kept".into());
         assert!(matches!(changes.reload(&mut removed), Some(Load::Read)));
-        assert_eq!(removed.path, Path::new("left"));
+        assert_eq!(removed.location.folder(), Some(Path::new("left")));
         assert!(changes.reload(&mut kept).is_none());
     }
 }

@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod computer;
 #[cfg(not(windows))]
 mod file_default;
 mod file_gestures;
@@ -9,8 +11,8 @@ mod settings;
 
 use crate::{
     app::{
-        ClipboardAction, CloseTabs, Deck, Edit, FileView, IconSize, Layout, PreviewState, Select,
-        Tab, ViewMode, can_move_to,
+        ClipboardAction, CloseTabs, Deck, Edit, FileView, IconSize, Layout, Location, PreviewState,
+        Select, Tab, ViewMode, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
@@ -467,6 +469,7 @@ impl Deck {
             ))
             .child(
                 group_button("add-group", t!("sidebar.add_to_group"))
+                    .disabled(self.panes[self.focused].tab().location.folder().is_none())
                     .ghost()
                     .on_click(cx.listener(move |deck, _, _, cx| deck.pin(Some(index), cx))),
             );
@@ -718,6 +721,7 @@ impl Deck {
                 .group("pin-heading")
                 .child(
                     group_button("pin", t!("sidebar.pin"))
+                        .disabled(self.panes[self.focused].tab().location.folder().is_none())
                         .ghost()
                         .opacity(0.)
                         .group_hover("pin-heading", |s| s.opacity(1.))
@@ -738,6 +742,7 @@ impl Deck {
         }
         side = side.child(
             group_button("group", t!("sidebar.new_group"))
+                .disabled(self.panes[self.focused].tab().location.folder().is_none())
                 .outline()
                 .invisible()
                 .group_hover("sidebar-content", |s| s.visible())
@@ -1387,8 +1392,10 @@ impl Deck {
                     }),
             );
         }
-        let path = tab.path.clone();
-        Self::folder_menu(owner, p, &path, menu.separator(), window, cx)
+        match tab.location.folder().map(Path::to_owned) {
+            Some(path) => Self::folder_menu(owner, p, &path, menu.separator(), window, cx),
+            None => menu,
+        }
     }
 
     fn folder_menu(
@@ -1421,12 +1428,12 @@ impl Deck {
             .item(target.item(
                 t!("menu.new_file"),
                 IconName::FilePlus,
-                move |d, path, w, cx| d.prompt_in(p, Edit::File, path, w, cx),
+                move |d, path, w, cx| d.prompt_in(p, Edit::File, Location::Path(path), w, cx),
             ))
             .item(target.item(
                 t!("menu.new_folder"),
                 IconName::FolderPlus,
-                move |d, path, w, cx| d.prompt_in(p, Edit::Folder, path, w, cx),
+                move |d, path, w, cx| d.prompt_in(p, Edit::Folder, Location::Path(path), w, cx),
             ))
             .item(
                 target
@@ -1435,7 +1442,7 @@ impl Deck {
                         IconName::FolderPen,
                         move |d, path, w, cx| {
                             if let Some(parent) = path.parent().map(|dir| dir.to_owned()) {
-                                d.prompt_in(p, Edit::Rename(path), parent, w, cx);
+                                d.prompt_in(p, Edit::Rename(path), Location::Path(parent), w, cx);
                             }
                         },
                     )
@@ -1446,8 +1453,51 @@ impl Deck {
 
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
-        let ancestors: Vec<_> = tab
-            .path
+        let folder = tab.location.folder();
+        let address = row()
+            .id(("address", p))
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .pr(px(6.))
+            .cursor_text()
+            .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)))
+            .when(!cfg!(windows), |s| {
+                s.child(div().mr(px(4.)).child(glyph("route", 13., colors.muted)))
+            })
+            .when(cfg!(windows), |s| {
+                // Keep the same footprint when This PC changes from the current location to a link.
+                let computer = row()
+                    .id(("computer", p))
+                    .flex_shrink_0()
+                    .h_full()
+                    .gap(px(4.))
+                    .px(px(3.))
+                    .text_size(px(12.))
+                    .text_color(colors.ink)
+                    .whitespace_nowrap()
+                    .child(glyph("monitor", 13., colors.muted))
+                    .child(t!("computer.title").into_owned())
+                    .when(folder.is_some(), |link| {
+                        link.role(Role::Link)
+                            .aria_label(t!("computer.title"))
+                            .cursor_pointer()
+                            .text_color(colors.secondary)
+                            .hover(|s| s.bg(colors.rail).text_color(colors.accent))
+                            .on_click(cx.listener(move |deck, _, _, cx| {
+                                cx.stop_propagation();
+                                deck.go_to(p, Location::Computer, cx);
+                            }))
+                    });
+                s.child(computer).when(folder.is_some(), |s| {
+                    s.child(glyph("chevron-right", 10., colors.muted))
+                })
+            });
+        let Some(folder) = folder else {
+            return address;
+        };
+        let ancestors: Vec<_> = folder
             .ancestors()
             .skip(1)
             .filter(|path| !path.as_os_str().is_empty())
@@ -1485,16 +1535,9 @@ impl Deck {
                 .child(glyph("chevron-right", 10., colors.muted));
         }
         let scroll = tab.address_scroll.clone();
-        let path = tab.path.clone();
+        let path = folder.to_owned();
         let tab_id = tab.id;
-        row()
-            .id(("address", p))
-            .relative()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .pr(px(6.))
-            .cursor_text()
+        address
             // Run before the scroll area lays out its visible children. Wheel scrolling
             // stays under the user's control until the address or available width changes.
             .child(
@@ -1516,22 +1559,27 @@ impl Deck {
                 .inset_0()
                 .size_full(),
             )
-            .child(div().mr(px(4.)).child(glyph("route", 13., colors.muted)))
             .child(
-                parents
-                    .relative()
-                    .overflow_x_scroll()
-                    .track_scroll(&tab.address_scroll)
-                    .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        parents
+                            .relative()
+                            .overflow_x_scroll()
+                            .track_scroll(&tab.address_scroll)
+                            .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
+                    )
+                    .child(
+                        text(files::label(folder), 12., colors.ink)
+                            .text_ellipsis_start()
+                            .px(px(3.))
+                            .max_w(relative(0.6))
+                            .flex_shrink_0(),
+                    ),
             )
-            .child(
-                text(files::label(&tab.path), 12., colors.ink)
-                    .text_ellipsis_start()
-                    .px(px(3.))
-                    .max_w(relative(0.6))
-                    .flex_shrink_0(),
-            )
-            .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)))
     }
 
     fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
@@ -1553,14 +1601,18 @@ impl Deck {
             .track_scroll(&pane.tab_scroll)
             .children(pane.tabs.iter().enumerate().map(|(index, t)| {
                 let selected = index == current;
-                let name = files::label(&t.path);
+                let name = t.location.label();
                 let content = row()
                     .absolute()
                     .inset_0()
                     .size_full()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(glyph("folder", 14., colors.folder))
+                    .child(if t.location == Location::Computer {
+                        glyph("monitor", 14., colors.accent)
+                    } else {
+                        glyph("folder", 14., colors.folder)
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1755,8 +1807,66 @@ impl Deck {
     fn pane(&self, p: usize, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let tab = self.panes[p].tab();
+        let pane = column()
+            .id(("pane", p))
+            .size_full()
+            .overflow_hidden()
+            .can_drop(move |value, _, _| {
+                value
+                    .downcast_ref::<DraggedTab>()
+                    .is_some_and(|drag| drag.pane != p)
+            })
+            .drag_over::<DraggedTab>(move |s, _, _, _| s.border_2().border_color(colors.accent))
+            .on_drop(cx.listener(move |deck, drag: &DraggedTab, w, cx| {
+                deck.move_tab(drag.pane, p, drag.id, cx);
+                deck.focus.focus(w, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |d, _, w, cx| {
+                    d.focused = p;
+                    d.focus.focus(w, cx);
+                    cx.notify();
+                }),
+            )
+            .child(self.tab_strip(p, cx))
+            .child(
+                row()
+                    .h(px(31.))
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .bg(colors.strip)
+                    .child(
+                        tool(("up", p), "arrow-up", t!("folder.parent"))
+                            .accessibility_label(t!("folder.parent"))
+                            .disabled(tab.location.parent().is_none())
+                            .on_click(cx.listener(move |d, _, _, cx| d.go_up(p, cx))),
+                    )
+                    .child(self.address(p, tab, cx))
+                    .when(tab.location.folder().is_some(), |s| {
+                        s.child(self.view_buttons(p, tab.view, cx))
+                    })
+                    .child(
+                        tool(
+                            ("refresh", p),
+                            "refresh-cw",
+                            if tab.location == Location::Computer {
+                                t!("sidebar.refresh_drives")
+                            } else {
+                                t!("folder.refresh")
+                            },
+                        )
+                        .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
+                    ),
+            );
+        let Some(path) = tab.location.folder() else {
+            #[cfg(windows)]
+            return pane.child(self.computer_view(p, tab, cx));
+            #[cfg(not(windows))]
+            return pane;
+        };
         let owner = cx.entity();
-        let parent = tab.path.parent().map(|it| it.to_owned());
         let area = Rc::new(Cell::new(Bounds::default()));
         let right = self.settings.preview_position == PreviewPosition::Right;
         let measure = cx.weak_entity();
@@ -1768,7 +1878,7 @@ impl Deck {
             .min_h(MIN_LIST_HEIGHT)
             .overflow_hidden()
             .when(!tab.loading && tab.error.is_none(), |list| {
-                self.file_drop_target(list, &tab.path, colors.accent.opacity(0.08), cx)
+                self.file_drop_target(list, path, colors.accent.opacity(0.08), cx)
             })
             .child(self.file_list(p, tab, cx))
             .child(self.file_gestures(p, tab, cx))
@@ -1805,7 +1915,14 @@ impl Deck {
                 }),
             )
             .context_menu(move |menu, window, cx| {
-                let path = owner.read(cx).panes[p].tab().path.clone();
+                let Some(path) = owner.read(cx).panes[p]
+                    .tab()
+                    .location
+                    .folder()
+                    .map(Path::to_owned)
+                else {
+                    return menu;
+                };
                 let picker = owner.clone();
                 let menu = menu
                     .submenu_with_icon(
@@ -1825,53 +1942,7 @@ impl Deck {
                 s.min_w(MIN_LIST_WIDTH).child(self.file_headers(p, tab, cx))
             })
             .child(list);
-        column()
-            .id(("pane", p))
-            .size_full()
-            .overflow_hidden()
-            .can_drop(move |value, _, _| {
-                value
-                    .downcast_ref::<DraggedTab>()
-                    .is_some_and(|drag| drag.pane != p)
-            })
-            .drag_over::<DraggedTab>(move |s, _, _, _| s.border_2().border_color(colors.accent))
-            .on_drop(cx.listener(move |deck, drag: &DraggedTab, w, cx| {
-                deck.move_tab(drag.pane, p, drag.id, cx);
-                deck.focus.focus(w, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |d, _, w, cx| {
-                    d.focused = p;
-                    d.focus.focus(w, cx);
-                    cx.notify();
-                }),
-            )
-            .child(self.tab_strip(p, cx))
-            .child(
-                row()
-                    .h(px(31.))
-                    .flex_shrink_0()
-                    .px(px(6.))
-                    .gap(px(5.))
-                    .bg(colors.strip)
-                    .child(
-                        tool(("up", p), "arrow-up", t!("folder.parent")).on_click(cx.listener(
-                            move |d, _, _, cx| {
-                                if let Some(path) = &parent {
-                                    d.navigate(p, path.clone(), cx);
-                                }
-                            },
-                        )),
-                    )
-                    .child(self.address(p, tab, cx))
-                    .child(self.view_buttons(p, tab.view, cx))
-                    .child(
-                        tool(("refresh", p), "refresh-cw", t!("folder.refresh"))
-                            .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
-                    ),
-            )
-            .when(!right, |s| s.child(self.file_headers(p, tab, cx)))
+        pane.when(!right, |s| s.child(self.file_headers(p, tab, cx)))
             .child(
                 column()
                     .relative()
@@ -1985,6 +2056,17 @@ impl Deck {
         match (primary, k.key.as_str()) {
             (false, "escape") if tab.marquee.is_some() => self.end_marquee(p, true, cx),
             (false, "escape") if cx.stop_active_drag(window) => {}
+            (true, "t") => self.new_tab(p, cx),
+            (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
+            (true, "l") => self.prompt(p, Edit::Path, window, cx),
+            (false, "f5") => self.refresh(p, cx),
+            #[cfg(windows)]
+            (false, key) if tab.location == Location::Computer => {
+                if !self.drive_key(p, key, cx) {
+                    return;
+                }
+            }
+            (_, _) if tab.location == Location::Computer => return,
             (true, "1" | "2" | "3") => {
                 let mode = match k.key.as_str() {
                     "1" => ViewMode::Icons,
@@ -2008,9 +2090,6 @@ impl Deck {
                     cx,
                 );
             }
-            (true, "t") => self.new_tab(p, cx),
-            (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
-            (true, "l") => self.prompt(p, Edit::Path, window, cx),
             (true, "v") => self.paste(p, cx),
             (true, "a") => self.select(p, Select::All, cx),
             (true, "c" | "x") => {
@@ -2036,12 +2115,7 @@ impl Deck {
                     self.activate(p, e.path.clone(), e.dir, cx);
                 }
             }
-            (false, "backspace") => {
-                if let Some(path) = tab.path.parent() {
-                    self.navigate(p, path.to_owned(), cx);
-                }
-            }
-            (false, "f5") => self.refresh(p, cx),
+            (false, "backspace") => self.go_up(p, cx),
             (false, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
                 if !tab.loading =>
             {

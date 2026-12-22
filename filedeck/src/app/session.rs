@@ -1,4 +1,4 @@
-use super::{Deck, FileView, Layout, Pane, PreviewState, Rows, Tab};
+use super::{Deck, FileView, Layout, Location, Pane, PreviewState, Rows, Tab};
 use crate::{
     config,
     files::{Entry, Sort},
@@ -71,7 +71,8 @@ struct SavedPane {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct SavedTab {
-    path: PathBuf,
+    #[serde(flatten)]
+    location: Location,
     #[serde(default)]
     sort: Sort,
     #[serde(default)]
@@ -161,14 +162,14 @@ impl SavedPane {
         };
         for (index, tab) in pane.tabs.iter().enumerate() {
             // One path that JSON cannot represent must not prevent saving the other panes.
-            if tab.path.to_str().is_none() {
+            if tab.location.folder().is_some_and(|p| p.to_str().is_none()) {
                 continue;
             }
             if index <= pane.active {
                 saved.active = saved.tabs.len();
             }
             saved.tabs.push(SavedTab {
-                path: tab.path.clone(),
+                location: tab.location.clone(),
                 sort: tab.sort,
                 view: tab.view,
                 selection: Selection::capture(tab),
@@ -210,22 +211,24 @@ impl Session {
         self.sidebar_width = self.sidebar_width.max(MIN_SIDEBAR_WIDTH);
         self.splits.retain(|_, ratio| *ratio > 0. && *ratio < 1.);
         let mut next_id = 0;
-        let mut fresh = |path| {
+        let mut fresh = |location| {
             next_id += 1;
-            Tab::new(next_id, path)
+            Tab::at(next_id, location)
         };
         let mut panes = Vec::new();
         for (p, saved) in self.panes.drain(..).enumerate() {
             let mut tabs = Vec::new();
             let mut active = 0;
             for (i, tab) in saved.tabs.into_iter().enumerate() {
-                if !tab.path.is_absolute() {
-                    continue;
+                match &tab.location {
+                    Location::Path(path) if !path.is_absolute() => continue,
+                    Location::Computer if !cfg!(windows) => continue,
+                    _ => {}
                 }
                 if i <= saved.active {
                     active = tabs.len();
                 }
-                let mut restored = fresh(tab.path);
+                let mut restored = fresh(tab.location);
                 restored.sort = tab.sort;
                 restored.view = tab.view;
                 restored.record_visit = false;
@@ -238,7 +241,7 @@ impl Session {
                 } else {
                     new_tab
                 };
-                let mut tab = fresh(path.to_owned());
+                let mut tab = fresh(Location::Path(path.to_owned()));
                 tab.view = self.folder_views.get(path).copied().unwrap_or_default();
                 tabs.push(tab);
             }
@@ -266,12 +269,13 @@ impl Session {
             self.focused = 0;
             let first = &mut panes[0];
             first.active = first.find_tab(&path).unwrap_or_else(|| {
-                let mut tab = fresh(path);
-                tab.view = self
+                let view = self
                     .folder_views
-                    .get(&tab.path)
+                    .get(&path)
                     .copied()
                     .unwrap_or(first.tab().view);
+                let mut tab = fresh(Location::Path(path));
+                tab.view = view;
                 first.tabs.push(tab);
                 first.tabs.len() - 1
             });
@@ -340,6 +344,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[cfg(windows)]
+    fn this_pc_round_trips_alongside_folder_tabs_without_a_fake_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut session: Session = serde_json::from_value(json!({
+            "layout": "single",
+            "panes": [{"active":1,"tabs":[{"path":cwd},{"computer":null}]}]
+        }))
+        .unwrap();
+        let (panes, _, _) = session.restore_panes(cwd.into(), None, cwd);
+        assert_eq!(panes[0].tab().location, Location::Computer);
+        assert_eq!(panes[0].find_tab(cwd), Some(0));
+        let saved = SavedPane::capture(&panes[0]);
+        let encoded = serde_json::to_value(&saved).unwrap();
+        assert!(encoded["tabs"][1].get("path").is_none());
+        let restored: SavedPane = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, saved);
+    }
+
+    #[test]
     fn first_launch_uses_startup_and_new_tab_paths() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -348,8 +372,8 @@ mod tests {
         let (panes, next_id, reveal) = session.restore_panes(cwd.into(), None, &home);
         assert_eq!(session.layout, Layout::Side);
         assert_eq!(panes.len(), 2);
-        assert_eq!(panes[0].tab().path, cwd);
-        assert_eq!(panes[1].tab().path, home);
+        assert_eq!(panes[0].tab().location.folder(), Some(cwd));
+        assert_eq!(panes[1].tab().location.folder(), Some(home.as_path()));
         assert!(panes.iter().all(|p| p.tab().record_visit));
         assert_eq!(next_id, 2);
         assert_eq!(reveal, None);
@@ -367,7 +391,7 @@ mod tests {
         session.folder_views.insert(path.clone(), remembered);
         session.panes.push(SavedPane {
             tabs: vec![SavedTab {
-                path: dir.path().into(),
+                location: Location::Path(dir.path().into()),
                 view: FileView::default(),
                 sort: Sort::default(),
                 selection: Selection::default(),
@@ -455,7 +479,7 @@ mod tests {
             let (panes, _, reveal) = session.restore_panes(cwd.into(), start, cwd);
             assert_eq!(session.focused, 0);
             assert_eq!(panes[0].tabs.len(), count);
-            assert_eq!(panes[0].tab().path, target);
+            assert_eq!(panes[0].tab().location.folder(), Some(target.as_path()));
             assert_eq!(
                 panes[0].tab().view.mode,
                 if count == 2 {
@@ -464,7 +488,7 @@ mod tests {
                     ViewMode::Icons
                 }
             );
-            assert_eq!(panes[0].tabs[1].path, cwd.join("b"));
+            assert_eq!(panes[0].tabs[1].location, Location::Path(cwd.join("b")));
             assert_eq!(reveal, Some("main.rs".into()));
         }
     }
@@ -484,9 +508,9 @@ mod tests {
         .unwrap();
         let (panes, _, _) = session.restore_panes(cwd.into(), None, cwd);
         assert_eq!(panes.len(), 4);
-        assert_eq!(panes[0].tab().path, cwd.join("last"));
+        assert_eq!(panes[0].tab().location, Location::Path(cwd.join("last")));
         assert!(!panes[0].preview.expanded);
-        assert_eq!(panes[1].tab().path, cwd);
+        assert_eq!(panes[1].tab().location.folder(), Some(cwd));
         assert_eq!(session.focused, 0);
         assert_eq!(session.sidebar_width, MIN_SIDEBAR_WIDTH);
         assert!(session.splits.is_empty());

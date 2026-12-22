@@ -177,7 +177,9 @@ impl Deck {
         tab.marquee = None;
         tab.wheel_delta = px(0.);
         tab.reflow(view, tab.list_width);
-        if let Some(saved) = self.folder_views.get_mut(&tab.path) {
+        if let Some(path) = tab.location.folder()
+            && let Some(saved) = self.folder_views.get_mut(path)
+        {
             *saved = view;
         }
         cx.notify();
@@ -201,9 +203,12 @@ impl Deck {
     pub fn toggle_folder_view(&mut self, p: usize, cx: &mut Context<Self>) {
         self.focused = p;
         let tab = self.panes[p].tab();
-        if self.folder_views.remove(&tab.path).is_none() {
-            if tab.path.to_str().is_some() {
-                self.folder_views.insert(tab.path.clone(), tab.view);
+        let Some(path) = tab.location.folder() else {
+            return;
+        };
+        if self.folder_views.remove(path).is_none() {
+            if path.to_str().is_some() {
+                self.folder_views.insert(path.to_owned(), tab.view);
             } else {
                 self.notice = rust_i18n::t!("view.invalid_path").into_owned();
             }
@@ -276,7 +281,7 @@ mod tests {
             std::fs::write(dir.path().join(format!("{i:02}.txt")), "").unwrap();
         }
         let mut tab = Tab::new(1, dir.path().to_owned());
-        tab.entries = files::list(&tab.path, tab.sort).unwrap();
+        tab.entries = files::list(tab.location.folder().unwrap(), tab.sort).unwrap();
         tab
     }
 

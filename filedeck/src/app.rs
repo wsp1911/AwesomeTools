@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod computer;
 mod file_images;
 mod file_view;
 mod operations;
@@ -61,9 +63,64 @@ impl Layout {
     }
 }
 
+// The path variant keeps the original "path" field in saved tabs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Location {
+    Path(PathBuf),
+    Computer,
+}
+
+impl Location {
+    pub fn folder(&self) -> Option<&Path> {
+        match self {
+            Self::Path(path) => Some(path),
+            Self::Computer => None,
+        }
+    }
+
+    pub fn parent(&self) -> Option<Self> {
+        let path = self.folder()?;
+        if let Some(parent) = path.parent() {
+            return Some(Self::Path(parent.to_owned()));
+        }
+        (cfg!(windows) && path.is_absolute()).then_some(Self::Computer)
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Path(path) => files::label(path),
+            Self::Computer => t!("computer.title").into_owned(),
+        }
+    }
+
+    fn resolve_address(&self, name: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        if let [letter, b':'] = name.as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            // A bare Windows drive prefix otherwise refers to a per-drive working directory.
+            return Some(PathBuf::from(format!(
+                "{}:\\",
+                letter.to_ascii_uppercase() as char
+            )));
+        }
+        let path = Path::new(name);
+        if path.is_absolute() {
+            return Some(path.to_owned());
+        }
+        if let Ok(tail) = path.strip_prefix("~") {
+            return dirs::home_dir().map(|home| home.join(tail));
+        }
+        self.folder().map(|parent| parent.join(path))
+    }
+}
+
 pub struct Tab {
     pub id: usize,
-    pub path: PathBuf,
+    pub location: Location,
+    #[cfg(windows)]
+    pub selected_drive: Option<char>,
     pub sort: Sort,
     pub view: FileView,
     pub list_width: Pixels,
@@ -88,9 +145,15 @@ pub struct Tab {
 
 impl Tab {
     fn new(id: usize, path: PathBuf) -> Self {
+        Self::at(id, Location::Path(path))
+    }
+
+    fn at(id: usize, location: Location) -> Self {
         Self {
             id,
-            path,
+            location,
+            #[cfg(windows)]
+            selected_drive: None,
             sort: Sort::default(),
             view: FileView::default(),
             list_width: px(0.),
@@ -168,10 +231,12 @@ impl Pane {
         &self.tabs[self.active]
     }
     fn find_tab(&self, path: &Path) -> Option<usize> {
-        if self.tab().path == path {
+        if self.tab().location.folder() == Some(path) {
             Some(self.active)
         } else {
-            self.tabs.iter().position(|tab| tab.path == path)
+            self.tabs
+                .iter()
+                .position(|tab| tab.location.folder() == Some(path))
         }
     }
     fn tab_mut(&mut self) -> &mut Tab {
@@ -227,6 +292,8 @@ pub struct Deck {
     pub focused: usize,
     pub places: Places,
     pub drives: Vec<Drive>,
+    #[cfg(windows)]
+    pub volumes: BTreeMap<char, computer::Volume>,
     pub notice: String,
     pub settings: Settings,
     pub preview_handle_opacity: Entity<SliderState>,
@@ -319,6 +386,8 @@ impl Deck {
             can_save: saved.is_ok(),
             places: saved.unwrap_or_default(),
             drives: vec![],
+            #[cfg(windows)]
+            volumes: BTreeMap::new(),
             focus,
             next_id,
             clipboard: Default::default(),
@@ -339,12 +408,9 @@ impl Deck {
     }
     fn fresh(&mut self, path: PathBuf, fallback: FileView) -> Tab {
         self.next_id += 1;
+        let view = self.folder_views.get(&path).copied().unwrap_or(fallback);
         let mut tab = Tab::new(self.next_id, path);
-        tab.view = self
-            .folder_views
-            .get(&tab.path)
-            .copied()
-            .unwrap_or(fallback);
+        tab.view = view;
         tab
     }
     fn add_pane(&mut self, path: PathBuf, mode: Load, cx: &mut Context<Self>) {
@@ -380,7 +446,16 @@ impl Deck {
     fn new_tab_path(&mut self) -> PathBuf {
         self.settings.tab_path().unwrap_or_else(|e| {
             self.notice = t!("notice.tab_path", error = e).into_owned();
-            dirs::home_dir().unwrap_or_else(|| self.panes[self.focused].tab().path.clone())
+            dirs::home_dir()
+                .or_else(|| {
+                    self.panes[self.focused]
+                        .tab()
+                        .location
+                        .folder()
+                        .map(Path::to_owned)
+                })
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default()
         })
     }
     pub fn new_tab(&mut self, pane: usize, cx: &mut Context<Self>) {
@@ -436,7 +511,8 @@ impl Deck {
         };
         let original = &self.panes[pane].tabs[index];
         let (sort, view) = (original.sort, original.view);
-        let mut tab = self.fresh(original.path.clone(), view);
+        self.next_id += 1;
+        let mut tab = Tab::at(self.next_id, original.location.clone());
         tab.sort = sort;
         tab.view = view;
         let id = tab.id;
@@ -528,7 +604,20 @@ impl Deck {
             self.sync_watches(cx);
             return;
         };
-        let (path, sort) = (tab.path.clone(), tab.sort);
+        let Some(path) = tab.location.folder().map(Path::to_owned) else {
+            tab.loading = false;
+            tab.refreshing = false;
+            tab.restore = None;
+            tab.record_visit = false;
+            tab.error = None;
+            tab.clear_selection();
+            self.sync_watches(cx);
+            #[cfg(windows)]
+            self.refresh_volumes(cx);
+            cx.notify();
+            return;
+        };
+        let sort = tab.sort;
         let restore = match mode {
             Load::Restore | Load::Resort | Load::Watch => Some(Selection::capture(tab)),
             _ => None,
@@ -598,7 +687,7 @@ impl Deck {
                             }
                         }
                         // A typed path containing ".." was resolved by the worker.
-                        if tab.path != path
+                        if tab.location.folder() != Some(path.as_path())
                             && let Some(view) = resolved_view
                         {
                             tab.view = view;
@@ -612,10 +701,10 @@ impl Deck {
                             tab.scroll
                                 .scroll_to_item(index / tab.columns(), ScrollStrategy::Center);
                         }
-                        tab.path = path;
                         tab.entries = entries;
-                        if std::mem::take(&mut tab.record_visit) {
-                            let path = tab.path.clone();
+                        let visit = std::mem::take(&mut tab.record_visit).then(|| path.clone());
+                        tab.location = Location::Path(path);
+                        if let Some(path) = visit {
                             deck.places.visit(path);
                             deck.persist();
                         }
@@ -651,15 +740,31 @@ impl Deck {
         }
     }
     pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
+        self.go_to(pane, Location::Path(path), cx);
+    }
+
+    pub fn go_up(&mut self, pane: usize, cx: &mut Context<Self>) {
+        if let Some(parent) = self.panes[pane].tab().location.parent() {
+            self.go_to(pane, parent, cx);
+        }
+    }
+
+    pub fn go_to(&mut self, pane: usize, location: Location, cx: &mut Context<Self>) {
         self.focused = pane;
         let tab = self.panes[pane].tab_mut();
-        if tab.path != path
-            && let Some(view) = self.folder_views.get(&path)
+        if tab.location != location
+            && let Some(view) = location
+                .folder()
+                .and_then(|path| self.folder_views.get(path))
         {
             tab.view = *view;
         }
-        tab.record_visit = tab.path != path || tab.record_visit;
-        tab.path = path;
+        #[cfg(windows)]
+        {
+            tab.selected_drive = None;
+        }
+        tab.record_visit = tab.location != location || tab.record_visit;
+        tab.location = location;
         tab.scroll = UniformListScrollHandle::new();
         tab.entries = Vec::new();
         let id = tab.id;
@@ -820,7 +925,14 @@ impl Deck {
     }
 
     pub fn pin(&mut self, group: Option<usize>, cx: &mut Context<Self>) {
-        let path = self.panes[self.focused].tab().path.clone();
+        let Some(path) = self.panes[self.focused]
+            .tab()
+            .location
+            .folder()
+            .map(Path::to_owned)
+        else {
+            return;
+        };
         let paths = match group {
             None => &mut self.places.favorites,
             Some(i) => &mut self.places.groups[i].paths,
@@ -833,19 +945,27 @@ impl Deck {
     }
     pub fn prompt(&mut self, p: usize, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = p;
-        let parent = self.panes[p].tab().path.clone();
-        self.prompt_in(p, edit, parent, window, cx);
+        let location = self.panes[p].tab().location.clone();
+        if location.folder().is_some() || matches!(edit, Edit::Path) {
+            self.prompt_in(p, edit, location, window, cx);
+        }
     }
     pub fn prompt_in(
         &mut self,
         p: usize,
         edit: Edit,
-        parent: PathBuf,
+        location: Location,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (title, initial) = match &edit {
-            Edit::Path => (t!("dialog.go_to"), parent.display().to_string()),
+            Edit::Path => (
+                t!("dialog.go_to"),
+                location
+                    .folder()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+            ),
             Edit::File => (t!("dialog.new_file"), String::new()),
             Edit::Folder => (t!("dialog.new_folder"), String::new()),
             Edit::Rename(path) => (t!("dialog.rename"), files::label(path)),
@@ -863,8 +983,12 @@ impl Deck {
             if first.replace(false) {
                 input.focus_handle(cx).focus(window, cx);
             }
-            let (entity, input, edit, parent) =
-                (entity.clone(), input.clone(), edit.clone(), parent.clone());
+            let (entity, input, edit, location) = (
+                entity.clone(),
+                input.clone(),
+                edit.clone(),
+                location.clone(),
+            );
             dialog
                 .confirm()
                 .title(SharedString::from(title.clone()))
@@ -877,7 +1001,7 @@ impl Deck {
                         return false;
                     }
                     entity.update(cx, |deck, cx| {
-                        deck.apply_edit(p, edit.clone(), parent.clone(), name, cx)
+                        deck.apply_edit(p, edit.clone(), location.clone(), name, cx)
                     });
                     true
                 })
@@ -888,20 +1012,23 @@ impl Deck {
         &mut self,
         p: usize,
         edit: Edit,
-        parent: PathBuf,
+        location: Location,
         name: String,
         cx: &mut Context<Self>,
     ) {
-        match edit {
-            Edit::Path => {
-                let path = Path::new(&name);
-                let dest = path
-                    .strip_prefix("~")
-                    .ok()
-                    .and_then(|tail| dirs::home_dir().map(|home| home.join(tail)))
-                    .unwrap_or_else(|| parent.join(path));
+        if matches!(edit, Edit::Path) {
+            if let Some(dest) = location.resolve_address(&name) {
                 self.navigate(p, dest, cx);
+            } else {
+                self.notice = t!("error.absolute_path").into_owned();
+                cx.notify();
             }
+            return;
+        }
+        let Location::Path(parent) = location else {
+            return;
+        };
+        match edit {
             Edit::Group => {
                 if let Some(i) = self.places.groups.iter().position(|g| g.name == name) {
                     self.pin(Some(i), cx);

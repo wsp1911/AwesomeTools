@@ -78,15 +78,18 @@ impl Deck {
         let visible = &self.panes[..self.layout.count()];
         self.watches.retain(|path, watch| {
             !watch.task.is_ready()
-                && visible
-                    .iter()
-                    .any(|pane| pane.tab().path == *path && pane.tab().error.is_none())
+                && visible.iter().any(|pane| {
+                    pane.tab().location.folder() == Some(path.as_path())
+                        && pane.tab().error.is_none()
+                })
         });
         for pane in visible {
             let tab = pane.tab();
-            if tab.error.is_none() && !self.watches.contains_key(&tab.path) {
-                self.watches
-                    .insert(tab.path.clone(), Watch::new(&tab.path, cx));
+            if let Some(path) = tab.location.folder()
+                && tab.error.is_none()
+                && !self.watches.contains_key(path)
+            {
+                self.watches.insert(path.to_owned(), Watch::new(path, cx));
             }
         }
     }
@@ -94,7 +97,7 @@ impl Deck {
     fn refresh_visible(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         for p in 0..self.layout.count() {
             let tab = self.panes[p].tab();
-            if path.is_none_or(|path| tab.path == path) {
+            if path.is_none_or(|path| tab.location.folder() == Some(path)) {
                 self.load(tab.id, Load::Watch, cx);
             }
         }

@@ -109,7 +109,11 @@ impl Deck {
         }
         if include_list {
             let deck = owner.read(cx);
-            let remembered = deck.folder_views.contains_key(&deck.panes[p].tab().path);
+            let remembered = deck.panes[p]
+                .tab()
+                .location
+                .folder()
+                .is_some_and(|path| deck.folder_views.contains_key(path));
             let owner = owner.downgrade();
             menu = menu.separator().item(
                 PopupMenuItem::new(t!("view.remember"))

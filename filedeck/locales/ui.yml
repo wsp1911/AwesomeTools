@@ -494,6 +494,25 @@ column:
   size:
     zh-CN: "大小"
     en: "Size"
+computer:
+  title:
+    zh-CN: "此电脑"
+    en: "This PC"
+  drives:
+    zh-CN: "设备和驱动器 (%{count})"
+    en: "Devices and drives (%{count})"
+  space:
+    zh-CN: "%{free} 可用，共 %{total}"
+    en: "%{free} free of %{total}"
+  loading:
+    zh-CN: "正在获取容量…"
+    en: "Reading capacity…"
+  unavailable:
+    zh-CN: "容量未知"
+    en: "Capacity unavailable"
+  empty:
+    zh-CN: "未找到驱动器"
+    en: "No drives found"
 folder:
   loading:
     zh-CN: "正在读取文件夹…"

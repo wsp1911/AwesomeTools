@@ -210,7 +210,7 @@ impl SettingsDialog {
             ThemeEditor::new(
                 deck.settings.appearance.clone(),
                 deck.wallpaper.clone(),
-                files::label(&deck.panes[deck.focused].tab().path),
+                deck.panes[deck.focused].tab().location.label(),
                 window,
                 cx,
             )
