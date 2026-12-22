@@ -173,8 +173,7 @@ impl Render for ThemeEditor {
         let ink = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let mut editor = column()
-            .mb(px(10.))
-            .gap(px(8.))
+            .gap(px(12.))
             .child(text(t!("theme.title"), 13., ink).font_weight(FontWeight::MEDIUM))
             .child(
                 RadioGroup::horizontal("theme")

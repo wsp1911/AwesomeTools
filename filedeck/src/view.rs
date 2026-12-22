@@ -5,6 +5,7 @@ mod file_view;
 #[cfg(target_os = "macos")]
 mod integration;
 mod open_with;
+mod settings;
 
 use crate::{
     app::{
@@ -13,13 +14,10 @@ use crate::{
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
-    config::{Language, PreviewHandleOpacity, PreviewPosition, Settings, Toggle},
+    config::{PreviewPosition, Toggle},
     files::{self, Column, Entry, Preview},
     places::{DraggedEntry, PlaceAction, SidebarPlace},
-    search::SearchThreads,
     theme::Palette,
-    theme_editor::{ThemeEditor, opacity_slider},
-    wallpaper::Wallpaper,
 };
 use gpui_kit::{
     assets::IconName,
@@ -27,7 +25,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
-        input::{Input, InputState, NumberInput},
+        input::{Input, InputState},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
@@ -43,7 +41,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, OnceCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -840,282 +838,6 @@ impl Deck {
                     .accessibility_label(t!("search.global"))
                     .on_click(cx.listener(|d, _, w, cx| d.open_search(d.focused, None, w, cx))),
             )
-    }
-
-    fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let colors = self.palette;
-        let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx);
-            input.set_value(self.settings.path_text().to_owned(), window, cx);
-            input
-        });
-        let default_threads = SearchThreads::default().get();
-        let threads = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .min(1.)
-                .max(f64::from(SearchThreads::MAX))
-                .step(1.)
-                .validate(|value, _| value.bytes().all(|b| b.is_ascii_digit()));
-            input.set_value(self.settings.search_threads.get().to_string(), window, cx);
-            input
-        });
-        let folder_name = files::label(&self.panes[self.focused].tab().path);
-        let theme_editor = cx.new(|cx| {
-            ThemeEditor::new(
-                self.settings.appearance.clone(),
-                self.wallpaper.clone(),
-                folder_name,
-                window,
-                cx,
-            )
-        });
-        let preview_position = Rc::new(Cell::new(self.settings.preview_position));
-        let handle_opacity = self.preview_handle_opacity.clone();
-        let language = Rc::new(Cell::new(self.settings.language));
-        let disabled = Rc::new(RefCell::new(self.settings.disabled.clone()));
-        #[cfg(target_os = "macos")]
-        let integration = Rc::new(integration::Integration::load(self.changing_defaults));
-        let error = Rc::new(RefCell::new(String::new()));
-        let owner = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let draft = language.clone();
-            let languages = row()
-                .justify_between()
-                .gap(px(16.))
-                .child(
-                    text(t!("settings.language"), 13., colors.ink).font_weight(FontWeight::MEDIUM),
-                )
-                .child(
-                    RadioGroup::horizontal("language")
-                        .children(Language::ALL.map(Language::native_name))
-                        .selected_index(Language::ALL.iter().position(|lang| *lang == draft.get()))
-                        .on_change(move |index, window, _| {
-                            draft.set(Language::ALL[*index]);
-                            window.refresh();
-                        }),
-                );
-            let draft = preview_position.clone();
-            let positions = [PreviewPosition::Bottom, PreviewPosition::Right];
-            let preview = row()
-                .justify_between()
-                .gap(px(16.))
-                .child(
-                    text(t!("settings.preview_position"), 13., colors.ink)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(
-                    RadioGroup::horizontal("preview-position")
-                        .children(
-                            [t!("settings.preview_bottom"), t!("settings.preview_right")]
-                                .map(SharedString::from),
-                        )
-                        .selected_index(positions.iter().position(|pos| *pos == draft.get()))
-                        .on_change(move |index, window, _| {
-                            draft.set(positions[*index]);
-                            window.refresh();
-                        }),
-                );
-            let percent = handle_opacity.read(cx).value().start();
-            let opacity = row()
-                .gap(px(12.))
-                .child(
-                    text(t!("settings.handle_opacity"), 13., colors.ink)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(opacity_slider(
-                    &handle_opacity,
-                    t!("settings.handle_opacity").into(),
-                    cx,
-                ))
-                .child(
-                    text(format!("{percent:.0}%"), 12., colors.ink)
-                        .w(px(36.))
-                        .text_right(),
-                );
-            let reset = |id: &'static str, field: &Entity<InputState>, value: String| {
-                let field = field.clone();
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .label(t!("settings.reset"))
-                    .on_click(move |_, w, cx| {
-                        field.update(cx, |input, cx| input.set_value(value.clone(), w, cx))
-                    })
-            };
-            let field = column()
-                .gap(px(7.))
-                .child(
-                    row()
-                        .justify_between()
-                        .child(
-                            text(t!("settings.new_tab_path"), 13., colors.ink)
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .child(reset(
-                            "reset-new-tab-path",
-                            &input,
-                            crate::config::HOME.into(),
-                        )),
-                )
-                .child(Input::new(&input))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(colors.muted)
-                        .child(SharedString::from(t!("settings.path_hint"))),
-                );
-            let toggle = |option: Toggle| {
-                let disabled = disabled.clone();
-                let checked = !disabled.borrow().contains(&option);
-                Switch::new(option.key())
-                    .small()
-                    .checked(checked)
-                    .label(SharedString::from(option.label()))
-                    .on_change(move |on, window, _| {
-                        if *on {
-                            disabled.borrow_mut().remove(&option);
-                        } else {
-                            disabled.borrow_mut().insert(option);
-                        }
-                        window.refresh();
-                    })
-            };
-            let group = |title: SharedString| {
-                column()
-                    .mt(px(12.))
-                    .pt(px(12.))
-                    .gap(px(8.))
-                    .border_t_1()
-                    .border_color(colors.line)
-                    .child(text(title, 13., colors.ink).font_weight(FontWeight::MEDIUM))
-            };
-            let search = group(t!("settings.search").into())
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(text(t!("settings.threads"), 13., colors.ink).flex_1())
-                        .child(
-                            row().w(px(112.)).child(
-                                NumberInput::new(&threads)
-                                    .small()
-                                    .accessibility_label(t!("settings.threads")),
-                            ),
-                        )
-                        .child(reset(
-                            "reset-search-threads",
-                            &threads,
-                            default_threads.to_string(),
-                        )),
-                )
-                .child(text(
-                    t!("settings.threads_hint", max = SearchThreads::MAX),
-                    12.,
-                    colors.muted,
-                ));
-            #[cfg(target_os = "macos")]
-            let search = search.child(toggle(Toggle::Spotlight));
-            let sections = group(t!("settings.sidebar").into())
-                .children([Toggle::Drives, Toggle::Frequent, Toggle::Recent].map(toggle));
-            #[cfg(target_os = "macos")]
-            let integration = integration.clone();
-            let language = language.clone();
-            let preview_position = preview_position.clone();
-            let disabled = disabled.clone();
-            let message = error.borrow().clone();
-            let (owner, input, error) = (owner.clone(), input.clone(), error.clone());
-            let theme_editor = theme_editor.clone();
-            let threads = threads.clone();
-            let restore_owner = owner.clone();
-            let dialog = dialog
-                .confirm()
-                .width(px(510.))
-                .title(SharedString::from(t!("settings.title")))
-                .child(theme_editor.clone())
-                .child(languages)
-                .child(preview)
-                .child(opacity)
-                .child(field)
-                .child(search)
-                .child(sections);
-            #[cfg(target_os = "macos")]
-            let dialog =
-                dialog.child(integration.section(group(t!("settings.integration").into()), colors));
-            dialog
-                .when(!message.is_empty(), |s| {
-                    s.child(text(message, 12., colors.error))
-                })
-                .ok_text(t!("dialog.save"))
-                .cancel_text(t!("dialog.cancel"))
-                .on_close(move |_, window, cx| {
-                    // End the live preview with the saved value, including on cancel.
-                    let deck = restore_owner.read(cx);
-                    let saved = deck.settings.preview_handle_opacity.percent();
-                    let slider = deck.preview_handle_opacity.clone();
-                    slider.update(cx, |state, cx| state.set_value(saved, window, cx));
-                })
-                .on_ok(move |_, window, cx| {
-                    let value = input.read(cx).value();
-                    let Some(search_threads) = threads
-                        .read(cx)
-                        .value()
-                        .parse()
-                        .ok()
-                        .and_then(SearchThreads::new)
-                    else {
-                        *error.borrow_mut() =
-                            t!("settings.threads_invalid", max = SearchThreads::MAX).into_owned();
-                        threads.focus_handle(cx).focus(window, cx);
-                        window.refresh();
-                        return false;
-                    };
-                    let Some(appearance) = theme_editor.read(cx).appearance(cx) else {
-                        return false;
-                    };
-                    match owner.update(cx, |deck, cx| {
-                        let drives_visible = deck.settings.enabled(Toggle::Drives);
-                        let previous = deck.settings.appearance.clone();
-                        deck.settings.save(Settings {
-                            new_tab_path: Some(value.to_string()),
-                            disabled: disabled.borrow().clone(),
-                            language: language.get(),
-                            preview_position: preview_position.get(),
-                            preview_handle_opacity: PreviewHandleOpacity::new(
-                                deck.preview_handle_opacity.read(cx).value().start().round() as u8,
-                            )
-                            .unwrap_or_default(),
-                            search_threads,
-                            appearance,
-                        })?;
-                        deck.wallpaper = Wallpaper::for_settings(
-                            deck.settings.appearance.background_image.as_ref(),
-                            theme_editor.read(cx).wallpaper.clone(),
-                            cx,
-                        );
-                        if previous.choice != deck.settings.appearance.choice
-                            || previous.custom != deck.settings.appearance.custom
-                        {
-                            deck.palette = deck.settings.appearance.palette();
-                            deck.palette.apply(cx);
-                        }
-                        deck.settings.language.apply();
-                        #[cfg(target_os = "macos")]
-                        integration.save(deck, cx);
-                        window.refresh();
-                        if !drives_visible && deck.settings.enabled(Toggle::Drives) {
-                            deck.refresh_drives(cx);
-                        }
-                        cx.notify();
-                        Ok::<_, std::io::Error>(())
-                    }) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            *error.borrow_mut() = e.to_string();
-                            window.refresh();
-                            false
-                        }
-                    }
-                })
-        });
     }
 
     fn prompt_compress(

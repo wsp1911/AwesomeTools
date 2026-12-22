@@ -27,17 +27,21 @@ impl Integration {
         for (i, choice) in self.choices.iter().enumerate() {
             let draft = self.clone();
             let key = choice.role.key();
-            group = group.child(
+            if i > 0 {
+                group = group.child(settings::divider(colors));
+            }
+            group = group.child(settings::switch_row(
+                t!(key),
                 Switch::new(key)
                     .small()
-                    .label(SharedString::from(t!(key)))
                     .checked(choice.enabled.get())
                     .disabled(self.disabled.is_some() || choice.error().is_some())
                     .on_change(move |on, window, _| {
                         draft.choices[i].enabled.set(*on);
                         window.refresh();
                     }),
-            );
+                colors,
+            ));
             if let Some(error) = choice.error() {
                 group = group.child(text(error.to_owned(), 12., colors.error));
             }

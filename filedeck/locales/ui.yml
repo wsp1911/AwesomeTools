@@ -52,6 +52,27 @@ settings:
   title:
     zh-CN: "设置"
     en: "Settings"
+  filter:
+    zh-CN: "搜索设置"
+    en: "Search settings"
+  no_results:
+    zh-CN: "没有匹配的设置"
+    en: "No matching settings"
+  general:
+    zh-CN: "通用"
+    en: "General"
+  appearance:
+    zh-CN: "外观"
+    en: "Appearance"
+  preview:
+    zh-CN: "预览"
+    en: "Preview"
+  interface:
+    zh-CN: "语言"
+    en: "Language"
+  tabs:
+    zh-CN: "标签页"
+    en: "Tabs"
   language:
     zh-CN: "界面语言"
     en: "Interface language"
