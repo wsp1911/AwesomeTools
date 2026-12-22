@@ -13,7 +13,17 @@ cargo run --release --locked
 
 也可以指定第一个面板的起始目录。例如，在 `filedeck` 目录内运行 `cargo run --release --locked -- ..` 会打开 AwesomeTools 仓库。如果该面板已有这个目录的标签，FileDeck 会切换到它，否则会新建标签，保留其他标签。
 
-macOS 需要 Xcode Command Line Tools。Windows 使用 MSVC 工具链、Windows SDK 和 CMake。Linux 支持 Wayland 和 X11，需要图形桌面、可用的 Vulkan 驱动和相应的开发库。查询文件关联还需要 GLib/GIO 开发包（Debian、Ubuntu 为 `libglib2.0-dev`，Fedora 为 `glib2-devel`）。各系统的依赖安装步骤见 [GPUI Kit 安装指南](https://gpui-kit.com/docs/installation/)。
+macOS 需要 Xcode Command Line Tools。Windows 推荐使用 MSVC 工具链、Windows SDK 和 CMake。Linux 支持 Wayland 和 X11，需要图形桌面、可用的 Vulkan 驱动和相应的开发库。查询文件关联还需要 GLib/GIO 开发包（Debian、Ubuntu 为 `libglib2.0-dev`，Fedora 为 `glib2-devel`）。各系统的依赖安装步骤见 [GPUI Kit 安装指南](https://gpui-kit.com/docs/installation/)。
+
+## Windows 可执行文件
+
+在 `filedeck` 目录下运行以下命令。
+
+```powershell
+cargo build --release --locked
+```
+
+生成的 `target\release\filedeck.exe` 可直接双击运行。构建时会从 `assets/filedeck.svg` 生成多尺寸图标并嵌入程序，无需另带图标文件。MSVC 工具链使用 Windows SDK 的 `rc.exe`，使用 GNU 工具链时需确保 MinGW 的 `windres` 在 `PATH` 中。
 
 ## macOS 应用包
 
@@ -178,6 +188,10 @@ cargo clippy --locked --all-targets -- -D warnings
 2. 关闭窗口后不带参数重新启动，检查窗口大小、各分界线、标签顺序与焦点、排序和预览内容。切换到原来的后台标签，检查目录能正常加载。
 3. 切到单面板后立即关闭窗口，重新启动并确认仍是单面板。再切回四分栏，检查之前隐藏的标签和各分界线是否保留。
 4. 双击侧栏右边缘，检查宽度恢复为 196 像素。分别在左右、上下和四分栏中拖动再双击各条面板分界线，确认仅双击的分界线居中。重新启动，检查复原结果是否保留。
+
+Windows 应用图标验证（在 `filedeck/` 目录执行）
+
+运行 `cargo build --release --locked`，在资源管理器中切换小图标和大图标，确认 `target\release\filedeck.exe` 显示 FileDeck 图标。双击启动后，在任务栏和 Alt+Tab 中核对同一图标。
 
 macOS 桌面验证（在 `filedeck/` 目录执行）：
 
