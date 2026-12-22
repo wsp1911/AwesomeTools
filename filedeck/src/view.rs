@@ -740,23 +740,15 @@ impl Deck {
             group_button("group", t!("sidebar.new_group"))
                 .outline()
                 .invisible()
-                .group_hover("sidebar", |s| s.visible())
+                .group_hover("sidebar-content", |s| s.visible())
                 .mt(px(18.))
                 .w_full()
                 .h(SIDEBAR_ROW_HEIGHT)
                 .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
         );
-        column()
-            .group("sidebar")
-            .relative()
-            .w(self.sidebar_width.min(max_width))
-            .flex_shrink_0()
-            .bg(colors.rail)
-            .on_drag_move(
-                cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
-                    resize(deck, event.event.position.x - event.bounds.left(), cx);
-                }),
-            )
+        let content = column()
+            .group("sidebar-content")
+            .flex_1()
             .when(cfg!(any(target_os = "macos", windows)), |side| {
                 let inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
                     px(80.)
@@ -778,7 +770,18 @@ impl Deck {
                     .min_h_0()
                     .child(side)
                     .vertical_scrollbar(&self.sidebar_scroll),
+            );
+        column()
+            .relative()
+            .w(self.sidebar_width.min(max_width))
+            .flex_shrink_0()
+            .bg(colors.rail)
+            .on_drag_move(
+                cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
+                    resize(deck, event.event.position.x - event.bounds.left(), cx);
+                }),
             )
+            .child(content)
             .child(self.sidebar_tools(cx))
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)
