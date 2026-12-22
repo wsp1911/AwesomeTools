@@ -191,7 +191,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 Windows 应用图标验证（在 `filedeck/` 目录执行）
 
-运行 `cargo build --release --locked`，在资源管理器中切换小图标和大图标，确认 `target\release\filedeck.exe` 显示 FileDeck 图标。双击启动后，在任务栏和 Alt+Tab 中核对同一图标。
+运行 `cargo build --release --locked`，在资源管理器中切换小图标和大图标，确认 `target\release\filedeck.exe` 的图标圆角完整。双击启动后，在任务栏和 Alt+Tab 中核对同一图标，确认图标大小与相邻的方形应用图标接近。
 
 macOS 桌面验证（在 `filedeck/` 目录执行）：
 

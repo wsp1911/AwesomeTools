@@ -12,11 +12,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=assets/filedeck.svg");
     let svg = fs::read("assets/filedeck.svg")?;
     let tree = usvg::Tree::from_data(&svg, &usvg::Options::default())?;
+    // Fit the artwork including its shadow, leaving 0.5% clearance on each side.
+    let bounds = tree.root().abs_stroke_bounding_box();
+    let extent = bounds.width().max(bounds.height());
+    let center_x = bounds.x() + bounds.width() / 2.0;
+    let center_y = bounds.y() + bounds.height() / 2.0;
     let mut frames = Vec::new();
     for size in [16, 20, 24, 32, 40, 48, 64, 96, 128, 256] {
         let mut pixels = tiny_skia::Pixmap::new(size, size).expect("valid icon size");
-        let scale = size as f32 / tree.size().width();
-        let transform = tiny_skia::Transform::from_scale(scale, scale);
+        let half = size as f32 / 2.0;
+        let scale = size as f32 * 0.99 / extent;
+        let transform = tiny_skia::Transform::from_scale(scale, scale)
+            .post_translate(half - center_x * scale, half - center_y * scale);
         resvg::render(&tree, transform, &mut pixels.as_mut());
         frames.push(IcoFrame::with_encoded(
             pixels.encode_png()?,
