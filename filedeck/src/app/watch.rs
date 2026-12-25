@@ -107,50 +107,7 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::Tab,
-        files::{self, Preview},
-    };
     use std::fs;
-
-    #[test]
-    fn events_during_a_scan_queue_one_follow_up_without_invalidating_the_scan() {
-        let mut tab = Tab::new(1, "dir".into());
-        assert_eq!(tab.begin_load(false), Some(1));
-        assert_eq!(tab.begin_load(true), None);
-        assert!(tab.refresh_pending);
-        tab.loading = false;
-        assert_eq!(tab.begin_load(true), Some(2));
-        assert!(!tab.refresh_pending);
-        for _ in 0..100 {
-            assert_eq!(tab.begin_load(true), None);
-        }
-        assert_eq!(tab.revision, 2);
-        assert!(tab.refresh_pending);
-        // Explicit navigation supersedes both the scan and its queued refresh.
-        assert_eq!(tab.begin_load(false), Some(3));
-        assert!(!tab.refresh_pending && !tab.refreshing);
-    }
-
-    #[test]
-    fn preview_follows_the_file_and_reloads_only_when_it_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("b");
-        fs::write(&path, "text").unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
-        tab.entries = files::list(dir.path(), tab.sort).unwrap();
-        tab.preview_index = Some(0);
-        tab.preview = Some(Ok(Preview::Text("text".into(), false)));
-
-        fs::write(dir.path().join("a"), "other").unwrap();
-        let entries = files::list(dir.path(), tab.sort).unwrap();
-        tab.update_preview(&entries, Some(1));
-        assert!(tab.preview.is_some());
-        tab.entries = entries;
-        fs::write(&path, "changed").unwrap();
-        tab.update_preview(&files::list(dir.path(), tab.sort).unwrap(), Some(1));
-        assert!(tab.preview.is_none());
-    }
 
     fn wait_for_change(events: &Receiver<()>) {
         smol::block_on(smol::future::or(

@@ -90,7 +90,7 @@ impl Deck {
     pub fn select(&mut self, p: usize, action: Select, cx: &mut Context<Self>) {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
-        if tab.loading {
+        if tab.is_loading() {
             return;
         }
         tab.pending_click = None;
@@ -164,7 +164,7 @@ impl Deck {
     ) {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
-        if tab.loading || tab.entries.is_empty() {
+        if tab.is_loading() || tab.entries.is_empty() {
             return;
         }
         tab.pending_click = None;

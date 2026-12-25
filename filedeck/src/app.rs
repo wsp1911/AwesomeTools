@@ -2,6 +2,7 @@
 mod computer;
 mod file_images;
 mod file_view;
+mod loading;
 mod operations;
 mod selection;
 pub mod session;
@@ -28,6 +29,7 @@ use gpui_kit::{
     },
     *,
 };
+use loading::{Load, LoadState};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use session::{Selection, Session};
@@ -129,7 +131,7 @@ pub struct Tab {
     pub view: FileView,
     pub list_width: Pixels,
     pub entries: Vec<Entry>,
-    pub loading: bool,
+    load_state: LoadState,
     pub error: Option<String>,
     pub selected: Rows,
     pub marquee: Option<selection::Marquee>,
@@ -139,9 +141,6 @@ pub struct Tab {
     pub preview: Option<Result<Preview, String>>,
     pub scroll: UniformListScrollHandle,
     pub address_scroll: ScrollHandle,
-    revision: u64,
-    refreshing: bool,
-    refresh_pending: bool,
     preview_task: Option<Task<()>>,
     record_visit: bool,
     restore: Option<Selection>,
@@ -162,7 +161,7 @@ impl Tab {
             view: FileView::default(),
             list_width: px(0.),
             entries: Vec::new(),
-            loading: true,
+            load_state: LoadState::default(),
             error: None,
             selected: Rows::default(),
             marquee: None,
@@ -172,48 +171,10 @@ impl Tab {
             preview: None,
             scroll: UniformListScrollHandle::new(),
             address_scroll: ScrollHandle::new(),
-            revision: 0,
-            refreshing: false,
-            refresh_pending: false,
             preview_task: None,
             record_visit: true,
             restore: None,
         }
-    }
-
-    fn begin_load(&mut self, quiet: bool) -> Option<u64> {
-        if quiet && (self.loading || self.refreshing) {
-            // Finish the current scan (including any reveal or sort) and catch up once.
-            self.refresh_pending = true;
-            return None;
-        }
-        self.refresh_pending = false;
-        self.refreshing = quiet;
-        self.revision += 1;
-        Some(self.revision)
-    }
-
-    fn clear_selection(&mut self) {
-        self.marquee = None;
-        self.selected = Rows::default();
-        self.pending_click = None;
-        self.preview_index = None;
-        self.preview = None;
-        self.preview_task = None;
-    }
-
-    fn update_preview(&mut self, entries: &[Entry], preview: Option<usize>) {
-        // Avoid re-decoding a large image on every write to an unrelated file.
-        let previous = self.preview_index.and_then(|i| self.entries.get(i));
-        let current = preview.and_then(|i| entries.get(i));
-        if !matches!((previous, current), (Some(a), Some(b))
-            if a.path == b.path && a.dir == b.dir && a.modified.is_some()
-                && a.modified == b.modified && a.size == b.size)
-        {
-            self.preview_task = None;
-            self.preview = None;
-        }
-        self.preview_index = preview;
     }
 }
 
@@ -272,14 +233,6 @@ pub enum CloseTabs {
     One,
     Others,
     Right,
-}
-
-enum Load {
-    Read,
-    Restore,
-    Resort,
-    Watch,
-    Reveal(OsString),
 }
 
 pub struct Deck {
@@ -609,159 +562,6 @@ impl Deck {
             self.notice = t!("notice.sidebar_save", error = e).into_owned();
         }
     }
-    fn load(&mut self, id: usize, mode: Load, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab_by_id(id) else {
-            return;
-        };
-        let quiet = matches!(mode, Load::Watch) && tab.error.is_none();
-        let Some(rev) = tab.begin_load(quiet) else {
-            self.sync_watches(cx);
-            return;
-        };
-        let mut location = tab.location.clone();
-        if location == Location::Computer {
-            tab.loading = false;
-            tab.refreshing = false;
-            tab.restore = None;
-            tab.record_visit = false;
-            tab.error = None;
-            tab.clear_selection();
-            self.sync_watches(cx);
-            #[cfg(windows)]
-            self.refresh_volumes(cx);
-            cx.notify();
-            return;
-        };
-        let sort = tab.sort;
-        let restore = match mode {
-            Load::Restore | Load::Resort | Load::Watch => Some(Selection::capture(tab)),
-            _ => None,
-        };
-        let resort = matches!(mode, Load::Resort).then(|| std::mem::take(&mut tab.entries));
-        if !quiet {
-            tab.restore = restore.clone();
-            tab.loading = true;
-            tab.error = None;
-            tab.clear_selection();
-        }
-        self.sync_watches(cx);
-        let ready = location
-            .folder()
-            .and_then(|path| self.watches.get(path))
-            .map(|watch| watch.ready.clone());
-        let tagged = match location {
-            Location::Tag(tag) if resort.is_none() => self.tags.paths(tag),
-            _ => Vec::new(),
-        };
-        let work = cx.background_spawn(async move {
-            if let Some(ready) = ready {
-                // Subscribe before scanning so no change can slip between the two.
-                let _ = ready.recv().await;
-            }
-            let entries = if let Some(mut entries) = resort {
-                sort.apply(&mut entries);
-                entries
-            } else if let Location::Path(path) = &mut location {
-                // Resolve ".." through the filesystem even when the address crosses a link.
-                if path
-                    .components()
-                    .any(|c| c == std::path::Component::ParentDir)
-                {
-                    *path = dunce::canonicalize(&*path)?;
-                }
-                files::list(path, sort)?
-            } else {
-                files::tagged(tagged, sort)
-            };
-            let (selected, preview) = if let Load::Reveal(name) = mode {
-                let row = entries
-                    .iter()
-                    .position(|e| e.path.file_name() == Some(&name));
-                (row.map(Rows::single).unwrap_or_default(), None)
-            } else if let Some(restore) = &restore {
-                restore.resolve(&entries, &location)
-            } else {
-                (Rows::default(), None)
-            };
-            Ok::<_, io::Error>((location, entries, selected, preview, restore))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |deck, cx| {
-                let resolved_view = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|(location, ..)| deck.folder_views.get(location.folder()?))
-                    .copied();
-                let Some(tab) = deck.tab_by_id(id).filter(|t| t.revision == rev) else {
-                    return;
-                };
-                tab.loading = false;
-                tab.refreshing = false;
-                let pending = std::mem::take(&mut tab.refresh_pending);
-                match result {
-                    Ok((location, entries, mut selected, mut preview, restore)) => {
-                        if quiet {
-                            // A user may have changed the selection while the scan ran.
-                            let current = Selection::capture(tab);
-                            if Some(&current) != restore.as_ref() {
-                                (selected, preview) = current.resolve(&entries, &location);
-                            }
-                        }
-                        // A typed path containing ".." was resolved by the worker.
-                        if tab.location != location
-                            && let Some(view) = resolved_view
-                        {
-                            tab.view = view;
-                        }
-                        tab.error = None;
-                        tab.restore = None;
-                        tab.update_preview(&entries, preview);
-                        tab.marquee = None;
-                        tab.selected = selected;
-                        if !quiet && let Some(index) = tab.selected.lead() {
-                            tab.scroll
-                                .scroll_to_item(index / tab.columns(), ScrollStrategy::Center);
-                        }
-                        tab.entries = entries;
-                        tab.location = location;
-                        if std::mem::take(&mut tab.record_visit)
-                            && let Some(path) = tab.location.folder().map(Path::to_owned)
-                        {
-                            deck.places.visit(path);
-                            deck.persist();
-                        }
-                        if preview.is_some()
-                            && let Some(p) = deck.panes.iter().position(|pane| pane.tab().id == id)
-                        {
-                            deck.sync_preview(p, cx);
-                        }
-                    }
-                    Err(e) => {
-                        if quiet {
-                            tab.restore = Some(Selection::capture(tab));
-                            tab.clear_selection();
-                        }
-                        tab.entries = Vec::new();
-                        tab.error = Some(e.to_string());
-                    }
-                }
-                deck.sync_watches(cx);
-                if pending
-                    && deck.panes[..deck.layout.count()]
-                        .iter()
-                        .any(|p| p.tab().id == id)
-                {
-                    deck.load(id, Load::Watch, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        if !quiet {
-            cx.notify();
-        }
-    }
     pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         self.go_to(pane, Location::Path(path), cx);
     }
@@ -797,13 +597,8 @@ impl Deck {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
         tab.sort.choose(col);
-        let mode = if tab.loading || tab.refreshing || tab.error.is_some() {
-            Load::Restore
-        } else {
-            Load::Resort
-        };
         let id = tab.id;
-        self.load(id, mode, cx);
+        self.load(id, Load::Resort, cx);
     }
     pub fn refresh_drives(&mut self, cx: &mut Context<Self>) {
         let work = cx.background_spawn(async { places::drives() });
@@ -859,10 +654,10 @@ impl Deck {
 
     fn activate_pane(&mut self, p: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tab();
-        if p < self.layout.count() && tab.restore.is_some() && tab.revision == 0 {
-            self.load(tab.id, Load::Restore, cx);
-        } else if p < self.layout.count() && tab.revision > 0 {
-            self.load(tab.id, Load::Watch, cx);
+        if p < self.layout.count()
+            && let Some(mode) = tab.activation_load()
+        {
+            self.load(tab.id, mode, cx);
         } else {
             self.sync_watches(cx);
             self.sync_preview(p, cx);

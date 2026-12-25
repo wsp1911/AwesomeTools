@@ -1759,7 +1759,7 @@ impl Deck {
 
     fn file_list(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> AnyElement {
         let colors = self.palette;
-        let message = if tab.loading {
+        let message = if tab.is_loading() {
             Some(("loader", t!("folder.loading").into()))
         } else if let Some(e) = &tab.error {
             Some(("circle-alert", t!("folder.error", error = e).into_owned()))
@@ -1909,7 +1909,7 @@ impl Deck {
             .when_some(
                 tab.location
                     .folder()
-                    .filter(|_| !tab.loading && tab.error.is_none()),
+                    .filter(|_| !tab.is_loading() && tab.error.is_none()),
                 |list, path| self.file_drop_target(list, path, colors.accent.opacity(0.08), cx),
             )
             .child(self.file_list(p, tab, cx))
@@ -1923,7 +1923,7 @@ impl Deck {
                     });
                 }
             })
-            .when(!tab.loading && !tab.entries.is_empty(), |el| {
+            .when(!tab.is_loading() && !tab.entries.is_empty(), |el| {
                 el.vertical_scrollbar(&tab.scroll)
             })
             .on_mouse_down(
@@ -2149,7 +2149,7 @@ impl Deck {
             }
             (false, "backspace") => self.go_up(p, cx),
             (false, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
-                if !tab.loading =>
+                if !tab.is_loading() =>
             {
                 let Some(i) = tab.adjacent(&k.key) else {
                     return;

@@ -74,7 +74,7 @@ impl ImageKey {
             return false;
         };
         let grid_size = (tab.view.mode == ViewMode::Icons).then_some(tab.view.icon_size);
-        if tab.loading
+        if tab.is_loading()
             || tab.error.is_some()
             || self.grid_size != grid_size
             || self.path != entry.path
