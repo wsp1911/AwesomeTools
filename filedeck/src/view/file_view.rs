@@ -514,7 +514,7 @@ impl Deck {
         row()
             .id(("tag-origin", i))
             .w_full()
-            .h(Tab::SOURCE_HEIGHT)
+            .h(FileLayout::SOURCE_HEIGHT)
             .px(px(4.))
             .when(mode == ViewMode::List, |s| {
                 s.border_b_1().border_color(self.palette.row_line)
@@ -578,8 +578,8 @@ impl Deck {
         };
         row()
             .w_full()
-            .h(FileView::LIST_ROW)
-            .pl(LIST_PADDING - FileView::GUTTER)
+            .h(FileLayout::LIST_ROW)
+            .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
             .when(self.panes[p].tab().location.folder().is_some(), |s| {
@@ -605,7 +605,7 @@ impl Deck {
             .id(("entry", i))
             .w_full()
             .min_w_0()
-            .h(px(24.))
+            .h(FileLayout::COMPACT_ITEM)
             .rounded(px(3.))
             .gap(px(6.))
             .px(px(4.))
@@ -619,12 +619,13 @@ impl Deck {
         &self,
         i: usize,
         tab: &Tab,
+        layout: FileLayout,
         icon: AnyElement,
         window: &Window,
         cx: &App,
     ) -> Stateful<Div> {
         let name = tab.entries[i].name.as_str();
-        let width = (tab.list_width - FileView::GUTTER * 2.) / tab.columns() as f32;
+        let width = layout.cell_width(tab.list_width);
         // GPUI's middle ellipsis is single-line. Wrap once, then truncate the
         // second line in the middle so the extension remains visible.
         let mut wrapper = cx

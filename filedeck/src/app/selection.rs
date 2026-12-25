@@ -1,5 +1,5 @@
-use super::{Deck, FileView, Tab, ViewMode};
-use gpui_kit::{Bounds, Context, Pixels, Point, point, px, size};
+use super::{Deck, FileLayout, Tab};
+use gpui_kit::{Bounds, Context, Pixels, Point, px};
 use std::{collections::BTreeSet, path::PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -113,42 +113,16 @@ impl Marquee {
         Bounds::from_corners(self.start.min(&self.end), self.start.max(&self.end))
     }
 
-    fn rows(&self, view: FileView, width: Pixels, count: usize, height: Pixels) -> Rows {
-        let rect = self.rect();
-        let columns = view.columns(width);
-        let first = (rect.top() / height).floor() as usize;
-        let end = ((rect.bottom() / height).floor() as usize + 1).min(count.div_ceil(columns));
-        let cell = (width - FileView::GUTTER * 2.) / columns as f32;
+    fn rows(&self, layout: FileLayout, width: Pixels, count: usize) -> Rows {
         let mut rows = if self.additive {
             self.before.clone()
         } else {
             Rows::default()
         };
-        let pad = FileView::CELL_PADDING;
-        for i in first * columns..(end * columns).min(count) {
-            let y = height * (i / columns);
-            let bounds = if view.mode == ViewMode::List {
-                Bounds::new(
-                    point(FileView::GUTTER, y),
-                    size(width - FileView::GUTTER, height),
-                )
-            } else {
-                let x = FileView::GUTTER + cell * (i % columns);
-                let gap = if view.mode == ViewMode::Icons {
-                    pad
-                } else {
-                    px(1.)
-                };
-                Bounds::new(
-                    point(x + pad, y + gap),
-                    size(cell - pad * 2., height - gap * 2.),
-                )
-            };
-            if rect.intersects(&bounds) {
-                rows.indices.insert(i);
-                rows.anchor.get_or_insert(i);
-                rows.lead = Some(i);
-            }
+        for i in layout.intersecting(self.rect(), width, count) {
+            rows.indices.insert(i);
+            rows.anchor.get_or_insert(i);
+            rows.lead = Some(i);
         }
         rows
     }
@@ -185,9 +159,14 @@ impl Deck {
         cx.notify();
     }
 
-    pub fn extend_marquee(&mut self, p: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub fn extend_marquee(
+        &mut self,
+        p: usize,
+        layout: FileLayout,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.panes[p].tab_mut();
-        let height = tab.row_height();
         let Some(drag) = tab.marquee.as_mut() else {
             return;
         };
@@ -205,7 +184,7 @@ impl Deck {
         }
         drag.dragging = true;
         drag.end = end;
-        tab.selected = drag.rows(tab.view, area.size.width, tab.entries.len(), height);
+        tab.selected = drag.rows(layout, area.size.width, tab.entries.len());
         cx.notify();
     }
 
@@ -222,7 +201,9 @@ impl Deck {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileView, Marquee, Rows, Select::*, ViewMode, point, px};
+    use super::{FileLayout, Marquee, Rows, Select::*, px};
+    use crate::app::{FileView, ViewMode};
+    use gpui_kit::point;
 
     #[test]
     fn marquee_uses_cells_in_both_directions_and_ignores_empty_slots() {
@@ -230,6 +211,7 @@ mod tests {
             mode: ViewMode::Icons,
             ..Default::default()
         };
+        let grid = FileLayout::new(grid, px(400.), false);
         let mut drag = Marquee {
             start: point(px(8.), px(0.)),
             end: point(px(180.), px(160.)),
@@ -237,18 +219,15 @@ mod tests {
             additive: false,
             dragging: true,
         };
-        let rows = drag.rows(grid, px(400.), 5, grid.row_height());
+        let rows = drag.rows(grid, px(400.), 5);
         assert_eq!(rows.indices, [0, 1, 4].into());
         std::mem::swap(&mut drag.start, &mut drag.end);
-        assert_eq!(drag.rows(grid, px(400.), 5, grid.row_height()), rows);
+        assert_eq!(drag.rows(grid, px(400.), 5), rows);
         drag.additive = true;
-        assert_eq!(
-            drag.rows(grid, px(400.), 5, grid.row_height()).indices,
-            [0, 1, 2, 4].into()
-        );
+        assert_eq!(drag.rows(grid, px(400.), 5).indices, [0, 1, 2, 4].into());
         drag.start = point(px(102.), px(4.));
         drag.end = point(px(106.), px(52.));
-        assert_eq!(drag.rows(grid, px(400.), 5, grid.row_height()), drag.before);
+        assert_eq!(drag.rows(grid, px(400.), 5), drag.before);
     }
 
     #[test]
@@ -265,16 +244,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            drag.rows(compact, px(400.), 500, compact.row_height())
+            drag.rows(FileLayout::new(compact, px(400.), false), px(400.), 500)
                 .indices,
             [200, 202].into()
         );
         assert_eq!(
             drag.rows(
-                FileView::default(),
+                FileLayout::new(FileView::default(), px(400.), false),
                 px(400.),
-                500,
-                FileView::default().row_height()
+                500
             )
             .indices,
             [92, 93, 94].into()

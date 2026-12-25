@@ -10,7 +10,7 @@ mod tagging;
 mod watch;
 
 pub use file_images::ImageKey;
-pub use file_view::{FileView, IconSize, ViewMode};
+pub use file_view::{FileLayout, FileView, IconSize, ViewMode};
 pub use operations::{ClipboardAction, can_move_to};
 pub use selection::{Rows, Select};
 

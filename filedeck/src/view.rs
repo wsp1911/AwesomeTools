@@ -12,8 +12,8 @@ mod tagging;
 
 use crate::{
     app::{
-        ClipboardAction, CloseTabs, Deck, Edit, FileView, IconSize, Layout, Location, PreviewState,
-        Select, Tab, ViewMode, can_move_to,
+        ClipboardAction, CloseTabs, Deck, Edit, FileLayout, FileView, IconSize, Layout, Location,
+        PreviewState, Select, Tab, ViewMode, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
@@ -1020,6 +1020,7 @@ impl Deck {
         p: usize,
         i: usize,
         tab: &Tab,
+        layout: FileLayout,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -1035,13 +1036,15 @@ impl Deck {
         let item = match tab.view.mode {
             ViewMode::Compact => self.compact_item(i, e, artwork),
             ViewMode::List => self.list_item(p, e, artwork).id(("entry", i)),
-            ViewMode::Icons => self.icon_item(i, tab, artwork, window, cx),
+            ViewMode::Icons => self.icon_item(i, tab, layout, artwork, window, cx),
         };
         let tagged = matches!(tab.location, Location::Tag(_));
         let item = if tagged {
             column()
                 .id(("tag-result", i))
                 .w_full()
+                .h(layout.item_height())
+                .justify_center()
                 .child(item)
                 .child(self.tag_origin(i, e, tab.view.mode))
         } else {
@@ -1757,7 +1760,7 @@ impl Deck {
             )
     }
 
-    fn file_list(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> AnyElement {
+    fn file_list(&self, p: usize, tab: &Tab, layout: FileLayout, cx: &Context<Self>) -> AnyElement {
         let colors = self.palette;
         let message = if tab.is_loading() {
             Some(("loader", t!("folder.loading").into()))
@@ -1781,32 +1784,35 @@ impl Deck {
                 .into_any_element();
         }
         let owner = cx.entity();
-        let columns = tab.columns();
-        let row_count = tab.entries.len().div_ceil(columns);
-        let row_height = tab.row_height();
+        let row_count = layout.row_count(tab.entries.len());
+        let row_height = layout.row_height;
         uniform_list(("files", tab.id), row_count, move |range, window, cx| {
             owner.update(cx, |d, cx| {
                 let tab = d.panes[p].tab();
-                let render_row =
-                    |line: usize| {
-                        let start = line * columns;
-                        if tab.view.mode == ViewMode::List {
-                            return div()
-                                .w_full()
-                                .pl(FileView::GUTTER)
-                                .child(d.item(p, start, tab, window, cx));
-                        }
-                        let end = (start + columns).min(tab.entries.len());
-                        row().w_full().px(FileView::GUTTER).h(row_height).children(
-                            (start..end).map(|i| {
-                                div()
-                                    .w(relative(1. / columns as f32))
-                                    .min_w_0()
-                                    .px(FileView::CELL_PADDING)
-                                    .child(d.item(p, i, tab, window, cx))
-                            }),
-                        )
-                    };
+                let render_row = |line: usize| {
+                    let entries = layout.entries(line, tab.entries.len());
+                    if tab.view.mode == ViewMode::List {
+                        return div().w_full().pl(FileLayout::GUTTER).child(d.item(
+                            p,
+                            entries.start,
+                            tab,
+                            layout,
+                            window,
+                            cx,
+                        ));
+                    }
+                    row()
+                        .w_full()
+                        .px(FileLayout::GUTTER)
+                        .h(row_height)
+                        .children(entries.map(|i| {
+                            div()
+                                .w(relative(1. / layout.columns as f32))
+                                .min_w_0()
+                                .px(FileLayout::CELL_PADDING)
+                                .child(d.item(p, i, tab, layout, window, cx))
+                        }))
+                };
                 // GPUI excludes bottom padding from the visible range. Let the next
                 // row paint into that space until we reach the end of the directory.
                 let next = range.end;
@@ -1828,7 +1834,7 @@ impl Deck {
         })
         .track_scroll(&tab.scroll)
         // Keep room for the folder menu without scaling it with the icons.
-        .pb(row_height.min(FileView::LIST_ROW))
+        .pb(row_height.min(FileLayout::LIST_ROW))
         .size_full()
         .into_any_element()
     }
@@ -1900,6 +1906,7 @@ impl Deck {
         let right = self.settings.preview_position == PreviewPosition::Right;
         let measure = cx.weak_entity();
         let (tab_id, width) = (tab.id, tab.list_width);
+        let layout = tab.file_layout();
         let list = div()
             .id(("file-list", tab.id))
             .relative()
@@ -1912,8 +1919,8 @@ impl Deck {
                     .filter(|_| !tab.is_loading() && tab.error.is_none()),
                 |list, path| self.file_drop_target(list, path, colors.accent.opacity(0.08), cx),
             )
-            .child(self.file_list(p, tab, cx))
-            .child(self.file_gestures(p, tab, cx))
+            .child(self.file_list(p, tab, layout, cx))
+            .child(self.file_gestures(p, tab, layout, cx))
             .on_prepaint(move |bounds, window, _| {
                 let measured = bounds.size.width;
                 if measured > px(0.) && measured != width {
@@ -2155,7 +2162,7 @@ impl Deck {
                     return;
                 };
                 tab.scroll
-                    .scroll_to_item(i / tab.columns(), ScrollStrategy::Nearest);
+                    .scroll_to_item(tab.file_layout().row(i), ScrollStrategy::Nearest);
                 self.select(
                     p,
                     if k.modifiers.shift {

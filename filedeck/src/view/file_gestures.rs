@@ -5,6 +5,7 @@ impl Deck {
         &self,
         p: usize,
         tab: &Tab,
+        layout: FileLayout,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
@@ -42,7 +43,7 @@ impl Deck {
                     {
                         let _ = moving.update(cx, |deck, cx| {
                             if event.dragging() {
-                                deck.extend_marquee(p, event.position, cx);
+                                deck.extend_marquee(p, layout, event.position, cx);
                             } else {
                                 deck.end_marquee(p, false, cx);
                             }
@@ -74,7 +75,7 @@ impl Deck {
                             if tab.id == id && tab.marquee.is_some() && window.is_window_active() {
                                 let mouse = window.mouse_position();
                                 scroll.set_offset(point(px(0.), edge_scroll(&scroll, mouse.y)));
-                                deck.extend_marquee(p, mouse, cx);
+                                deck.extend_marquee(p, layout, mouse, cx);
                             }
                         });
                     });

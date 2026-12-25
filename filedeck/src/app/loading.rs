@@ -174,7 +174,7 @@ impl Tab {
             && let Some(index) = self.selected.lead()
         {
             self.scroll
-                .scroll_to_item(index / self.columns(), ScrollStrategy::Center);
+                .scroll_to_item(self.file_layout().row(index), ScrollStrategy::Center);
         }
         if std::mem::take(&mut self.record_visit) {
             effects.visit = self.location.folder().map(PathBuf::from);

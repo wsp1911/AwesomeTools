@@ -1,5 +1,7 @@
 use super::{Deck, Location, Tab};
-use gpui_kit::{Context, Pixels, ScrollDelta, ScrollEvent, ScrollStrategy, TouchPhase, px};
+use gpui_kit::{
+    Bounds, Context, Pixels, ScrollDelta, ScrollEvent, ScrollStrategy, TouchPhase, point, px, size,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,57 +49,125 @@ pub struct FileView {
     pub icon_size: IconSize,
 }
 
-impl FileView {
+// Capture the row structure once for a painted frame. GPUI stretches each
+// column to fit the actual bounds before the next width measurement arrives.
+#[derive(Clone, Copy)]
+pub struct FileLayout {
+    mode: ViewMode,
+    pub columns: usize,
+    pub row_height: Pixels,
+}
+
+impl FileLayout {
     pub const GUTTER: Pixels = px(8.);
     pub const CELL_PADDING: Pixels = px(3.);
     pub const LIST_ROW: Pixels = px(28.);
+    pub const COMPACT_ITEM: Pixels = px(24.);
+    pub const SOURCE_HEIGHT: Pixels = px(17.);
 
-    pub fn columns(self, width: Pixels) -> usize {
-        if self.mode == ViewMode::List {
-            return 1;
-        }
-        let cell = if self.mode == ViewMode::Compact {
-            px(184.)
-        } else {
-            px((self.icon_size.edge() + 32.).max(80.))
+    pub(super) fn new(view: FileView, width: Pixels, tagged: bool) -> Self {
+        let fit = |cell: Pixels| (((width - Self::GUTTER * 2.) / cell).floor() as usize).max(1);
+        let (columns, height) = match view.mode {
+            ViewMode::List => (1, Self::LIST_ROW),
+            ViewMode::Compact => (fit(px(184.)), Self::COMPACT_ITEM + px(2.)),
+            ViewMode::Icons => {
+                let edge = view.icon_size.edge();
+                (fit(px((edge + 32.).max(80.))), px(edge + 52.))
+            }
         };
-        (((width - Self::GUTTER * 2.) / cell).floor() as usize).max(1)
+        Self {
+            mode: view.mode,
+            columns,
+            row_height: if tagged {
+                height + Self::SOURCE_HEIGHT
+            } else {
+                height
+            },
+        }
     }
 
-    pub fn row_height(self) -> Pixels {
+    pub fn row(self, index: usize) -> usize {
+        index / self.columns
+    }
+
+    pub fn row_count(self, count: usize) -> usize {
+        count.div_ceil(self.columns)
+    }
+
+    pub fn entries(self, row: usize, count: usize) -> std::ops::Range<usize> {
+        let start = row * self.columns;
+        start..(start + self.columns).min(count)
+    }
+
+    pub fn cell_width(self, width: Pixels) -> Pixels {
+        (width - Self::GUTTER * 2.) / self.columns as f32
+    }
+
+    fn vertical_gap(self) -> Pixels {
         match self.mode {
-            ViewMode::List => Self::LIST_ROW,
-            ViewMode::Compact => px(26.),
-            ViewMode::Icons => px(self.icon_size.edge() + 52.),
+            ViewMode::List => px(0.),
+            ViewMode::Compact => px(1.),
+            ViewMode::Icons => Self::CELL_PADDING,
         }
+    }
+
+    pub fn item_height(self) -> Pixels {
+        self.row_height - self.vertical_gap() * 2.
+    }
+
+    pub(super) fn intersects_viewport(self, index: usize, top: Pixels, height: Pixels) -> bool {
+        let y = self.row_height * self.row(index);
+        y + self.row_height > top && y < top + height
+    }
+
+    pub(super) fn intersecting(
+        self,
+        rect: Bounds<Pixels>,
+        width: Pixels,
+        count: usize,
+    ) -> impl Iterator<Item = usize> {
+        let first = (rect.top() / self.row_height).floor() as usize;
+        let end =
+            ((rect.bottom() / self.row_height).floor() as usize + 1).min(self.row_count(count));
+        let cell = self.cell_width(width);
+        let gap = self.vertical_gap();
+        let pad = Self::CELL_PADDING;
+        (first..end).flat_map(move |row| {
+            let y = self.row_height * row + gap;
+            self.entries(row, count).filter(move |i| {
+                let (x, w) = if self.mode == ViewMode::List {
+                    (Self::GUTTER, width - Self::GUTTER)
+                } else {
+                    (
+                        Self::GUTTER + cell * (*i % self.columns) + pad,
+                        cell - pad * 2.,
+                    )
+                };
+                rect.intersects(&Bounds::new(point(x, y), size(w, self.item_height())))
+            })
+        })
     }
 }
 
 impl Tab {
-    pub const SOURCE_HEIGHT: Pixels = px(17.);
-
-    pub fn row_height(&self) -> Pixels {
-        let height = self.view.row_height();
-        if matches!(self.location, Location::Tag(_)) {
-            height + Self::SOURCE_HEIGHT
-        } else {
-            height
-        }
-    }
-
-    pub fn columns(&self) -> usize {
-        self.view.columns(self.list_width)
+    pub fn file_layout(&self) -> FileLayout {
+        FileLayout::new(
+            self.view,
+            self.list_width,
+            matches!(self.location, Location::Tag(_)),
+        )
     }
 
     pub fn adjacent(&self, key: &str) -> Option<usize> {
         let last = self.entries.len().checked_sub(1)?;
-        let columns = self.columns();
-        let grid = self.view.mode != ViewMode::List;
+        let layout = self.file_layout();
+        let columns = layout.columns;
+        let grid = layout.mode != ViewMode::List;
         let current = self.selected.lead();
         let i = current.unwrap_or(0);
         let page = || {
             let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-            ((height / self.row_height()).floor() as usize).max(1) * columns
+            ((height / layout.row_height).floor() as usize).max(1) * columns
         };
         let next = match key {
             "home" => return Some(0),
@@ -105,7 +175,7 @@ impl Tab {
             "pageup" => i.saturating_sub(page()),
             "pagedown" => (i + page()).min(last),
             "up" if i >= columns => i - columns,
-            "down" if i / columns < last / columns => (i + columns).min(last),
+            "down" if layout.row(i) < layout.row(last) => (i + columns).min(last),
             "up" | "down" => i,
             "left" if grid => i.saturating_sub(1),
             "right" if grid => (i + 1).min(last),
@@ -118,11 +188,11 @@ impl Tab {
     // anchor the new layout to the first visible file instead.
     fn reflow(&mut self, view: FileView, width: Pixels) {
         let old = self.view;
-        let height = self.row_height();
-        let columns = self.columns();
+        let before = self.file_layout();
         self.view = view;
         self.list_width = width;
-        if self.entries.is_empty() || (view == old && columns == self.columns()) {
+        let after = self.file_layout();
+        if self.entries.is_empty() || (view == old && before.columns == after.columns) {
             return;
         }
         // The initial directory load can request a reveal before the first
@@ -132,25 +202,26 @@ impl Tab {
             let i = self
                 .selected
                 .lead()
-                .filter(|i| *i / columns == pending.item_index)
-                .unwrap_or(pending.item_index * columns);
-            pending.item_index = i / self.columns();
+                .filter(|i| before.row(*i) == pending.item_index)
+                .unwrap_or(pending.item_index * before.columns);
+            pending.item_index = after.row(i);
             return;
         }
         let handle = state.base_handle.clone();
         drop(state);
         let top = -handle.offset().y;
-        let first = (top / height).floor() as usize * columns;
-        if let Some(i) = self.selected.lead().filter(|i| {
-            let y = height * (*i / columns);
-            y + height > top && y < top + handle.bounds().size.height
-        }) {
+        let first = (top / before.row_height).floor() as usize * before.columns;
+        if let Some(i) = self
+            .selected
+            .lead()
+            .filter(|i| before.intersects_viewport(*i, top, handle.bounds().size.height))
+        {
             self.scroll
-                .scroll_to_item(i / self.columns(), ScrollStrategy::Center);
+                .scroll_to_item(after.row(i), ScrollStrategy::Center);
         } else {
             let i = first.min(self.entries.len() - 1);
             self.scroll
-                .scroll_to_item_strict(i / self.columns(), ScrollStrategy::Top);
+                .scroll_to_item_strict(after.row(i), ScrollStrategy::Top);
         }
     }
 }
@@ -269,7 +340,7 @@ mod tests {
         let mut tab = populated_tab();
         tab.list_width = px(400.);
         tab.view.mode = ViewMode::Compact;
-        assert_eq!(tab.columns(), 2);
+        assert_eq!(tab.file_layout().columns, 2);
         assert_eq!(tab.adjacent("end"), Some(10));
         tab.selected = Rows::single(9);
         assert_eq!(tab.adjacent("pagedown"), Some(10));
@@ -299,15 +370,13 @@ mod tests {
     #[test]
     fn sizes_fit_the_available_width_and_stop_at_both_ends() {
         assert_eq!(FileView::default().mode, ViewMode::List);
-        assert_eq!(FileView::default().columns(px(1024.)), 1);
+        let columns = |view, width| FileLayout::new(view, px(width), false).columns;
+        assert_eq!(columns(FileView::default(), 1024.), 1);
         assert_eq!(IconSize::default(), IconSize::Medium);
         assert_eq!(IconSize::ALL.map(IconSize::edge), [32., 64., 96., 144.]);
-        assert_eq!(
-            IconSize::ALL.map(|s| grid(s).columns(px(592.))),
-            [7, 6, 4, 3]
-        );
-        assert_eq!(grid(IconSize::ExtraLarge).columns(px(0.)), 1);
-        assert_eq!(grid(IconSize::Medium).columns(px(591.)), 5);
+        assert_eq!(IconSize::ALL.map(|s| columns(grid(s), 592.)), [7, 6, 4, 3]);
+        assert_eq!(columns(grid(IconSize::ExtraLarge), 0.), 1);
+        assert_eq!(columns(grid(IconSize::Medium), 591.), 5);
         assert_eq!(IconSize::Small.step(-1), IconSize::Small);
         assert_eq!(IconSize::Large.step(-1), IconSize::Medium);
         assert_eq!(IconSize::Medium.step(1), IconSize::Large);
@@ -321,7 +390,7 @@ mod tests {
         assert_eq!(tab.adjacent("down"), Some(0));
         tab.view = grid(IconSize::Medium);
         tab.list_width = px(400.);
-        assert_eq!(tab.columns(), 4);
+        assert_eq!(tab.file_layout().columns, 4);
         tab.selected = Rows::single(3);
         assert_eq!(tab.adjacent("up"), Some(3));
         assert_eq!(tab.adjacent("right"), Some(4));
@@ -334,6 +403,61 @@ mod tests {
         assert_eq!(tab.adjacent("left"), Some(7));
         tab.entries.clear();
         assert_eq!(tab.adjacent("down"), None);
+    }
+
+    #[test]
+    fn marquee_and_arrows_follow_painted_rows_across_a_resize() {
+        let mut tab = populated_tab();
+        tab.view = grid(IconSize::Medium);
+        tab.selected = Rows::single(0);
+        tab.entries.truncate(5);
+        tab.list_width = px(303.);
+        let rect = Bounds::new(point(px(15.), px(125.)), size(px(15.), px(10.)));
+        // The scroll bounds resize before the next frame changes the column count.
+        for (actual, expected) in [(304., 2), (303., 3), (304., 2)] {
+            let frame = tab.file_layout();
+            assert_eq!(frame.entries(1, tab.entries.len()).start, expected);
+            assert_eq!(tab.adjacent("down"), Some(expected));
+            assert_eq!(
+                frame
+                    .intersecting(rect, px(actual), tab.entries.len())
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+            tab.reflow(tab.view, px(actual));
+        }
+        let frame = tab.file_layout();
+        assert_eq!(frame.entries(1, 5), 3..5);
+        let blank = Bounds::new(point(px(240.), px(125.)), size(px(10.), px(10.)));
+        assert!(frame.intersecting(blank, px(304.), 5).next().is_none());
+    }
+
+    #[test]
+    fn tag_sources_are_selectable_but_row_gaps_are_not() {
+        let mut tab = populated_tab();
+        tab.location = Location::Tag(crate::tags::Tag::Blue);
+        tab.list_width = px(400.);
+        for (mode, stride, inset) in [
+            (ViewMode::List, 45., 0.),
+            (ViewMode::Compact, 43., 1.),
+            (ViewMode::Icons, 133., 3.),
+        ] {
+            tab.view.mode = mode;
+            let frame = tab.file_layout();
+            assert_eq!(frame.row_height, px(stride));
+            assert_eq!(frame.item_height(), px(stride - 2. * inset));
+            let hit = |y| {
+                let rect = Bounds::new(point(px(15.), px(y)), size(px(1.), px(1.)));
+                frame
+                    .intersecting(rect, tab.list_width, tab.entries.len())
+                    .next()
+            };
+            assert_eq!(hit(stride - inset - 2.), Some(0));
+            if inset > 0. {
+                assert_eq!(hit(stride - 1.), None);
+            }
+            assert_eq!(hit(stride + inset), Some(frame.columns));
+        }
     }
 
     #[test]
@@ -375,9 +499,9 @@ mod tests {
             .0
             .borrow()
             .base_handle
-            .set_offset(gpui_kit::point(px(0.), -FileView::LIST_ROW * 9.));
+            .set_offset(gpui_kit::point(px(0.), -FileLayout::LIST_ROW * 9.));
         tab.reflow(grid(IconSize::Medium), px(400.));
-        assert_eq!(tab.columns(), 4);
+        assert_eq!(tab.file_layout().columns, 4);
         let state = tab.scroll.0.borrow();
         let pending = state.deferred_scroll_to_item.as_ref().unwrap();
         assert_eq!(pending.item_index, 2);
