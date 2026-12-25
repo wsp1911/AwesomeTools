@@ -1008,21 +1008,6 @@ impl Deck {
             }))
     }
 
-    fn cell(&self, p: usize, col: Column) -> Div {
-        let base = div().min_w_0().overflow_hidden();
-        match col {
-            Column::Name => base.flex_1(),
-            Column::Kind => base.w(relative(0.115)),
-            // Keep the file name readable when a side preview narrows the list.
-            Column::Modified => base.w(px(150.)).flex_shrink_0().when(
-                self.settings.preview_position == PreviewPosition::Right
-                    && self.panes[p].preview.expanded,
-                |s| s.max_w(relative(0.32)),
-            ),
-            Column::Size => base.w(relative(0.14)).text_right(),
-        }
-    }
-
     fn item(
         &self,
         p: usize,

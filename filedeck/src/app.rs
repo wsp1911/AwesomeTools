@@ -224,6 +224,7 @@ pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub tab_scroll: ScrollHandle,
+    pub column_splits: Option<[f32; 3]>,
     pub preview: PreviewState,
 }
 impl Pane {
@@ -420,6 +421,7 @@ impl Deck {
             tabs: vec![tab],
             active: 0,
             tab_scroll: ScrollHandle::new(),
+            column_splits: None,
             preview: PreviewState::default(),
         });
         self.load(id, mode, cx);

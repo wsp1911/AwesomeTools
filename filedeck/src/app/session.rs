@@ -64,6 +64,8 @@ enum PreviewHeight {
 struct SavedPane {
     tabs: Vec<SavedTab>,
     active: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_splits: Option<[f32; 3]>,
     preview_height: PreviewHeight,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_width: Option<Pixels>,
@@ -152,6 +154,7 @@ impl Selection {
 impl SavedPane {
     fn capture(pane: &Pane) -> Self {
         let mut saved = Self {
+            column_splits: pane.column_splits,
             preview_height: match (pane.preview.expanded, pane.preview.height) {
                 (false, _) => PreviewHeight::Collapsed,
                 (true, Some(h)) => PreviewHeight::Custom(h),
@@ -262,6 +265,9 @@ impl Session {
                 tabs,
                 active,
                 tab_scroll: ScrollHandle::new(),
+                column_splits: saved
+                    .column_splits
+                    .filter(|&[a, b, c]| 0. <= a && a <= b && b <= c && c <= 1.),
                 preview,
             });
         }
@@ -418,7 +424,7 @@ mod tests {
             "windowSize":{"width":1234,"height":765},
             "splits":{"side":0.4,"stack":0.3,"quad":0.6,"upper":0.47,"lower":0.55},
             "panes":[
-                {"active":1,"previewHeight":{"custom":152.5},"tabs":[
+                {"active":1,"columnSplits":[0.4,0.4,0.8],"previewHeight":{"custom":152.5},"tabs":[
                     {"path":cwd,"selected":"A","preview":"B"},
                     {"path":cwd,"sort":{"column":"size","reverse":true},"view":{"mode":"icons","iconSize":"extraLarge"}}
                 ]},
@@ -432,6 +438,8 @@ mod tests {
         let mut session: Session = config::read(&file).unwrap();
         let (panes, next_id, _) = session.restore_panes(cwd.into(), None, cwd);
         assert_eq!(next_id, 5);
+        assert_eq!(panes[0].column_splits, Some([0.4, 0.4, 0.8]));
+        assert_eq!(panes[1].column_splits, None);
         assert!(panes[0].preview.expanded);
         assert_eq!(panes[0].preview.height, Some(px(152.5)));
         assert_eq!(panes[0].preview.width, None);
@@ -501,7 +509,7 @@ mod tests {
             "layout":"single", "focused":9, "sidebarWidth":-1, "splits":{"side":1.2,"quad":0},
             "panes":[
                 {"active":99,"tabs":[{"path":"relative"},{"path":cwd},{"path":cwd.join("last")}],
-                 "previewHeight":{"custom":-80}},
+                 "previewHeight":{"custom":-80},"columnSplits":[0.5,0.2,0.8]},
                 {},{},{},{}
             ]
         }))
@@ -510,6 +518,7 @@ mod tests {
         assert_eq!(panes.len(), 4);
         assert_eq!(panes[0].tab().location, Location::Path(cwd.join("last")));
         assert!(!panes[0].preview.expanded);
+        assert_eq!(panes[0].column_splits, None);
         assert_eq!(panes[1].tab().location.folder(), Some(cwd));
         assert_eq!(session.focused, 0);
         assert_eq!(session.sidebar_width, MIN_SIDEBAR_WIDTH);

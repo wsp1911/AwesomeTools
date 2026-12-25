@@ -23,6 +23,44 @@ impl IconSize {
     }
 }
 
+const LIST_PADDING: Pixels = px(12.);
+const COLUMN_GAP: Pixels = px(8.);
+const COLUMN_MIN: [Pixels; 4] = [px(52.), px(28.), px(40.), px(32.)];
+
+// Store divider positions as fractions of the space left after the minimums.
+// A divider can push its neighbors, but cannot hide a column.
+fn resized_splits(widths: [Pixels; 4], divider: usize, delta: Pixels) -> [f32; 3] {
+    let extra: [Pixels; 4] = std::array::from_fn(|i| (widths[i] - COLUMN_MIN[i]).max(px(0.)));
+    let available = extra.iter().sum::<Pixels>().max(px(1.));
+    let target = (extra[..=divider].iter().sum::<Pixels>() + delta).clamp(px(0.), available);
+    std::array::from_fn(|i| {
+        let position = extra[..=i].iter().sum::<Pixels>();
+        let adjusted = if i < divider {
+            position.min(target)
+        } else if i > divider {
+            position.max(target)
+        } else {
+            target
+        };
+        adjusted / available
+    })
+}
+
+struct ResizeColumn {
+    pane: usize,
+    divider: usize,
+    cells: Rc<[Cell<Bounds<Pixels>>; 4]>,
+}
+
+impl ResizeColumn {
+    fn splits(&self, x: Pixels) -> [f32; 3] {
+        // Use the original header bounds throughout the drag, even after a reflow.
+        let widths = std::array::from_fn(|i| self.cells[i].get().size.width);
+        let origin = self.cells[self.divider].get().right() + COLUMN_GAP * 0.5;
+        resized_splits(widths, self.divider, x - origin)
+    }
+}
+
 fn sort_columns() -> [(Column, SharedString); 4] {
     [
         (Column::Name, t!("column.name").into()),
@@ -239,16 +277,53 @@ impl Deck {
         bar
     }
 
+    fn set_column_splits(&mut self, p: usize, splits: Option<[f32; 3]>, cx: &mut Context<Self>) {
+        if self.panes[p].column_splits != splits {
+            self.panes[p].column_splits = splits;
+            cx.notify();
+        }
+    }
+
+    fn cell(&self, p: usize, col: Column) -> Div {
+        let index = col as usize;
+        let base = div()
+            .min_w(COLUMN_MIN[index])
+            .overflow_hidden()
+            .when(col == Column::Size, |s| s.text_right());
+        if let Some([a, b, c]) = self.panes[p].column_splits {
+            let share = [a, b - a, c - b, 1. - c][index];
+            return base.flex_basis(COLUMN_MIN[index]).flex_grow(share);
+        }
+        match col {
+            Column::Name => base.flex_1(),
+            Column::Kind => base.w(relative(0.115)),
+            Column::Modified => base.w(px(150.)).when(
+                self.settings.preview_position == PreviewPosition::Right
+                    && self.panes[p].preview.expanded,
+                |s| s.max_w(relative(0.32)),
+            ),
+            Column::Size => base.w(relative(0.14)),
+        }
+    }
+
     pub(super) fn file_headers(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
         if tab.view.mode != ViewMode::List {
             return self.icon_header(p, tab, cx);
         }
         let colors = self.palette;
+        let cells = Rc::new(std::array::from_fn(|_| Cell::new(Bounds::default())));
         let mut heads = row()
             .h(px(27.))
             .flex_shrink_0()
-            .px(px(12.))
-            .gap(px(6.))
+            .px(LIST_PADDING)
+            .on_drag_move(
+                cx.listener(move |deck, event: &DragMoveEvent<ResizeColumn>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.pane == p {
+                        deck.set_column_splits(p, Some(drag.splits(event.event.position.x)), cx);
+                    }
+                }),
+            )
             .bg(colors.rail)
             .border_y_1()
             .border_color(colors.line);
@@ -259,9 +334,12 @@ impl Deck {
             } else {
                 name
             };
+            let measured = cells.clone();
             heads = heads.child(
                 self.cell(p, col)
                     .id(("sort", index))
+                    .relative()
+                    .on_prepaint(move |bounds, _, _| measured[index].set(bounds))
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.strip))
                     .child(
@@ -291,6 +369,43 @@ impl Deck {
                     )
                     .on_click(cx.listener(move |d, _, _, cx| d.sort(p, col, cx))),
             );
+            if col != Column::Size {
+                let owner = cx.entity();
+                let drag = ResizeColumn {
+                    pane: p,
+                    divider: index,
+                    cells: cells.clone(),
+                };
+                heads = heads.child(
+                    row()
+                        .id(("column-divider", index))
+                        .group("column-divider")
+                        .cursor_col_resize()
+                        .w(COLUMN_GAP)
+                        .flex_shrink_0()
+                        .h_full()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(1.))
+                                .h(px(15.))
+                                .group_hover("column-divider", |s| s.bg(colors.accent)),
+                        )
+                        .on_double_click(cx.listener(move |deck, _, _, cx| {
+                            deck.set_column_splits(p, None, cx);
+                        }))
+                        .on_drag(drag, move |drag, _, window, cx| {
+                            owner.update(cx, |deck, cx| {
+                                deck.set_column_splits(
+                                    p,
+                                    Some(drag.splits(window.mouse_position().x)),
+                                    cx,
+                                )
+                            });
+                            cx.new(|_| EmptyView)
+                        }),
+                );
+            }
         }
         heads
     }
@@ -360,9 +475,9 @@ impl Deck {
         row()
             .w_full()
             .h(FileView::LIST_ROW)
-            .pl(px(12.) - FileView::GUTTER)
-            .pr(px(12.))
-            .gap(px(6.))
+            .pl(LIST_PADDING - FileView::GUTTER)
+            .pr(LIST_PADDING)
+            .gap(COLUMN_GAP)
             .border_b_1()
             .border_color(colors.row_line)
             .child(
@@ -461,5 +576,28 @@ impl Deck {
                     .when(!rest.is_empty(), |s| s.child(line(rest))),
             )
             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COLUMN_MIN, resized_splits};
+    use gpui_kit::px;
+
+    #[test]
+    fn dragging_a_divider_first_redistributes_the_two_adjacent_columns() {
+        let widths = COLUMN_MIN.map(|min| min + px(50.));
+        assert_eq!(resized_splits(widths, 0, px(25.)), [0.375, 0.5, 0.75]);
+        assert_eq!(resized_splits(widths, 1, px(-25.)), [0.25, 0.375, 0.75]);
+        assert_eq!(resized_splits(widths, 2, px(25.)), [0.25, 0.5, 0.875]);
+    }
+
+    #[test]
+    fn dragging_past_minimums_pushes_other_dividers_without_crossing() {
+        let widths = COLUMN_MIN.map(|min| min + px(50.));
+        assert_eq!(resized_splits(widths, 0, px(75.)), [0.625, 0.625, 0.75]);
+        assert_eq!(resized_splits(widths, 2, px(-75.)), [0.25, 0.375, 0.375]);
+        assert_eq!(resized_splits(widths, 0, px(500.)), [1.; 3]);
+        assert_eq!(resized_splits(widths, 2, px(-500.)), [0.; 3]);
     }
 }
