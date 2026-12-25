@@ -132,6 +132,7 @@ impl Deck {
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let owner = owner.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .confirm()
                 .title(SharedString::from(t!("file_default.title", kind = ext)))
                 .description(SharedString::from(t!("file_default.windows", ext = ext)))

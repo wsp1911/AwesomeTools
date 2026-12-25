@@ -96,6 +96,7 @@ impl Deck {
             };
             let on_ok = confirm.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .width(px(440.))
                 .title(SharedString::from(t!(
                     "file_default.title",

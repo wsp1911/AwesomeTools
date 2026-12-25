@@ -28,6 +28,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
         input::{Input, InputState},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
@@ -888,6 +889,7 @@ impl Deck {
             let format = Format::ALL[selected.get()];
             let selected = selected.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .confirm()
                 .title(SharedString::from(t!("dialog.compress")))
                 .child(
@@ -964,6 +966,7 @@ impl Deck {
                     let colors = deck.palette;
                     window.open_alert_dialog(cx, move |dialog, _, _| {
                         dialog
+                            .entrance(DialogEntrance::None)
                             .title(SharedString::from(t!("menu.properties")))
                             .child(column().gap(px(8.)).children(fields.iter().map(
                                 |(key, value)| {

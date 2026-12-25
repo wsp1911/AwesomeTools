@@ -8,6 +8,7 @@ use crate::{
 use gpui_kit::{
     component::{
         WindowExt,
+        dialog::DialogEntrance,
         input::{Input, InputEvent, InputState},
         menu::ContextMenuExt,
         tooltip::Tooltip,
@@ -85,6 +86,7 @@ impl Deck {
             }
             let view = search.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .centered()
                 .width(px(660.))
                 .title(SharedString::from(title.clone()))

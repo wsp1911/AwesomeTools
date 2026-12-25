@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui_kit::{
     AppContext, AsyncApp, Context, FutureExt, SharedString, UniformListScrollHandle, Window,
-    component::{WindowExt, notification::Notification},
+    component::{WindowExt, dialog::DialogEntrance, notification::Notification},
 };
 use rust_i18n::t;
 use std::{
@@ -329,6 +329,7 @@ impl Deck {
             let owner = owner.clone();
             let paths = paths.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .confirm()
                 .title(SharedString::from(t!("menu.delete")))
                 .description(description.clone())

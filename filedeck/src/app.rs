@@ -24,6 +24,7 @@ use crate::{
 use gpui_kit::{
     component::{
         WindowExt,
+        dialog::DialogEntrance,
         input::{Input, InputState},
         slider::SliderState,
     },
@@ -816,6 +817,7 @@ impl Deck {
                 location.clone(),
             );
             dialog
+                .entrance(DialogEntrance::None)
                 .confirm()
                 .title(SharedString::from(title.clone()))
                 .child(Input::new(&input))

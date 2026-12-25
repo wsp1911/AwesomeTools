@@ -157,6 +157,7 @@ impl Deck {
             let deck = owner.clone();
             let restore = owner.clone();
             dialog
+                .entrance(DialogEntrance::None)
                 .confirm()
                 .centered()
                 .width(px(800.))
