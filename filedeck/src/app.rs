@@ -5,6 +5,7 @@ mod file_view;
 mod operations;
 mod selection;
 pub mod session;
+mod tagging;
 mod watch;
 
 pub use file_images::ImageKey;
@@ -16,6 +17,7 @@ use crate::{
     config::{Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
     places::{self, Drive, Group, PlaceAction, Places, SidebarPlace},
+    tags::{Tag, Tags},
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
@@ -68,6 +70,7 @@ impl Layout {
 #[serde(rename_all = "camelCase")]
 pub enum Location {
     Path(PathBuf),
+    Tag(Tag),
     Computer,
 }
 
@@ -75,7 +78,7 @@ impl Location {
     pub fn folder(&self) -> Option<&Path> {
         match self {
             Self::Path(path) => Some(path),
-            Self::Computer => None,
+            Self::Computer | Self::Tag(_) => None,
         }
     }
 
@@ -90,6 +93,7 @@ impl Location {
     pub fn label(&self) -> String {
         match self {
             Self::Path(path) => files::label(path),
+            Self::Tag(tag) => t!("tags.title", color = tag.label()).into_owned(),
             Self::Computer => t!("computer.title").into_owned(),
         }
     }
@@ -292,6 +296,8 @@ pub struct Deck {
     save_task: Option<Task<()>>,
     pub focused: usize,
     pub places: Places,
+    pub tags: Tags,
+    can_save_tags: bool,
     pub drives: Vec<Drive>,
     #[cfg(windows)]
     pub volumes: BTreeMap<char, computer::Volume>,
@@ -317,6 +323,7 @@ impl Deck {
         cx: &mut Context<Self>,
     ) -> Self {
         let saved = Places::load();
+        let tags = Tags::load();
         let settings = Settings::load();
         settings
             .as_ref()
@@ -328,6 +335,9 @@ impl Deck {
                 .as_ref()
                 .err()
                 .map(|e| t!("notice.layout_read", error = e).into_owned()),
+            tags.as_ref()
+                .err()
+                .map(|e| t!("tags.read_error", error = e).into_owned()),
             saved
                 .as_ref()
                 .err()
@@ -384,6 +394,8 @@ impl Deck {
             #[cfg(not(windows))]
             changing_defaults: false,
             palette,
+            can_save_tags: tags.is_ok(),
+            tags: tags.unwrap_or_default(),
             can_save: saved.is_ok(),
             places: saved.unwrap_or_default(),
             drives: vec![],
@@ -606,7 +618,8 @@ impl Deck {
             self.sync_watches(cx);
             return;
         };
-        let Some(path) = tab.location.folder().map(Path::to_owned) else {
+        let mut location = tab.location.clone();
+        if location == Location::Computer {
             tab.loading = false;
             tab.refreshing = false;
             tab.restore = None;
@@ -632,26 +645,33 @@ impl Deck {
             tab.clear_selection();
         }
         self.sync_watches(cx);
-        let ready = self.watches.get(&path).map(|watch| watch.ready.clone());
+        let ready = location
+            .folder()
+            .and_then(|path| self.watches.get(path))
+            .map(|watch| watch.ready.clone());
+        let tagged = match location {
+            Location::Tag(tag) if resort.is_none() => self.tags.paths(tag),
+            _ => Vec::new(),
+        };
         let work = cx.background_spawn(async move {
             if let Some(ready) = ready {
                 // Subscribe before scanning so no change can slip between the two.
                 let _ = ready.recv().await;
             }
-            // Resolve ".." through the filesystem even when the address crosses a link.
-            let path = if path
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
-            {
-                dunce::canonicalize(path)?
-            } else {
-                path
-            };
             let entries = if let Some(mut entries) = resort {
                 sort.apply(&mut entries);
                 entries
+            } else if let Location::Path(path) = &mut location {
+                // Resolve ".." through the filesystem even when the address crosses a link.
+                if path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                {
+                    *path = dunce::canonicalize(&*path)?;
+                }
+                files::list(path, sort)?
             } else {
-                files::list(&path, sort)?
+                files::tagged(tagged, sort)
             };
             let (selected, preview) = if let Load::Reveal(name) = mode {
                 let row = entries
@@ -659,11 +679,11 @@ impl Deck {
                     .position(|e| e.path.file_name() == Some(&name));
                 (row.map(Rows::single).unwrap_or_default(), None)
             } else if let Some(restore) = &restore {
-                restore.resolve(&entries)
+                restore.resolve(&entries, &location)
             } else {
                 (Rows::default(), None)
             };
-            Ok::<_, io::Error>((path, entries, selected, preview, restore))
+            Ok::<_, io::Error>((location, entries, selected, preview, restore))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -671,7 +691,7 @@ impl Deck {
                 let resolved_view = result
                     .as_ref()
                     .ok()
-                    .and_then(|(path, ..)| deck.folder_views.get(path))
+                    .and_then(|(location, ..)| deck.folder_views.get(location.folder()?))
                     .copied();
                 let Some(tab) = deck.tab_by_id(id).filter(|t| t.revision == rev) else {
                     return;
@@ -680,16 +700,16 @@ impl Deck {
                 tab.refreshing = false;
                 let pending = std::mem::take(&mut tab.refresh_pending);
                 match result {
-                    Ok((path, entries, mut selected, mut preview, restore)) => {
+                    Ok((location, entries, mut selected, mut preview, restore)) => {
                         if quiet {
                             // A user may have changed the selection while the scan ran.
                             let current = Selection::capture(tab);
                             if Some(&current) != restore.as_ref() {
-                                (selected, preview) = current.resolve(&entries);
+                                (selected, preview) = current.resolve(&entries, &location);
                             }
                         }
                         // A typed path containing ".." was resolved by the worker.
-                        if tab.location.folder() != Some(path.as_path())
+                        if tab.location != location
                             && let Some(view) = resolved_view
                         {
                             tab.view = view;
@@ -704,9 +724,10 @@ impl Deck {
                                 .scroll_to_item(index / tab.columns(), ScrollStrategy::Center);
                         }
                         tab.entries = entries;
-                        let visit = std::mem::take(&mut tab.record_visit).then(|| path.clone());
-                        tab.location = Location::Path(path);
-                        if let Some(path) = visit {
+                        tab.location = location;
+                        if std::mem::take(&mut tab.record_visit)
+                            && let Some(path) = tab.location.folder().map(Path::to_owned)
+                        {
                             deck.places.visit(path);
                             deck.persist();
                         }
@@ -947,7 +968,13 @@ impl Deck {
     }
     pub fn prompt(&mut self, p: usize, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = p;
-        let location = self.panes[p].tab().location.clone();
+        let location = match &edit {
+            Edit::Rename(path) => {
+                let Some(parent) = path.parent() else { return };
+                Location::Path(parent.to_owned())
+            }
+            _ => self.panes[p].tab().location.clone(),
+        };
         if location.folder().is_some() || matches!(edit, Edit::Path) {
             self.prompt_in(p, edit, location, window, cx);
         }

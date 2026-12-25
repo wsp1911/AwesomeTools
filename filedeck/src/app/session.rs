@@ -83,7 +83,7 @@ struct SavedTab {
     selection: Selection,
 }
 
-// Match names against the new directory listing, never stale row numbers.
+// Folder tabs store names. Tag tabs need full paths to distinguish equal names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Selection {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,11 +97,18 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    fn key<'a>(entry: &'a Entry, location: &Location) -> Option<&'a str> {
+        match location {
+            Location::Tag(_) => entry.path.to_str(),
+            _ => entry.path.file_name()?.to_str(),
+        }
+    }
+
     pub(super) fn capture(tab: &Tab) -> Self {
         if let Some(pending) = &tab.restore {
             return pending.clone();
         }
-        let name = |i: usize| Some(tab.entries.get(i)?.path.file_name()?.to_str()?.to_owned());
+        let name = |i: usize| Self::key(tab.entries.get(i)?, &tab.location).map(str::to_owned);
         Self {
             selected: tab.selected.lead.and_then(name),
             additional: tab
@@ -121,7 +128,7 @@ impl Selection {
         }
     }
 
-    pub(super) fn resolve(&self, entries: &[Entry]) -> (Rows, Option<usize>) {
+    pub(super) fn resolve(&self, entries: &[Entry], location: &Location) -> (Rows, Option<usize>) {
         let mut rows = Rows::default();
         let mut preview = None;
         if self == &Self::default() {
@@ -129,7 +136,7 @@ impl Selection {
         }
         let additional: HashSet<_> = self.additional.iter().map(String::as_str).collect();
         for (i, entry) in entries.iter().enumerate() {
-            let Some(name) = entry.path.file_name().and_then(|n| n.to_str()) else {
+            let Some(name) = Self::key(entry, location) else {
                 continue;
             };
             if Some(name) == self.selected.as_deref() || additional.contains(name) {
@@ -370,6 +377,47 @@ mod tests {
     }
 
     #[test]
+    fn tag_tabs_restore_selection_and_preview_by_path_even_with_equal_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let mut session: Session = serde_json::from_value(json!({
+            "layout": "single", "panes": [{"tabs":[{"tag":"blue"}]}]
+        }))
+        .unwrap();
+        let (mut panes, _, _) = session.restore_panes(cwd.into(), None, cwd);
+        let tab = panes[0].tab_mut();
+        assert_eq!(tab.location, Location::Tag(crate::tags::Tag::Blue));
+        assert!(tab.location.folder().is_none());
+        let paths = ["a", "b"].map(|name| {
+            let folder = cwd.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let file = folder.join("same.txt");
+            std::fs::write(&file, name).unwrap();
+            file
+        });
+        tab.restore = None;
+        tab.entries = files::tagged(paths.to_vec(), tab.sort);
+        assert_eq!(tab.entries[0].path, paths[0]);
+        tab.selected = Rows::single(1);
+        tab.preview_index = Some(0);
+        let saved = SavedPane::capture(&panes[0]);
+        let restored: SavedPane =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(saved, restored);
+        let tab = panes[0].tab_mut();
+        tab.entries.reverse();
+        let selection = &restored.tabs[0].selection;
+        assert_eq!(
+            selection.resolve(&tab.entries, &tab.location),
+            (Rows::single(0), Some(1))
+        );
+        assert_eq!(
+            selection.resolve(&tab.entries[1..], &tab.location),
+            (Rows::default(), Some(0))
+        );
+    }
+
+    #[test]
     fn first_launch_uses_startup_and_new_tab_paths() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -545,15 +593,18 @@ mod tests {
             serde_json::from_value(serde_json::to_value(Selection::capture(&tab)).unwrap())
                 .unwrap();
         tab.entries.reverse();
-        let (rows, _) = saved.resolve(&tab.entries);
+        let (rows, _) = saved.resolve(&tab.entries, &tab.location);
         assert_eq!(rows.indices, [1, 2, 3].into());
         assert_eq!(rows.lead, Some(1));
         assert_eq!(rows.anchor, Some(3));
-        let (remaining, _) = saved.resolve(&tab.entries[2..3]);
+        let (remaining, _) = saved.resolve(&tab.entries[2..3], &tab.location);
         assert_eq!(remaining, Rows::single(0));
 
         let legacy: Selection = serde_json::from_value(json!({"selected":"d"})).unwrap();
-        assert_eq!(legacy.resolve(&tab.entries).0, Rows::single(0));
+        assert_eq!(
+            legacy.resolve(&tab.entries, &tab.location).0,
+            Rows::single(0)
+        );
     }
 
     #[test]
@@ -570,7 +621,13 @@ mod tests {
         let saved = Selection::capture(&tab);
         std::fs::write(cwd.join("a"), "sample").unwrap();
         let entries = files::list(cwd, tab.sort).unwrap();
-        assert_eq!(saved.resolve(&entries), (Rows::single(1), Some(2)));
-        assert_eq!(saved.resolve(&entries[..2]), (Rows::single(1), None));
+        assert_eq!(
+            saved.resolve(&entries, &tab.location),
+            (Rows::single(1), Some(2))
+        );
+        assert_eq!(
+            saved.resolve(&entries[..2], &tab.location),
+            (Rows::single(1), None)
+        );
     }
 }

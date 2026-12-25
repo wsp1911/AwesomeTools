@@ -81,7 +81,12 @@ impl Category {
                 "theme.choose_image",
                 "theme.remove_image",
             ],
-            Self::Sidebar => &["sidebar.drives", "sidebar.frequent", "sidebar.recent"],
+            Self::Sidebar => &[
+                "sidebar.drives",
+                "sidebar.frequent",
+                "sidebar.recent",
+                "sidebar.tags",
+            ],
             Self::Preview => &[
                 "settings.preview_position",
                 "settings.preview_bottom",
@@ -483,7 +488,9 @@ impl SettingsDialog {
                 .child(divider(self.colors))
                 .child(self.toggle(Toggle::Frequent, cx))
                 .child(divider(self.colors))
-                .child(self.toggle(Toggle::Recent, cx)),
+                .child(self.toggle(Toggle::Recent, cx))
+                .child(divider(self.colors))
+                .child(self.toggle(Toggle::Tags, cx)),
             Category::Preview => self.preview(cx),
             Category::Search => self.search(cx),
             #[cfg(target_os = "macos")]

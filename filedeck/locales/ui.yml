@@ -30,6 +30,9 @@ sidebar:
   recent:
     zh-CN: "最近访问"
     en: "Recently Visited"
+  tags:
+    zh-CN: "颜色标签"
+    en: "Color Tags"
   favorites:
     zh-CN: "收藏夹"
     en: "Favorites"
@@ -727,3 +730,55 @@ search:
   error:
     zh-CN: "搜索失败 · %{error}"
     en: "Search failed · %{error}"
+tags:
+  red:
+    zh-CN: "红色"
+    en: "Red"
+  orange:
+    zh-CN: "橙色"
+    en: "Orange"
+  yellow:
+    zh-CN: "黄色"
+    en: "Yellow"
+  green:
+    zh-CN: "绿色"
+    en: "Green"
+  blue:
+    zh-CN: "蓝色"
+    en: "Blue"
+  purple:
+    zh-CN: "紫色"
+    en: "Purple"
+  gray:
+    zh-CN: "灰色"
+    en: "Gray"
+  title:
+    zh-CN: "%{color}标签"
+    en: "%{color} Tag"
+  clear:
+    zh-CN: "移除所有标签"
+    en: "Remove All Tags"
+  clear_tag:
+    zh-CN: "清除此标签"
+    en: "Clear This Tag"
+  reveal:
+    zh-CN: "打开所在文件夹"
+    en: "Show in Folder"
+  empty:
+    zh-CN: "暂无使用此标签的项目"
+    en: "No items with this tag"
+  unavailable:
+    zh-CN: "暂时不可用 · %{path}"
+    en: "Unavailable · %{path}"
+  read_error:
+    zh-CN: "无法读取颜色标签，已暂停写入：%{error}"
+    en: "Could not load color tags. Saving is disabled. %{error}"
+  save_error:
+    zh-CN: "无法保存颜色标签：%{error}"
+    en: "Could not save color tags. %{error}"
+  read_only:
+    zh-CN: "颜色标签读取失败，暂时无法保存更改"
+    en: "Cannot save changes because color tags failed to load."
+  invalid_path:
+    zh-CN: "无法为路径含无效字符的项目保存标签"
+    en: "Cannot save tags for paths containing invalid characters."

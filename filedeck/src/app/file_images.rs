@@ -85,8 +85,8 @@ impl ImageKey {
         }
         let scroll = tab.scroll.0.borrow();
         let handle = &scroll.base_handle;
-        let y = tab.view.row_height() * (i / tab.columns()) + handle.offset().y;
-        y < handle.bounds().size.height && y + tab.view.row_height() > gpui_kit::px(0.)
+        let y = tab.row_height() * (i / tab.columns()) + handle.offset().y;
+        y < handle.bounds().size.height && y + tab.row_height() > gpui_kit::px(0.)
     }
 }
 

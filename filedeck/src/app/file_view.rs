@@ -1,4 +1,4 @@
-use super::{Deck, Tab};
+use super::{Deck, Location, Tab};
 use gpui_kit::{Context, Pixels, ScrollDelta, ScrollEvent, ScrollStrategy, TouchPhase, px};
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,17 @@ impl FileView {
 }
 
 impl Tab {
+    pub const SOURCE_HEIGHT: Pixels = px(17.);
+
+    pub fn row_height(&self) -> Pixels {
+        let height = self.view.row_height();
+        if matches!(self.location, Location::Tag(_)) {
+            height + Self::SOURCE_HEIGHT
+        } else {
+            height
+        }
+    }
+
     pub fn columns(&self) -> usize {
         self.view.columns(self.list_width)
     }
@@ -86,7 +97,7 @@ impl Tab {
         let i = current.unwrap_or(0);
         let page = || {
             let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-            ((height / self.view.row_height()).floor() as usize).max(1) * columns
+            ((height / self.row_height()).floor() as usize).max(1) * columns
         };
         let next = match key {
             "home" => return Some(0),
@@ -107,6 +118,7 @@ impl Tab {
     // anchor the new layout to the first visible file instead.
     fn reflow(&mut self, view: FileView, width: Pixels) {
         let old = self.view;
+        let height = self.row_height();
         let columns = self.columns();
         self.view = view;
         self.list_width = width;
@@ -128,7 +140,6 @@ impl Tab {
         let handle = state.base_handle.clone();
         drop(state);
         let top = -handle.offset().y;
-        let height = old.row_height();
         let first = (top / height).floor() as usize * columns;
         if let Some(i) = self.selected.lead().filter(|i| {
             let y = height * (*i / columns);

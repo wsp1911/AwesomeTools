@@ -8,6 +8,7 @@ mod file_view;
 mod integration;
 mod open_with;
 mod settings;
+mod tagging;
 
 use crate::{
     app::{
@@ -307,19 +308,22 @@ impl PathMenu<'_> {
         mut menu: PopupMenu,
         p: usize,
         dir: bool,
-        paths: Vec<PathBuf>,
+        paths: Rc<Vec<PathBuf>>,
         can_extract: bool,
+        tagged: bool,
     ) -> PopupMenu {
         let single = paths.len() == 1;
-        let paths = Rc::new(paths);
         let sources = paths.clone();
-        menu = menu.item(self.item(
-            t!("menu.compress"),
-            IconName::FileArchive,
-            move |deck, _, window, cx| {
-                deck.prompt_compress(sources.clone(), dir, window, cx);
-            },
-        ));
+        menu = menu.item(
+            self.item(
+                t!("menu.compress"),
+                IconName::FileArchive,
+                move |deck, _, window, cx| {
+                    deck.prompt_compress(sources.clone(), dir, window, cx);
+                },
+            )
+            .disabled(!paths.iter().all(|path| path.parent() == self.path.parent())),
+        );
         if can_extract {
             for (label, icon, destination) in [
                 (
@@ -363,11 +367,13 @@ impl PathMenu<'_> {
         )
         .when(single, |menu| {
             menu.separator()
-                .item(self.item(
-                    t!("menu.paste_current"),
-                    IconName::ClipboardPaste,
-                    move |d, _, _, cx| d.paste(p, cx),
-                ))
+                .when(!tagged, |menu| {
+                    menu.item(self.item(
+                        t!("menu.paste_current"),
+                        IconName::ClipboardPaste,
+                        move |d, _, _, cx| d.paste(p, cx),
+                    ))
+                })
                 .item(self.properties())
         })
     }
@@ -716,6 +722,7 @@ impl Deck {
                 side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
             }
         }
+        side = self.tag_section(side, cx);
         side = side.child(
             section(t!("sidebar.favorites"), colors)
                 .group("pin-heading")
@@ -1028,7 +1035,17 @@ impl Deck {
         let item = match tab.view.mode {
             ViewMode::Compact => self.compact_item(i, e, artwork),
             ViewMode::List => self.list_item(p, e, artwork).id(("entry", i)),
-            ViewMode::Icons => Self::icon_item(i, tab, artwork, window, cx),
+            ViewMode::Icons => self.icon_item(i, tab, artwork, window, cx),
+        };
+        let tagged = matches!(tab.location, Location::Tag(_));
+        let item = if tagged {
+            column()
+                .id(("tag-result", i))
+                .w_full()
+                .child(item)
+                .child(self.tag_origin(i, e, tab.view.mode))
+        } else {
+            item
         };
         item.when(selected, |s| s.bg(colors.selection))
             .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
@@ -1119,7 +1136,20 @@ impl Deck {
                 let menu = menu.when(paths.len() == 1, |menu| {
                     target.open_menu(menu, p, dir, window, cx)
                 });
-                target.entry_menu(menu, p, dir, paths, can_extract)
+                let menu = menu.when(tagged && paths.len() == 1, |menu| {
+                    menu.item(target.item(
+                        t!("tags.reveal"),
+                        IconName::FolderOpen,
+                        move |d, path, _, cx| {
+                            if let Some(parent) = path.parent() {
+                                d.open_tab(p, parent.to_owned(), path.file_name(), cx);
+                            }
+                        },
+                    ))
+                });
+                let paths = Rc::new(paths);
+                let menu = Self::tag_menu(owner.clone(), paths.clone(), menu, window, cx);
+                target.entry_menu(menu.separator(), p, dir, paths, can_extract, tagged)
             })
             .into_any_element()
     }
@@ -1438,6 +1468,18 @@ impl Deck {
 
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
+        if let Location::Tag(tag) = tab.location {
+            return row()
+                .id(("address", p))
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .gap(px(7.))
+                .cursor_text()
+                .child(tag.dot(11.))
+                .child(text(tab.location.label(), 13., colors.ink))
+                .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)));
+        }
         let folder = tab.location.folder();
         let address = row()
             .id(("address", p))
@@ -1593,10 +1635,10 @@ impl Deck {
                     .size_full()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(if t.location == Location::Computer {
-                        glyph("monitor", 14., colors.accent)
-                    } else {
-                        glyph("folder", 14., colors.folder)
+                    .child(match t.location {
+                        Location::Computer => glyph("monitor", 14., colors.accent),
+                        Location::Tag(tag) => glyph("tag", 14., tag.color()),
+                        Location::Path(_) => glyph("folder", 14., colors.folder),
                     })
                     .child(
                         div()
@@ -1721,6 +1763,8 @@ impl Deck {
             Some(("loader", t!("folder.loading").into()))
         } else if let Some(e) = &tab.error {
             Some(("circle-alert", t!("folder.error", error = e).into_owned()))
+        } else if tab.entries.is_empty() && matches!(tab.location, Location::Tag(_)) {
+            Some(("tag", t!("tags.empty").into()))
         } else if tab.entries.is_empty() {
             Some(("folder-open", t!("folder.empty").into()))
         } else {
@@ -1739,7 +1783,7 @@ impl Deck {
         let owner = cx.entity();
         let columns = tab.columns();
         let row_count = tab.entries.len().div_ceil(columns);
-        let row_height = tab.view.row_height();
+        let row_height = tab.row_height();
         uniform_list(("files", tab.id), row_count, move |range, window, cx| {
             owner.update(cx, |d, cx| {
                 let tab = d.panes[p].tab();
@@ -1829,7 +1873,7 @@ impl Deck {
                             .on_click(cx.listener(move |d, _, _, cx| d.go_up(p, cx))),
                     )
                     .child(self.address(p, tab, cx))
-                    .when(tab.location.folder().is_some(), |s| {
+                    .when(tab.location != Location::Computer, |s| {
                         s.child(self.view_buttons(p, tab.view, cx))
                     })
                     .child(
@@ -1845,7 +1889,7 @@ impl Deck {
                         .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
                     ),
             );
-        let Some(path) = tab.location.folder() else {
+        if tab.location == Location::Computer {
             #[cfg(windows)]
             return pane.child(self.computer_view(p, tab, cx));
             #[cfg(not(windows))]
@@ -1862,9 +1906,12 @@ impl Deck {
             .flex_1()
             .min_h(MIN_LIST_HEIGHT)
             .overflow_hidden()
-            .when(!tab.loading && tab.error.is_none(), |list| {
-                self.file_drop_target(list, path, colors.accent.opacity(0.08), cx)
-            })
+            .when_some(
+                tab.location
+                    .folder()
+                    .filter(|_| !tab.loading && tab.error.is_none()),
+                |list, path| self.file_drop_target(list, path, colors.accent.opacity(0.08), cx),
+            )
             .child(self.file_list(p, tab, cx))
             .child(self.file_gestures(p, tab, cx))
             .on_prepaint(move |bounds, window, _| {
@@ -1906,7 +1953,7 @@ impl Deck {
                     .folder()
                     .map(Path::to_owned)
                 else {
-                    return menu;
+                    return Self::view_menu(&owner, p, menu, true, cx);
                 };
                 let picker = owner.clone();
                 let menu = menu

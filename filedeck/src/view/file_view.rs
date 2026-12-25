@@ -194,7 +194,7 @@ impl Deck {
                 },
             ));
         }
-        if include_list {
+        if include_list && owner.read(cx).panes[p].tab().location.folder().is_some() {
             let deck = owner.read(cx);
             let remembered = deck.panes[p]
                 .tab()
@@ -503,6 +503,31 @@ impl Deck {
             .into_any_element()
     }
 
+    pub(super) fn tag_origin(&self, i: usize, entry: &Entry, mode: ViewMode) -> Stateful<Div> {
+        let parent = entry.path.parent().unwrap_or(&entry.path).to_string_lossy();
+        let label = if entry.unavailable {
+            t!("tags.unavailable", path = parent).into_owned()
+        } else {
+            parent.into_owned()
+        };
+        let (label, tip) = cell_text(label, 11., self.palette.muted);
+        row()
+            .id(("tag-origin", i))
+            .w_full()
+            .h(Tab::SOURCE_HEIGHT)
+            .px(px(4.))
+            .when(mode == ViewMode::List, |s| {
+                s.border_b_1().border_color(self.palette.row_line)
+            })
+            .when(mode == ViewMode::Icons, |s| s.justify_center())
+            .when(entry.unavailable, |s| {
+                s.gap(px(3.))
+                    .child(glyph("circle-alert", 12., self.palette.secondary))
+            })
+            .child(label.text_ellipsis_start())
+            .tooltip(tip.tooltip())
+    }
+
     pub(super) fn list_item(&self, p: usize, e: &Entry, icon: AnyElement) -> Div {
         let colors = self.palette;
         let cell = |col| {
@@ -557,12 +582,17 @@ impl Deck {
             .pl(LIST_PADDING - FileView::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
-            .border_b_1()
-            .border_color(colors.row_line)
+            .when(self.panes[p].tab().location.folder().is_some(), |s| {
+                s.border_b_1().border_color(colors.row_line)
+            })
             .child(
-                cell(Column::Name)
-                    .tooltip(name_tip.tooltip())
-                    .child(row().gap(px(8.)).child(icon).child(name)),
+                cell(Column::Name).tooltip(name_tip.tooltip()).child(
+                    row()
+                        .gap(px(6.))
+                        .child(icon)
+                        .child(name)
+                        .children(self.tag_dots(&e.path)),
+                ),
             )
             .child(cell(Column::Kind).tooltip(kind_tip.tooltip()).child(kind))
             .child(modified)
@@ -581,10 +611,12 @@ impl Deck {
             .px(px(4.))
             .child(icon)
             .child(name.text_ellipsis_middle())
+            .children(self.tag_dots(&entry.path))
             .tooltip(tip.tooltip())
     }
 
     pub(super) fn icon_item(
+        &self,
         i: usize,
         tab: &Tab,
         icon: AnyElement,
@@ -618,6 +650,10 @@ impl Deck {
                 tip,
             )
         };
+        let icon = div().relative().child(icon).children(
+            self.tag_dots(&tab.entries[i].path)
+                .map(|dots| dots.absolute().bottom_0().right_0()),
+        );
         let item = column()
             .id(("entry", i))
             .w_full()
@@ -629,7 +665,13 @@ impl Deck {
         let (first, first_tip) = line(first);
         let caption = column()
             .w_full()
-            .h(px(32.))
+            .h(
+                if rest.is_empty() && matches!(tab.location, Location::Tag(_)) {
+                    px(16.)
+                } else {
+                    px(32.)
+                },
+            )
             .px(px(3.))
             .text_center()
             .text_size(px(12.))

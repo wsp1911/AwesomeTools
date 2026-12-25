@@ -14,6 +14,7 @@ mod places;
 mod platform;
 mod search;
 mod search_dialog;
+mod tags;
 mod theme;
 mod theme_editor;
 mod view;

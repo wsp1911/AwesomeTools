@@ -113,10 +113,9 @@ impl Marquee {
         Bounds::from_corners(self.start.min(&self.end), self.start.max(&self.end))
     }
 
-    fn rows(&self, view: FileView, width: Pixels, count: usize) -> Rows {
+    fn rows(&self, view: FileView, width: Pixels, count: usize, height: Pixels) -> Rows {
         let rect = self.rect();
         let columns = view.columns(width);
-        let height = view.row_height();
         let first = (rect.top() / height).floor() as usize;
         let end = ((rect.bottom() / height).floor() as usize + 1).min(count.div_ceil(columns));
         let cell = (width - FileView::GUTTER * 2.) / columns as f32;
@@ -188,6 +187,7 @@ impl Deck {
 
     pub fn extend_marquee(&mut self, p: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         let tab = self.panes[p].tab_mut();
+        let height = tab.row_height();
         let Some(drag) = tab.marquee.as_mut() else {
             return;
         };
@@ -205,7 +205,7 @@ impl Deck {
         }
         drag.dragging = true;
         drag.end = end;
-        tab.selected = drag.rows(tab.view, area.size.width, tab.entries.len());
+        tab.selected = drag.rows(tab.view, area.size.width, tab.entries.len(), height);
         cx.notify();
     }
 
@@ -237,15 +237,18 @@ mod tests {
             additive: false,
             dragging: true,
         };
-        let rows = drag.rows(grid, px(400.), 5);
+        let rows = drag.rows(grid, px(400.), 5, grid.row_height());
         assert_eq!(rows.indices, [0, 1, 4].into());
         std::mem::swap(&mut drag.start, &mut drag.end);
-        assert_eq!(drag.rows(grid, px(400.), 5), rows);
+        assert_eq!(drag.rows(grid, px(400.), 5, grid.row_height()), rows);
         drag.additive = true;
-        assert_eq!(drag.rows(grid, px(400.), 5).indices, [0, 1, 2, 4].into());
+        assert_eq!(
+            drag.rows(grid, px(400.), 5, grid.row_height()).indices,
+            [0, 1, 2, 4].into()
+        );
         drag.start = point(px(102.), px(4.));
         drag.end = point(px(106.), px(52.));
-        assert_eq!(drag.rows(grid, px(400.), 5), drag.before);
+        assert_eq!(drag.rows(grid, px(400.), 5, grid.row_height()), drag.before);
     }
 
     #[test]
@@ -261,9 +264,19 @@ mod tests {
             mode: ViewMode::Compact,
             ..Default::default()
         };
-        assert_eq!(drag.rows(compact, px(400.), 500).indices, [200, 202].into());
         assert_eq!(
-            drag.rows(FileView::default(), px(400.), 500).indices,
+            drag.rows(compact, px(400.), 500, compact.row_height())
+                .indices,
+            [200, 202].into()
+        );
+        assert_eq!(
+            drag.rows(
+                FileView::default(),
+                px(400.),
+                500,
+                FileView::default().row_height()
+            )
+            .indices,
             [92, 93, 94].into()
         );
     }

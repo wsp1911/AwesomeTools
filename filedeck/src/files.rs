@@ -22,6 +22,7 @@ pub struct Entry {
     pub name: String,
     sort_name: String,
     pub dir: bool,
+    pub unavailable: bool,
     pub extension: Option<String>,
     pub modified: Option<SystemTime>,
     pub size: Option<u64>,
@@ -71,30 +72,41 @@ impl Sort {
     }
 }
 
-pub fn list(path: &Path, sort: Sort) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for item in fs::read_dir(path)? {
-        let item = item?;
-        let path = item.path();
+impl Entry {
+    fn from_path(path: PathBuf) -> Self {
+        let name = label(&path);
         let meta = fs::metadata(&path).ok();
         let dir = meta.as_ref().is_some_and(|m| m.is_dir());
         let extension = path
             .extension()
             .filter(|ext| !dir && !ext.is_empty())
             .map(|ext| ext.to_string_lossy().to_uppercase());
-        let name = label(&path);
-        entries.push(Entry {
+        Self {
             sort_name: name.to_lowercase(),
             name,
             path,
             dir,
+            unavailable: meta.is_none(),
             extension,
             size: meta.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
             modified: meta.and_then(|m| m.modified().ok()),
-        });
+        }
+    }
+}
+
+pub fn list(path: &Path, sort: Sort) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(path)? {
+        entries.push(Entry::from_path(item?.path()));
     }
     sort.apply(&mut entries);
     Ok(entries)
+}
+
+pub fn tagged(paths: Vec<PathBuf>, sort: Sort) -> Vec<Entry> {
+    let mut entries: Vec<_> = paths.into_iter().map(Entry::from_path).collect();
+    sort.apply(&mut entries);
+    entries
 }
 
 pub fn size(bytes: u64) -> String {

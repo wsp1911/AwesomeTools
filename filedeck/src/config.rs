@@ -48,6 +48,7 @@ pub enum Toggle {
     Drives,
     Frequent,
     Recent,
+    Tags,
     #[cfg(target_os = "macos")]
     Spotlight,
 }
@@ -57,6 +58,7 @@ impl Toggle {
         Self::Drives,
         Self::Frequent,
         Self::Recent,
+        Self::Tags,
         #[cfg(target_os = "macos")]
         Self::Spotlight,
     ];
@@ -66,6 +68,7 @@ impl Toggle {
             Self::Drives => "showDrives",
             Self::Frequent => "showFrequent",
             Self::Recent => "showRecent",
+            Self::Tags => "showTags",
             #[cfg(target_os = "macos")]
             Self::Spotlight => "useSpotlight",
         }
@@ -76,6 +79,7 @@ impl Toggle {
             Self::Drives => t!("sidebar.drives"),
             Self::Frequent => t!("sidebar.frequent"),
             Self::Recent => t!("sidebar.recent"),
+            Self::Tags => t!("sidebar.tags"),
             #[cfg(target_os = "macos")]
             Self::Spotlight => t!("settings.spotlight"),
         }

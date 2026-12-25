@@ -206,6 +206,16 @@ impl Changes {
         false
     }
 
+    fn update_tags(&self, tags: &mut super::Tags) {
+        tags.update_paths(|path| {
+            if path.ancestors().any(|parent| self.deleted.contains(parent)) {
+                return false;
+            }
+            self.rebase(path);
+            true
+        });
+    }
+
     fn reload(&self, tab: &mut Tab) -> Option<Load> {
         let super::Location::Path(path) = &mut tab.location else {
             return None;
@@ -228,6 +238,9 @@ impl Changes {
         }
         deck.clipboard.update_cut(&self);
         if !self.moved.is_empty() || !self.deleted.is_empty() {
+            let mut tags = deck.tags.clone();
+            self.update_tags(&mut tags);
+            deck.replace_tags(tags, cx);
             deck.folder_views = std::mem::take(&mut deck.folder_views)
                 .into_iter()
                 .filter_map(|(mut path, view)| {
@@ -447,6 +460,35 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn moving_or_trashing_a_folder_updates_all_descendant_tags_only() {
+        use crate::tags::{Tag, Tags};
+        let mut tags = Tags::default();
+        let folder = PathBuf::from("from/project");
+        let child = folder.join("notes/todo");
+        let other = PathBuf::from("from/project-old/notes/todo");
+        tags.toggle(
+            &[folder.clone(), child.clone(), other.clone()],
+            Some(Tag::Red),
+        );
+        tags.toggle(&[child], Some(Tag::Blue));
+        let mut changes = Changes::default();
+        let dest = PathBuf::from("to/renamed");
+        changes.moved(folder.clone(), dest.clone());
+        changes.update_tags(&mut tags);
+        assert!(!tags.contains(Tag::Red, &folder));
+        assert!(tags.contains(Tag::Red, &dest));
+        assert_eq!(
+            tags.for_path(&dest.join("notes/todo")).collect::<Vec<_>>(),
+            [Tag::Red, Tag::Blue]
+        );
+        let mut trash = Changes::default();
+        trash.deleted.insert(dest);
+        trash.update_tags(&mut tags);
+        assert_eq!(tags.paths(Tag::Red), [other]);
+        assert_eq!(tags.used().collect::<Vec<_>>(), [(Tag::Red, 1)]);
     }
 
     #[test]
