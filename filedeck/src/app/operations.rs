@@ -69,11 +69,8 @@ impl FileClipboard {
         if changes.finished_cut == Some(self.cut_id) {
             cut.busy = false;
         }
-        cut.remaining.retain(|path| {
-            !path
-                .ancestors()
-                .any(|p| changes.moved.contains_key(p) || changes.deleted.contains(p))
-        });
+        cut.remaining
+            .retain(|path| matches!(changes.path_change(path), PathChange::Unchanged));
     }
 
     fn resolve(
@@ -174,6 +171,12 @@ pub(super) struct Changes {
     finished_cut: Option<u64>,
 }
 
+enum PathChange<'a> {
+    Unchanged,
+    Moved(PathBuf),
+    Deleted { root: &'a Path },
+}
+
 impl Changes {
     pub(super) fn refresh(&mut self, path: PathBuf) {
         self.directories.insert(path);
@@ -191,45 +194,57 @@ impl Changes {
         Ok(())
     }
 
-    fn rebase(&self, path: &mut PathBuf) -> bool {
-        for from in path.ancestors() {
-            if let Some(to) = self.moved.get(from) {
-                let tail = path.strip_prefix(from).unwrap();
-                *path = if tail.as_os_str().is_empty() {
-                    to.clone()
-                } else {
-                    to.join(tail)
-                };
-                return true;
+    fn path_change<'a>(&self, path: &'a Path) -> PathChange<'a> {
+        // Tag tabs can select both an ancestor and a descendant. A deletion
+        // covers the outermost removed tree, but the most specific move wins.
+        if !self.deleted.is_empty()
+            && let Some(root) = path
+                .ancestors()
+                .filter(|p| self.deleted.contains(*p))
+                .last()
+        {
+            return PathChange::Deleted { root };
+        }
+        if !self.moved.is_empty() {
+            for from in path.ancestors() {
+                if let Some(to) = self.moved.get(from) {
+                    let tail = path.strip_prefix(from).unwrap();
+                    return PathChange::Moved(if tail.as_os_str().is_empty() {
+                        to.clone()
+                    } else {
+                        to.join(tail)
+                    });
+                }
             }
         }
-        false
+        PathChange::Unchanged
     }
 
-    fn update_tags(&self, tags: &mut super::Tags) {
-        tags.update_paths(|path| {
-            if path.ancestors().any(|parent| self.deleted.contains(parent)) {
-                return false;
-            }
-            self.rebase(path);
-            true
-        });
+    fn update_saved_path(&self, path: &mut PathBuf) -> bool {
+        match self.path_change(path) {
+            PathChange::Deleted { .. } => return false,
+            PathChange::Moved(to) => *path = to,
+            PathChange::Unchanged => {}
+        }
+        true
     }
 
     fn reload(&self, tab: &mut Tab) -> Option<Load> {
         let super::Location::Path(path) = &mut tab.location else {
             return None;
         };
-        if let Some(parent) = path
-            .ancestors()
-            .find(|path| self.deleted.contains(*path))
-            .and_then(Path::parent)
-        {
-            *path = parent.to_owned();
-            tab.scroll = UniformListScrollHandle::new();
-            return Some(Load::Read);
+        match self.path_change(path) {
+            PathChange::Deleted { root } => {
+                *path = root.parent()?.to_owned();
+                tab.scroll = UniformListScrollHandle::new();
+                Some(Load::Read)
+            }
+            PathChange::Moved(to) => {
+                *path = to;
+                Some(Load::Restore)
+            }
+            PathChange::Unchanged => self.directories.contains(path).then_some(Load::Restore),
         }
-        (self.rebase(path) || self.directories.contains(path)).then_some(Load::Restore)
     }
 
     fn apply(self, deck: &mut Deck, cx: &mut Context<Deck>) {
@@ -239,16 +254,13 @@ impl Changes {
         deck.clipboard.update_cut(&self);
         if !self.moved.is_empty() || !self.deleted.is_empty() {
             let mut tags = deck.tags.clone();
-            self.update_tags(&mut tags);
+            tags.update_paths(|path| self.update_saved_path(path));
             deck.replace_tags(tags, cx);
             deck.folder_views = std::mem::take(&mut deck.folder_views)
                 .into_iter()
                 .filter_map(|(mut path, view)| {
-                    if path.ancestors().any(|parent| self.deleted.contains(parent)) {
-                        return None;
-                    }
-                    self.rebase(&mut path);
-                    path.to_str().is_some().then_some((path, view))
+                    (self.update_saved_path(&mut path) && path.to_str().is_some())
+                        .then_some((path, view))
                 })
                 .collect();
         }
@@ -280,7 +292,10 @@ impl Changes {
                 )
                 .chain(deck.places.visits.iter_mut().map(|visit| &mut visit.path))
             {
-                changed |= self.rebase(path);
+                if let PathChange::Moved(to) = self.path_change(path) {
+                    *path = to;
+                    changed = true;
+                }
             }
             if changed {
                 deck.persist();
@@ -477,7 +492,7 @@ mod tests {
         let mut changes = Changes::default();
         let dest = PathBuf::from("to/renamed");
         changes.moved(folder.clone(), dest.clone());
-        changes.update_tags(&mut tags);
+        tags.update_paths(|path| changes.update_saved_path(path));
         assert!(!tags.contains(Tag::Red, &folder));
         assert!(tags.contains(Tag::Red, &dest));
         assert_eq!(
@@ -486,7 +501,7 @@ mod tests {
         );
         let mut trash = Changes::default();
         trash.deleted.insert(dest);
-        trash.update_tags(&mut tags);
+        tags.update_paths(|path| trash.update_saved_path(path));
         assert_eq!(tags.paths(Tag::Red), [other]);
         assert_eq!(tags.used().collect::<Vec<_>>(), [(Tag::Red, 1)]);
     }
@@ -532,7 +547,10 @@ mod tests {
         let mut tab = Tab::new(1, left.join("folder/nested"));
         assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
         assert_eq!(tab.location.folder().unwrap(), right.join("folder/nested"));
-        assert!(!changes.rebase(&mut left.join("a")));
+        assert!(matches!(
+            changes.path_change(&left.join("a")),
+            PathChange::Unchanged
+        ));
         clipboard.update_cut(&changes);
         let (retry, action) = clipboard
             .resolve(paths.clone(), Some(1), root.path().to_owned())
@@ -600,6 +618,41 @@ mod tests {
         assert_eq!(changes.directories, [dir.to_owned()].into());
         assert!(!dir.join("broken").exists());
         assert_eq!(fs::read(dir.join("good/source")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn nested_moves_use_the_most_specific_destination_for_every_descendant() {
+        let mut changes = Changes::default();
+        changes.moved("work/Z/A".into(), "dest/A".into());
+        changes.moved("work/Z".into(), "dest/Z".into());
+        let mut tab = Tab::new(1, "work/Z/A/notes".into());
+        let mut saved = PathBuf::from("work/Z/A/notes");
+        let mut clipboard = cut_clipboard(&[saved.clone(), "work/Z-other".into()]);
+        clipboard.update_cut(&changes);
+        assert_eq!(
+            clipboard.cut.unwrap().remaining,
+            [PathBuf::from("work/Z-other")]
+        );
+        assert!(changes.update_saved_path(&mut saved));
+        assert_eq!(saved, Path::new("dest/A/notes"));
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
+        assert_eq!(tab.location.folder(), Some(saved.as_path()));
+    }
+
+    #[test]
+    fn nested_deletions_skip_the_entire_removed_tree_but_not_failed_parents() {
+        let mut changes = Changes::default();
+        changes.deleted.insert("work/Z/middle/A".into());
+        let mut tab = Tab::new(1, "work/Z/middle/A/notes".into());
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Read)));
+        assert_eq!(tab.location.folder(), Some(Path::new("work/Z/middle")));
+
+        changes.deleted.insert("work/Z".into());
+        for path in ["work/Z/middle/A/notes", "work/Z/middle/A", "work/Z/middle"] {
+            let mut tab = Tab::new(1, path.into());
+            assert!(matches!(changes.reload(&mut tab), Some(Load::Read)));
+            assert_eq!(tab.location.folder(), Some(Path::new("work")));
+        }
     }
 
     #[test]
