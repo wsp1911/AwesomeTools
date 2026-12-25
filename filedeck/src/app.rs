@@ -2,6 +2,7 @@
 mod computer;
 mod file_images;
 mod file_view;
+mod inline_edit;
 mod loading;
 mod operations;
 mod selection;
@@ -11,6 +12,7 @@ mod watch;
 
 pub use file_images::ImageKey;
 pub use file_view::{FileLayout, FileView, IconSize, ViewMode};
+pub use inline_edit::{EditTarget, InlineEdit};
 pub use operations::{ClipboardAction, can_move_to};
 pub use selection::{Rows, Select};
 
@@ -220,12 +222,10 @@ impl Pane {
     }
 }
 
-#[derive(Clone)]
-pub enum Edit {
-    Path,
+#[derive(Clone, Copy)]
+pub enum Create {
     File,
     Folder,
-    Rename(PathBuf),
     Group,
 }
 
@@ -264,6 +264,7 @@ pub struct Deck {
     pub wallpaper: Option<Entity<Wallpaper>>,
     pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
+    pub editor: Option<InlineEdit>,
     next_id: usize,
     next_operation_id: usize,
     clipboard: operations::FileClipboard,
@@ -359,6 +360,7 @@ impl Deck {
             #[cfg(windows)]
             volumes: BTreeMap::new(),
             focus,
+            editor: None,
             next_id,
             next_operation_id: 0,
             clipboard: Default::default(),
@@ -764,58 +766,26 @@ impl Deck {
         }
         cx.notify();
     }
-    pub fn prompt(&mut self, p: usize, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        self.focused = p;
-        let location = match &edit {
-            Edit::Rename(path) => {
-                let Some(parent) = path.parent() else { return };
-                Location::Path(parent.to_owned())
-            }
-            _ => self.panes[p].tab().location.clone(),
-        };
-        if location.folder().is_some() || matches!(edit, Edit::Path) {
-            self.prompt_in(p, edit, location, window, cx);
-        }
-    }
-    pub fn prompt_in(
+    pub fn prompt_create(
         &mut self,
-        p: usize,
-        edit: Edit,
-        location: Location,
+        kind: Create,
+        parent: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (title, initial) = match &edit {
-            Edit::Path => (
-                t!("dialog.go_to"),
-                location
-                    .folder()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-            ),
-            Edit::File => (t!("dialog.new_file"), String::new()),
-            Edit::Folder => (t!("dialog.new_folder"), String::new()),
-            Edit::Rename(path) => (t!("dialog.rename"), files::label(path)),
-            Edit::Group => (t!("sidebar.new_group"), String::new()),
+        let title = match kind {
+            Create::File => t!("dialog.new_file"),
+            Create::Folder => t!("dialog.new_folder"),
+            Create::Group => t!("sidebar.new_group"),
         };
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(initial, window, cx);
-            state.select_all(window, cx);
-            state
-        });
+        let input = cx.new(|cx| InputState::new(window, cx));
         let entity = cx.entity();
         let first = Cell::new(true);
         window.open_alert_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 input.focus_handle(cx).focus(window, cx);
             }
-            let (entity, input, edit, location) = (
-                entity.clone(),
-                input.clone(),
-                edit.clone(),
-                location.clone(),
-            );
+            let (entity, input, parent) = (entity.clone(), input.clone(), parent.clone());
             dialog
                 .entrance(DialogEntrance::None)
                 .confirm()
@@ -828,36 +798,15 @@ impl Deck {
                     if name.is_empty() {
                         return false;
                     }
-                    entity.update(cx, |deck, cx| {
-                        deck.apply_edit(p, edit.clone(), location.clone(), name, cx)
-                    });
+                    entity.update(cx, |deck, cx| deck.create(kind, parent.clone(), name, cx));
                     true
                 })
         });
         cx.notify();
     }
-    fn apply_edit(
-        &mut self,
-        p: usize,
-        edit: Edit,
-        location: Location,
-        name: String,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(edit, Edit::Path) {
-            if let Some(dest) = location.resolve_address(&name) {
-                self.navigate(p, dest, cx);
-            } else {
-                self.notice = t!("error.absolute_path").into_owned();
-                cx.notify();
-            }
-            return;
-        }
-        let Location::Path(parent) = location else {
-            return;
-        };
-        match edit {
-            Edit::Group => {
+    fn create(&mut self, kind: Create, parent: PathBuf, name: String, cx: &mut Context<Self>) {
+        match kind {
+            Create::Group => {
                 if let Some(i) = self.places.groups.iter().position(|g| g.name == name) {
                     self.pin(Some(i), cx);
                 } else {
@@ -868,7 +817,7 @@ impl Deck {
                     self.persist();
                 }
             }
-            _ => {
+            Create::File | Create::Folder => {
                 let to = match files::child_path(&parent, &name) {
                     Ok(to) => to,
                     Err(e) => {
@@ -881,15 +830,10 @@ impl Deck {
                     None,
                     move |changes| {
                         changes.refresh(parent);
-                        match edit {
-                            Edit::File => fs::File::create_new(to).map(drop),
-                            Edit::Folder => fs::create_dir(to),
-                            Edit::Rename(from) if from != to => {
-                                renamore::rename_exclusive(&from, &to)?;
-                                changes.moved(from, to);
-                                Ok(())
-                            }
-                            _ => Ok(()),
+                        if matches!(kind, Create::File) {
+                            fs::File::create_new(to).map(drop)
+                        } else {
+                            fs::create_dir(to)
                         }
                     },
                     cx,

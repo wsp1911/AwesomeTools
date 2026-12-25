@@ -186,7 +186,14 @@ impl Changes {
         self.directories.insert(path);
     }
 
-    pub(super) fn moved(&mut self, from: PathBuf, to: PathBuf) {
+    pub(super) fn rename(&mut self, from: PathBuf, to: PathBuf) -> io::Result<()> {
+        self.refresh(from.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned());
+        renamore::rename_exclusive(&from, &to)?;
+        self.moved(from, to);
+        Ok(())
+    }
+
+    fn moved(&mut self, from: PathBuf, to: PathBuf) {
         self.moved.insert(from, to);
     }
 
@@ -247,7 +254,19 @@ impl Changes {
                 *path = to;
                 Some(Load::Restore)
             }
-            PathChange::Unchanged => self.directories.contains(path).then_some(Load::Restore),
+            PathChange::Unchanged if self.directories.contains(path) => {
+                // Keep the renamed item selected even if sorting moves it to another row.
+                if tab.selected.len() == 1
+                    && let Some(entry) = tab.selected.lead().and_then(|i| tab.entries.get(i))
+                    && let Some(to) = self.moved.get(&entry.path)
+                    && to.parent() == Some(path)
+                    && let Some(name) = to.file_name()
+                {
+                    return Some(Load::Reveal(name.to_owned()));
+                }
+                Some(Load::Restore)
+            }
+            PathChange::Unchanged => None,
         }
     }
 
@@ -674,6 +693,31 @@ mod tests {
             assert!(matches!(changes.reload(&mut tab), Some(Load::Read)));
             assert_eq!(tab.location.folder(), Some(Path::new("work")));
         }
+    }
+
+    #[test]
+    fn rename_never_overwrites_and_only_follows_a_successful_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.txt");
+        let existing = root.path().join("b.txt");
+        fs::write(&source, "a").unwrap();
+        fs::write(&existing, "b").unwrap();
+        let mut tab = Tab::new(1, root.path().to_owned());
+        tab.entries = files::list(root.path(), tab.sort).unwrap();
+        tab.selected = crate::app::Rows::single(0);
+
+        let mut changes = Changes::default();
+        assert!(changes.rename(source.clone(), existing.clone()).is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"b");
+        assert_eq!(fs::read(&source).unwrap(), b"a");
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
+
+        let dest = root.path().join("z.txt");
+        changes.rename(source, dest.clone()).unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"a");
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Reveal(name)) if name == "z.txt"));
+        tab.selected = crate::app::Rows::single(1);
+        assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
     }
 
     #[test]

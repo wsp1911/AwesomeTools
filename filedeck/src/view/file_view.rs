@@ -528,7 +528,13 @@ impl Deck {
             .tooltip(tip.tooltip())
     }
 
-    pub(super) fn list_item(&self, p: usize, e: &Entry, icon: AnyElement) -> Div {
+    pub(super) fn list_item(
+        &self,
+        p: usize,
+        e: &Entry,
+        icon: AnyElement,
+        editor: Option<Div>,
+    ) -> Div {
         let colors = self.palette;
         let cell = |col| {
             self.cell(p, col)
@@ -586,20 +592,28 @@ impl Deck {
                 s.border_b_1().border_color(colors.row_line)
             })
             .child(
-                cell(Column::Name).tooltip(name_tip.tooltip()).child(
-                    row()
-                        .gap(px(6.))
-                        .child(icon)
-                        .child(name)
-                        .children(self.tag_dots(&e.path)),
-                ),
+                cell(Column::Name)
+                    .when(editor.is_none(), |cell| cell.tooltip(name_tip.tooltip()))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .child(icon)
+                            .child(editor.unwrap_or(name))
+                            .children(self.tag_dots(&e.path)),
+                    ),
             )
             .child(cell(Column::Kind).tooltip(kind_tip.tooltip()).child(kind))
             .child(modified)
             .child(cell(Column::Size).tooltip(size_tip.tooltip()).child(size))
     }
 
-    pub(super) fn compact_item(&self, i: usize, entry: &Entry, icon: AnyElement) -> Stateful<Div> {
+    pub(super) fn compact_item(
+        &self,
+        i: usize,
+        entry: &Entry,
+        icon: AnyElement,
+        editor: Option<Div>,
+    ) -> Stateful<Div> {
         let (name, tip) = cell_text(entry.name.clone(), 12., self.palette.ink);
         row()
             .id(("entry", i))
@@ -610,9 +624,9 @@ impl Deck {
             .gap(px(6.))
             .px(px(4.))
             .child(icon)
-            .child(name.text_ellipsis_middle())
+            .when(editor.is_none(), |item| item.tooltip(tip.tooltip()))
+            .child(editor.unwrap_or_else(|| name.text_ellipsis_middle()))
             .children(self.tag_dots(&entry.path))
-            .tooltip(tip.tooltip())
     }
 
     pub(super) fn icon_item(
@@ -621,14 +635,29 @@ impl Deck {
         tab: &Tab,
         layout: FileLayout,
         icon: AnyElement,
+        editor: Option<Div>,
         window: &Window,
-        cx: &App,
     ) -> Stateful<Div> {
+        let icon = div().relative().child(icon).children(
+            self.tag_dots(&tab.entries[i].path)
+                .map(|dots| dots.absolute().bottom_0().right_0()),
+        );
+        let item = column()
+            .id(("entry", i))
+            .w_full()
+            .items_center()
+            .rounded(px(5.))
+            .py(px(5.))
+            .gap(px(4.))
+            .child(icon);
+        if let Some(field) = editor {
+            return item.child(row().w_full().h(px(32.)).items_start().child(field));
+        }
         let name = tab.entries[i].name.as_str();
         let width = layout.cell_width(tab.list_width);
         // GPUI's middle ellipsis is single-line. Wrap once, then truncate the
         // second line in the middle so the extension remains visible.
-        let mut wrapper = cx
+        let mut wrapper = window
             .text_system()
             .line_wrapper(window.text_style().font(), px(12.));
         let split = wrapper
@@ -651,18 +680,6 @@ impl Deck {
                 tip,
             )
         };
-        let icon = div().relative().child(icon).children(
-            self.tag_dots(&tab.entries[i].path)
-                .map(|dots| dots.absolute().bottom_0().right_0()),
-        );
-        let item = column()
-            .id(("entry", i))
-            .w_full()
-            .items_center()
-            .rounded(px(5.))
-            .py(px(5.))
-            .gap(px(4.))
-            .child(icon);
         let (first, first_tip) = line(first);
         let caption = column()
             .w_full()

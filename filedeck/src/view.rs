@@ -12,8 +12,8 @@ mod tagging;
 
 use crate::{
     app::{
-        ClipboardAction, CloseTabs, Deck, Edit, FileLayout, FileView, IconSize, Layout, Location,
-        PreviewState, Select, Tab, ViewMode, can_move_to,
+        ClipboardAction, CloseTabs, Create, Deck, EditTarget, FileLayout, FileView, IconSize,
+        InlineEdit, Layout, Location, PreviewState, Select, Tab, ViewMode, can_move_to,
         session::{DEFAULT_SIDEBAR_WIDTH, MIN_OPEN_PREVIEW, MIN_SIDEBAR_WIDTH},
     },
     archive::{self, Destination, Format},
@@ -29,7 +29,7 @@ use gpui_kit::{
         Disableable, Icon, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
-        input::{Input, InputState},
+        input::{Enter, Escape, Input, InputState},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
@@ -358,7 +358,7 @@ impl PathMenu<'_> {
             menu.item(self.copy_path()).item(self.item(
                 t!("menu.rename"),
                 IconName::TextCursorInput,
-                move |d, path, w, cx| d.prompt(p, Edit::Rename(path), w, cx),
+                move |d, path, w, cx| d.rename_entry(p, path, w, cx),
             ))
         })
         .item(
@@ -757,7 +757,11 @@ impl Deck {
                 .mt(px(18.))
                 .w_full()
                 .h(SIDEBAR_ROW_HEIGHT)
-                .on_click(cx.listener(|d, _, w, cx| d.prompt(d.focused, Edit::Group, w, cx))),
+                .on_click(cx.listener(|d, _, w, cx| {
+                    if let Some(path) = d.panes[d.focused].tab().location.folder() {
+                        d.prompt_create(Create::Group, path.to_owned(), w, cx);
+                    }
+                })),
         );
         let content = column()
             .group("sidebar-content")
@@ -1036,10 +1040,15 @@ impl Deck {
         let dir = e.dir;
         let owner = cx.weak_entity();
         let deck = cx.entity();
+        let editor = self.editor.as_ref().filter(|editor| {
+            editor.tab_id == tab.id
+                && matches!(&editor.target, EditTarget::Entry(target) if target == &path)
+        });
+        let field = editor.map(|editor| self.edit_field(editor, cx));
         let item = match tab.view.mode {
-            ViewMode::Compact => self.compact_item(i, e, artwork),
-            ViewMode::List => self.list_item(p, e, artwork).id(("entry", i)),
-            ViewMode::Icons => self.icon_item(i, tab, layout, artwork, window, cx),
+            ViewMode::Compact => self.compact_item(i, e, artwork, field),
+            ViewMode::List => self.list_item(p, e, artwork, field).id(("entry", i)),
+            ViewMode::Icons => self.icon_item(i, tab, layout, artwork, field, window),
         };
         let tagged = matches!(tab.location, Location::Tag(_));
         let item = if tagged {
@@ -1053,6 +1062,10 @@ impl Deck {
         } else {
             item
         };
+        // Text selection in the editor must not drag or open the underlying file.
+        if editor.is_some() {
+            return item.bg(colors.selection).into_any_element();
+        }
         item.when(selected, |s| s.bg(colors.selection))
             .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
             .on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
@@ -1414,7 +1427,7 @@ impl Deck {
             );
         }
         match tab.location.folder().map(Path::to_owned) {
-            Some(path) => Self::folder_menu(owner, p, &path, menu.separator(), window, cx),
+            Some(path) => Self::folder_menu(owner, p, id, &path, menu.separator(), window, cx),
             None => menu,
         }
     }
@@ -1422,6 +1435,7 @@ impl Deck {
     fn folder_menu(
         owner: &Entity<Self>,
         p: usize,
+        tab_id: usize,
         path: &Path,
         menu: PopupMenu,
         window: &mut Window,
@@ -1449,31 +1463,67 @@ impl Deck {
             .item(target.item(
                 t!("menu.new_file"),
                 IconName::FilePlus,
-                move |d, path, w, cx| d.prompt_in(p, Edit::File, Location::Path(path), w, cx),
+                move |d, path, w, cx| d.prompt_create(Create::File, path, w, cx),
             ))
             .item(target.item(
                 t!("menu.new_folder"),
                 IconName::FolderPlus,
-                move |d, path, w, cx| d.prompt_in(p, Edit::Folder, Location::Path(path), w, cx),
+                move |d, path, w, cx| d.prompt_create(Create::Folder, path, w, cx),
             ))
             .item(
                 target
                     .item(
                         t!("menu.rename_folder"),
                         IconName::FolderPen,
-                        move |d, path, w, cx| {
-                            if let Some(parent) = path.parent().map(|dir| dir.to_owned()) {
-                                d.prompt_in(p, Edit::Rename(path), Location::Path(parent), w, cx);
-                            }
-                        },
+                        move |d, path, w, cx| d.rename_folder(p, tab_id, path, w, cx),
                     )
                     .disabled(path.parent().is_none()),
             )
             .item(target.properties())
     }
 
+    fn edit_field(&self, editor: &InlineEdit, cx: &Context<Self>) -> Div {
+        let (label, height, size) = match editor.target {
+            EditTarget::Address => (t!("dialog.go_to"), 25., 13.),
+            EditTarget::Folder => (t!("menu.rename_folder"), 25., 13.),
+            EditTarget::Entry(_) => {
+                let list = self.panes[self.focused].tab().view.mode == ViewMode::List;
+                (t!("dialog.rename"), 22., if list { 13. } else { 12. })
+            }
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|deck, _, window, cx| deck.cancel_edit(window, cx)))
+            .on_action(cx.listener(|deck, _: &Enter, window, cx| deck.submit_edit(window, cx)))
+            .on_action(cx.listener(|deck, _: &Escape, window, cx| deck.cancel_edit(window, cx)))
+            .child(
+                Input::new(&editor.input)
+                    .aria_label(label)
+                    .xsmall()
+                    .rounded(px(4.))
+                    .text_size(px(size))
+                    .h(px(height)),
+            )
+    }
+
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
+        if let Some(editor) = &self.editor
+            && editor.tab_id == tab.id
+            && !matches!(editor.target, EditTarget::Entry(_))
+        {
+            return row()
+                .id(("edit-address", tab.id))
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .when(matches!(editor.target, EditTarget::Folder), |s| {
+                    s.gap(px(4.)).child(glyph("folder-pen", 14., colors.folder))
+                })
+                .child(self.edit_field(editor, cx));
+        }
         if let Location::Tag(tag) = tab.location {
             return row()
                 .id(("address", p))
@@ -1484,7 +1534,7 @@ impl Deck {
                 .cursor_text()
                 .child(tag.dot(11.))
                 .child(text(tab.location.label(), 13., colors.ink))
-                .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)));
+                .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)));
         }
         let folder = tab.location.folder();
         let address = row()
@@ -1495,10 +1545,7 @@ impl Deck {
             .min_w_0()
             .pr(px(6.))
             .cursor_text()
-            .on_click(cx.listener(move |d, _, w, cx| d.prompt(p, Edit::Path, w, cx)))
-            .when(!cfg!(windows), |s| {
-                s.child(div().mr(px(4.)).child(glyph("route", 13., colors.muted)))
-            })
+            .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)))
             .when(cfg!(windows), |s| {
                 // Keep the same footprint when This PC changes from the current location to a link.
                 let computer = row()
@@ -1975,7 +2022,7 @@ impl Deck {
                         move |menu, _, cx| Self::view_menu(&picker, p, menu, true, cx),
                     )
                     .separator();
-                Self::folder_menu(&owner, p, &path, menu, window, cx)
+                Self::folder_menu(&owner, p, tab_id, &path, menu, window, cx)
             });
         let list = column()
             .flex_1()
@@ -2100,7 +2147,7 @@ impl Deck {
             (false, "escape") if cx.stop_active_drag(window) => {}
             (true, "t") => self.new_tab(p, cx),
             (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
-            (true, "l") => self.prompt(p, Edit::Path, window, cx),
+            (true, "l") => self.edit_address(p, window, cx),
             (false, "f5") => self.refresh(p, cx),
             #[cfg(windows)]
             (false, key) if tab.location == Location::Computer => {
@@ -2149,7 +2196,7 @@ impl Deck {
             (false, "escape") => self.select(p, Select::Clear, cx),
             (false, "f2") => {
                 if let Some(e) = entry {
-                    self.prompt(p, Edit::Rename(e.path.clone()), window, cx);
+                    self.rename_entry(p, e.path.clone(), window, cx);
                 }
             }
             (false, "enter") => {
@@ -2188,6 +2235,7 @@ impl Deck {
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.palette;
+        self.check_edit(window, cx);
         if !self.notice.is_empty() {
             let notice = std::mem::take(&mut self.notice);
             window.defer(cx, move |window, cx| window.push_notification(notice, cx));
