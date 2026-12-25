@@ -593,9 +593,6 @@ notice:
   extracted:
     zh-CN: "解压完成"
     en: "Extraction complete"
-  trashed:
-    zh-CN: "已移入回收站"
-    en: "Moved to Trash"
   layout_read:
     zh-CN: "布局读取失败：%{error}"
     en: "Could not load layout: %{error}"
@@ -614,18 +611,9 @@ notice:
   sidebar_save:
     zh-CN: "侧栏保存失败：%{error}"
     en: "Could not save sidebar: %{error}"
-  opened:
-    zh-CN: "已打开文件"
-    en: "File opened"
-  path_copied:
-    zh-CN: "已复制路径"
-    en: "Path copied"
   cut:
     zh-CN: "已剪切 %{count} 项，在 FileDeck 中粘贴以移动"
     en: "Cut %{count} items. Paste in FileDeck to move them."
-  copied:
-    zh-CN: "已复制条目，可在目标文件夹粘贴"
-    en: "Item copied. Paste it into the destination folder."
   copying:
     zh-CN: "正在复制…"
     en: "Copying…"
@@ -641,9 +629,6 @@ notice:
   cannot_save_sidebar:
     zh-CN: "侧栏配置读取失败，无法保存更改"
     en: "Could not load sidebar settings. Changes cannot be saved."
-  done:
-    zh-CN: "操作完成"
-    en: "Operation complete"
 error:
   archive_entry:
     zh-CN: "压缩包不支持链接、特殊文件或不安全的路径"

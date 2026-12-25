@@ -243,6 +243,7 @@ pub struct Deck {
     pub sidebar_scroll: ScrollHandle,
     pub layout: Layout,
     pub splits: BTreeMap<String, f32>,
+    window: AnyWindowHandle,
     window_size: Size<Pixels>,
     watches: BTreeMap<PathBuf, watch::Watch>,
     last_session: Option<Session>,
@@ -263,6 +264,7 @@ pub struct Deck {
     pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
     next_id: usize,
+    next_operation_id: usize,
     clipboard: operations::FileClipboard,
     can_save: bool,
 }
@@ -330,6 +332,7 @@ impl Deck {
             layout: session.layout,
             focused: session.focused,
             splits: session.splits,
+            window: window.window_handle(),
             window_size: window.window_bounds().get_bounds().size,
             watches: BTreeMap::new(),
             last_session: None,
@@ -356,6 +359,7 @@ impl Deck {
             volumes: BTreeMap::new(),
             focus,
             next_id,
+            next_operation_id: 0,
             clipboard: Default::default(),
         };
         deck.track_activation(window, cx);
@@ -698,7 +702,7 @@ impl Deck {
         if dir {
             self.navigate(p, path, cx);
         } else {
-            self.operation(Some("notice.opened"), move |_| open::that(path), cx);
+            self.operation(None, move |_| open::that(path), cx);
         }
     }
     pub fn open_with(
@@ -720,8 +724,6 @@ impl Deck {
     pub fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.clipboard.cancel_cut();
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-        self.notice = t!("notice.path_copied").into();
-        cx.notify();
     }
     pub fn edit_place(
         &mut self,
@@ -874,7 +876,7 @@ impl Deck {
                     }
                 };
                 self.operation(
-                    Some("notice.done"),
+                    None,
                     move |changes| {
                         changes.refresh(parent);
                         match edit {

@@ -4,14 +4,18 @@ use crate::{
     files, platform,
 };
 use gpui_kit::{
-    AppContext, Context, SharedString, UniformListScrollHandle, Window, component::WindowExt,
+    AppContext, AsyncApp, Context, FutureExt, SharedString, UniformListScrollHandle, Window,
+    component::{WindowExt, notification::Notification},
 };
 use rust_i18n::t;
 use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+const PROGRESS_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardAction {
@@ -350,7 +354,7 @@ impl Deck {
             Ok(()) if action == ClipboardAction::Cut => {
                 t!("notice.cut", count = paths.len()).into()
             }
-            Ok(()) => t!("notice.copied").into(),
+            Ok(()) => return,
             Err(e) => e.to_string(),
         };
         cx.notify();
@@ -394,9 +398,8 @@ impl Deck {
         format: Format,
         cx: &mut Context<Self>,
     ) {
-        self.notice = t!("notice.compressing").into();
         self.operation(
-            Some("notice.compressed"),
+            Some(("notice.compressing", "notice.compressed")),
             move |changes| {
                 if let Some(parent) = paths.first().and_then(|path| path.parent()) {
                     changes.refresh(parent.to_owned());
@@ -405,7 +408,6 @@ impl Deck {
             },
             cx,
         );
-        cx.notify();
     }
 
     pub fn extract(
@@ -415,43 +417,61 @@ impl Deck {
         cx: &mut Context<Self>,
     ) {
         self.batch(paths, Batch::Extract(destination), cx);
-        cx.notify();
     }
 
     fn batch(&mut self, paths: Vec<PathBuf>, batch: Batch, cx: &mut Context<Self>) {
-        let success = match batch {
-            Batch::Copy(_) => {
-                self.notice = t!("notice.copying").into();
-                Some("notice.copy_done")
-            }
-            Batch::Extract(_) => {
-                self.notice = t!("notice.extracting").into();
-                Some("notice.extracted")
-            }
-            Batch::Trash => Some("notice.trashed"),
-            Batch::Move(_) | Batch::PasteCut(..) => None,
+        let progress = match batch {
+            Batch::Copy(_) => Some(("notice.copying", "notice.copy_done")),
+            Batch::Extract(_) => Some(("notice.extracting", "notice.extracted")),
+            Batch::Trash | Batch::Move(_) | Batch::PasteCut(..) => None,
         };
-        self.operation(success, move |changes| batch.run(paths, changes), cx);
+        self.operation(progress, move |changes| batch.run(paths, changes), cx);
     }
 
     pub(super) fn operation(
         &mut self,
-        success: Option<&'static str>,
+        progress: Option<(&'static str, &'static str)>,
         run: impl FnOnce(&mut Changes) -> io::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let work = cx.background_spawn(async move {
+        let handle = self.window;
+        let id = self.next_operation_id;
+        self.next_operation_id += 1;
+        // Replace this job's progress without dismissing notices from concurrent jobs.
+        let notify = move |message: String, cx: &mut AsyncApp| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.push_notification(Notification::from(message).id1::<Changes>(id), cx);
+            });
+        };
+        let mut work = cx.background_spawn(async move {
             let mut changes = Changes::default();
             let result = run(&mut changes);
             (changes, result)
         });
         cx.spawn(async move |this, cx| {
-            let (changes, result) = work.await;
+            let mut success = None;
+            let (changes, result) = if let Some((running, done)) = progress {
+                // Borrow the task so the timeout only delays feedback, never cancels work.
+                match (&mut work)
+                    .with_timeout(PROGRESS_DELAY, cx.background_executor())
+                    .await
+                {
+                    Ok(output) => output,
+                    Err(_) => {
+                        notify(t!(running).into_owned(), cx);
+                        success = Some(done);
+                        work.await
+                    }
+                }
+            } else {
+                work.await
+            };
+            match (result, success) {
+                (Err(e), _) => notify(t!("notice.operation_failed", error = e).into_owned(), cx),
+                (Ok(()), Some(key)) => notify(t!(key).into_owned(), cx),
+                (Ok(()), None) => {}
+            }
             let _ = this.update(cx, |deck, cx| {
-                deck.notice = result
-                    .err()
-                    .map(|e| t!("notice.operation_failed", error = e).into_owned())
-                    .unwrap_or_else(|| success.map(|key| t!(key).into_owned()).unwrap_or_default());
                 changes.apply(deck, cx);
                 cx.notify();
             });
