@@ -61,6 +61,55 @@ impl ResizeColumn {
     }
 }
 
+struct CellText {
+    full: SharedString,
+    layout: TextLayout,
+}
+
+fn tracked_text(value: impl Into<SharedString>) -> (StyledText, CellText) {
+    let full = value.into();
+    let label = StyledText::new(full.clone());
+    let layout = label.layout().clone();
+    (label, CellText { full, layout })
+}
+
+fn cell_text(value: impl Into<SharedString>, size: f32, color: Hsla) -> (Div, CellText) {
+    let (label, tip) = tracked_text(value);
+    let content = div()
+        .min_w_0()
+        .text_size(px(size))
+        .text_color(color)
+        .truncate()
+        .child(label);
+    (content, tip)
+}
+
+impl CellText {
+    fn tooltip(self) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        joined_tooltip([self], "")
+    }
+}
+
+fn joined_tooltip<const N: usize>(
+    parts: [CellText; N],
+    separator: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        // Read GPUI's final text only on hover, after icons and badges have taken their space.
+        if parts
+            .iter()
+            .all(|part| part.layout.text() == part.full.as_ref())
+        {
+            return cx.new(|_| EmptyView).into();
+        }
+        let full = parts
+            .each_ref()
+            .map(|part| part.full.as_ref())
+            .join(separator);
+        Tooltip::new(full).max_w(px(480.)).build(window, cx)
+    }
+}
+
 fn sort_columns() -> [(Column, SharedString); 4] {
     [
         (Column::Name, t!("column.name").into()),
@@ -334,6 +383,15 @@ impl Deck {
             } else {
                 name
             };
+            let (label, tip) = cell_text(
+                name,
+                11.,
+                if selected {
+                    colors.accent
+                } else {
+                    colors.secondary
+                },
+            );
             let measured = cells.clone();
             heads = heads.child(
                 self.cell(p, col)
@@ -342,19 +400,12 @@ impl Deck {
                     .on_prepaint(move |bounds, _, _| measured[index].set(bounds))
                     .cursor_pointer()
                     .hover(|s| s.bg(colors.strip))
+                    .tooltip(tip.tooltip())
                     .child(
                         row()
                             .gap(px(4.))
                             .when(col == Column::Size, |s| s.justify_end())
-                            .child(text(
-                                name,
-                                11.,
-                                if selected {
-                                    colors.accent
-                                } else {
-                                    colors.secondary
-                                },
-                            ))
+                            .child(label)
                             .when(selected, |s| {
                                 s.child(glyph(
                                     if tab.sort.reverse {
@@ -454,23 +505,51 @@ impl Deck {
 
     pub(super) fn list_item(&self, p: usize, e: &Entry, icon: AnyElement) -> Div {
         let colors = self.palette;
-        let age = e.modified.map(files::modified);
-        let modified = if let Some((age, tone, date)) = age {
-            row()
-                .gap(px(6.))
+        let cell = |col| {
+            self.cell(p, col)
+                .id(("list-cell", col as usize))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+        };
+        let (name, name_tip) = cell_text(e.name.clone(), 13., colors.ink);
+        let kind = if e.dir {
+            t!("file.folder")
+        } else if let Some(extension) = &e.extension {
+            extension.as_str().into()
+        } else {
+            t!("file.generic")
+        };
+        let (kind, kind_tip) = cell_text(kind, 11., colors.secondary);
+        let (size, size_tip) = cell_text(
+            e.size.map(files::size).unwrap_or_else(|| "—".into()),
+            11.,
+            colors.secondary,
+        );
+        let modified = cell(Column::Modified);
+        let modified = if let Some((age, tone, date)) = e.modified.map(files::modified) {
+            let (age, age_tip) = cell_text(age, 11., colors.ink);
+            let (date, date_tip) = cell_text(date, 11., colors.secondary);
+            modified
+                .tooltip(joined_tooltip([age_tip, date_tip], " "))
                 .child(
                     row()
-                        .w(px(40.))
-                        .h(px(18.))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .rounded(px(3.))
-                        .bg(colors.age[tone])
-                        .child(text(age, 11., colors.ink)),
+                        .gap(px(6.))
+                        .child(
+                            row()
+                                .w(px(40.))
+                                .h(px(18.))
+                                .flex_shrink_0()
+                                .justify_center()
+                                .rounded(px(3.))
+                                .bg(colors.age[tone])
+                                .child(age),
+                        )
+                        .child(date),
                 )
-                .child(text(date, 11., colors.secondary))
         } else {
-            text("—", 12., colors.muted)
+            modified.child(text("—", 12., colors.muted))
         };
         row()
             .w_full()
@@ -481,34 +560,17 @@ impl Deck {
             .border_b_1()
             .border_color(colors.row_line)
             .child(
-                self.cell(p, Column::Name)
-                    .child(row().gap(px(8.)).child(icon).child(text(
-                        e.name.clone(),
-                        13.,
-                        colors.ink,
-                    ))),
+                cell(Column::Name)
+                    .tooltip(name_tip.tooltip())
+                    .child(row().gap(px(8.)).child(icon).child(name)),
             )
-            .child(self.cell(p, Column::Kind).child(text(
-                if e.dir {
-                    t!("file.folder")
-                } else if let Some(extension) = &e.extension {
-                    extension.as_str().into()
-                } else {
-                    t!("file.generic")
-                },
-                11.,
-                colors.secondary,
-            )))
-            .child(self.cell(p, Column::Modified).child(modified))
-            .child(self.cell(p, Column::Size).child(text(
-                e.size.map(files::size).unwrap_or_else(|| "—".into()),
-                11.,
-                colors.secondary,
-            )))
+            .child(cell(Column::Kind).tooltip(kind_tip.tooltip()).child(kind))
+            .child(modified)
+            .child(cell(Column::Size).tooltip(size_tip.tooltip()).child(size))
     }
 
     pub(super) fn compact_item(&self, i: usize, entry: &Entry, icon: AnyElement) -> Stateful<Div> {
-        let name = SharedString::from(entry.name.clone());
+        let (name, tip) = cell_text(entry.name.clone(), 12., self.palette.ink);
         row()
             .id(("entry", i))
             .w_full()
@@ -518,12 +580,8 @@ impl Deck {
             .gap(px(6.))
             .px(px(4.))
             .child(icon)
-            .child(
-                text(name.clone(), 12., self.palette.ink)
-                    .min_w_0()
-                    .text_ellipsis_middle(),
-            )
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .child(name.text_ellipsis_middle())
+            .tooltip(tip.tooltip())
     }
 
     pub(super) fn icon_item(
@@ -533,7 +591,7 @@ impl Deck {
         window: &Window,
         cx: &App,
     ) -> Stateful<Div> {
-        let name = SharedString::from(tab.entries[i].name.clone());
+        let name = tab.entries[i].name.as_str();
         let width = (tab.list_width - FileView::GUTTER * 2.) / tab.columns() as f32;
         // GPUI's middle ellipsis is single-line. Wrap once, then truncate the
         // second line in the middle so the extension remains visible.
@@ -542,7 +600,7 @@ impl Deck {
             .line_wrapper(window.text_style().font(), px(12.));
         let split = wrapper
             .wrap_line(
-                &[LineFragment::text(&name)],
+                &[LineFragment::text(name)],
                 (width - px(12.)).max(px(1.)),
                 IndentAdjustment::NoIndent,
             )
@@ -550,32 +608,41 @@ impl Deck {
             .map_or(name.len(), |boundary| boundary.ix);
         let (first, rest) = name.split_at(split);
         let line = |s: &str| {
-            div()
-                .w_full()
-                .truncate()
-                .text_ellipsis_middle()
-                .child(s.to_owned())
+            let (label, tip) = tracked_text(s.to_owned());
+            (
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(label),
+                tip,
+            )
         };
-        column()
+        let item = column()
             .id(("entry", i))
             .w_full()
             .items_center()
             .rounded(px(5.))
             .py(px(5.))
             .gap(px(4.))
-            .child(icon)
-            .child(
-                column()
-                    .w_full()
-                    .h(px(32.))
-                    .px(px(3.))
-                    .text_center()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(line(first))
-                    .when(!rest.is_empty(), |s| s.child(line(rest))),
-            )
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .child(icon);
+        let (first, first_tip) = line(first);
+        let caption = column()
+            .w_full()
+            .h(px(32.))
+            .px(px(3.))
+            .text_center()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(first);
+        if rest.is_empty() {
+            item.child(caption).tooltip(first_tip.tooltip())
+        } else {
+            let (second, second_tip) = line(rest);
+            // A soft wrap adds no characters to the original filename.
+            item.child(caption.child(second))
+                .tooltip(joined_tooltip([first_tip, second_tip], ""))
+        }
     }
 }
 
