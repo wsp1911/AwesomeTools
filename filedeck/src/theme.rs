@@ -228,6 +228,7 @@ impl Palette {
         Theme::change(self.mode, None, cx);
         Theme::update(cx, |theme| {
             theme.notification.placement = Anchor::BottomCenter;
+            theme.focus_ring = false;
             let c = &mut theme.colors;
             c.background = self.canvas;
             c.foreground = self.ink;
