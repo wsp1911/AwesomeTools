@@ -40,9 +40,9 @@ impl ThemeChoice {
     pub fn colors(self, custom: Colors) -> Colors {
         match self {
             Self::Mint => Colors::default(),
-            Self::Midnight => Colors::new(0x171d32, 0xe7ebff, 0xafb4ff, 0xefb58e),
-            Self::Paper => Colors::new(0xfaf5e9, 0x392f26, 0x944623, 0x946522),
-            Self::Glacier => Colors::new(0xf0f6fa, 0x233541, 0x086681, 0x357294),
+            Self::Midnight => Colors::new(0x191e29, 0xe7ebff, 0xafb4ff, 0xefb58e),
+            Self::Paper => Colors::new(0xf9f6ef, 0x392f26, 0x944623, 0x946522),
+            Self::Glacier => Colors::new(0xfcfdfe, 0x233541, 0x086681, 0x357294),
             Self::Custom => custom,
         }
     }
