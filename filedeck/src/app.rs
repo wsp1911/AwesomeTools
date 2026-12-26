@@ -618,9 +618,8 @@ impl Deck {
         })
         .detach();
     }
-    pub fn refresh(&mut self, p: usize, cx: &mut Context<Self>) {
-        self.focused = p;
-        self.load(self.panes[p].tab().id, Load::Restore, cx);
+    pub fn refresh_tab(&mut self, tab_id: usize, cx: &mut Context<Self>) {
+        self.load(tab_id, Load::Restore, cx);
     }
     pub fn preview_after_click(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tab_mut();

@@ -306,6 +306,9 @@ file_default:
     en: "Open Settings"
 
 menu:
+  refresh:
+    zh-CN: "刷新"
+    en: "Refresh"
   compress:
     zh-CN: "压缩…"
     en: "Compress…"
@@ -529,9 +532,6 @@ folder:
   parent:
     zh-CN: "上一级文件夹"
     en: "Go to parent folder"
-  refresh:
-    zh-CN: "刷新文件夹"
-    en: "Refresh folder"
 file:
   selected:
     zh-CN: "已选 %{count} 项"

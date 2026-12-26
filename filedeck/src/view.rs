@@ -1369,6 +1369,15 @@ impl Deck {
             .child(self.preview_contents(tab))
     }
 
+    fn refresh_item(owner: &Entity<Self>, tab_id: usize) -> PopupMenuItem {
+        let owner = owner.downgrade();
+        PopupMenuItem::new(t!("menu.refresh"))
+            .icon(kit_icon("refresh-cw"))
+            .on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |deck, cx| deck.refresh_tab(tab_id, cx));
+            })
+    }
+
     fn tab_menu(
         owner: &Entity<Self>,
         p: usize,
@@ -1383,6 +1392,7 @@ impl Deck {
         };
         let id = tab.id;
         let deck = owner.clone();
+        menu = menu.item(Self::refresh_item(owner, id));
         menu = menu.item(
             PopupMenuItem::new(t!("tabs.duplicate"))
                 .icon(IconName::CopyPlus)
@@ -1931,31 +1941,24 @@ impl Deck {
                     .child(self.address(p, tab, cx))
                     .when(tab.location != Location::Computer, |s| {
                         s.child(self.view_buttons(p, tab.view, cx))
-                    })
-                    .child(
-                        tool(
-                            ("refresh", p),
-                            "refresh-cw",
-                            if tab.location == Location::Computer {
-                                t!("sidebar.refresh_drives")
-                            } else {
-                                t!("folder.refresh")
-                            },
-                        )
-                        .on_click(cx.listener(move |d, _, _, cx| d.refresh(p, cx))),
-                    ),
+                    }),
             );
+        let owner = cx.entity();
+        let tab_id = tab.id;
         if tab.location == Location::Computer {
             #[cfg(windows)]
-            return pane.child(self.computer_view(p, tab, cx));
+            return pane.child(
+                self.computer_view(p, tab, cx)
+                    .id(("computer", tab_id))
+                    .context_menu(move |menu, _, _| menu.item(Self::refresh_item(&owner, tab_id))),
+            );
             #[cfg(not(windows))]
             return pane;
         };
-        let owner = cx.entity();
         let area = Rc::new(Cell::new(Bounds::default()));
         let right = self.settings.preview_position == PreviewPosition::Right;
         let measure = cx.weak_entity();
-        let (tab_id, width) = (tab.id, tab.list_width);
+        let width = tab.list_width;
         let layout = tab.file_layout();
         let list = div()
             .id(("file-list", tab.id))
@@ -2004,13 +2007,14 @@ impl Deck {
                 }),
             )
             .context_menu(move |menu, window, cx| {
+                let menu = menu.item(Self::refresh_item(&owner, tab_id));
                 let Some(path) = owner.read(cx).panes[p]
                     .tab()
                     .location
                     .folder()
                     .map(Path::to_owned)
                 else {
-                    return Self::view_menu(&owner, p, menu, true, cx);
+                    return Self::view_menu(&owner, p, menu.separator(), true, cx);
                 };
                 let picker = owner.clone();
                 let menu = menu
@@ -2148,7 +2152,7 @@ impl Deck {
             (true, "t") => self.new_tab(p, cx),
             (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
             (true, "l") => self.edit_address(p, window, cx),
-            (false, "f5") => self.refresh(p, cx),
+            (false, "f5") => self.refresh_tab(tab.id, cx),
             #[cfg(windows)]
             (false, key) if tab.location == Location::Computer => {
                 if !self.drive_key(p, key, cx) {
