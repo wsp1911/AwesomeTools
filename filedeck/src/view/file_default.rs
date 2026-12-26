@@ -117,7 +117,7 @@ impl Deck {
                 .child(
                     div()
                         .mt(px(8.))
-                        .text_size(px(13.))
+                        .text_size(rems(13. / 16.))
                         .text_color(colors.muted)
                         .child(SharedString::from(t!("file_default.scope"))),
                 )

@@ -4,6 +4,7 @@ mod computer;
 mod file_default;
 mod file_gestures;
 mod file_view;
+mod font_editor;
 #[cfg(target_os = "macos")]
 mod integration;
 mod open_with;
@@ -19,6 +20,7 @@ use crate::{
     archive::{self, Destination, Format},
     config::{PreviewPosition, Toggle},
     files::{self, Column, Entry, Preview},
+    fonts::TextFont,
     places::{DraggedEntry, PlaceAction, SidebarPlace},
     theme::Palette,
 };
@@ -52,7 +54,6 @@ use std::{
 
 const TAB_ROW_HEIGHT: Pixels = px(35.);
 const MIN_PANE_WIDTH: f32 = 300.;
-const SIDEBAR_ROW_HEIGHT: Pixels = px(29.);
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const MIN_LIST_WIDTH: Pixels = px(220.);
 const PREVIEW_BAR: Pixels = px(12.);
@@ -210,20 +211,38 @@ fn group_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> But
 }
 pub(crate) fn text(value: impl Into<SharedString>, n: f32, color: Hsla) -> Div {
     div()
-        .text_size(px(n))
+        .text_size(rems(n / 16.))
         .text_color(color)
         .truncate()
         .child(value.into())
 }
-fn section(title: impl Into<SharedString>, colors: Palette) -> Div {
-    row()
-        .justify_between()
-        .mt(px(18.))
-        .mb(px(5.))
-        .h(px(24.))
-        .flex_shrink_0()
-        .px(px(8.))
-        .child(text(title, 12., colors.muted).font_weight(FontWeight::SEMIBOLD))
+impl TextFont {
+    pub(crate) fn label(&self, value: impl Into<SharedString>, base: f32, color: Hsla) -> Div {
+        text(value, base, color)
+            .font_family(self.family.clone())
+            .text_size(px(self.at(base)))
+    }
+}
+
+impl Deck {
+    fn sidebar_row_height(&self) -> Pixels {
+        px(29.) + self.fonts.navigation.extra_height()
+    }
+
+    fn section(&self, title: impl Into<SharedString>) -> Div {
+        let font = &self.fonts.navigation;
+        row()
+            .justify_between()
+            .mt(px(18.))
+            .mb(px(5.))
+            .h(px(24.) + font.extra_height())
+            .flex_shrink_0()
+            .px(px(8.))
+            .child(
+                font.label(title, 12., self.palette.muted)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+    }
 }
 fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
     if entry.dir {
@@ -424,7 +443,7 @@ impl Deck {
         let colors = self.palette;
         row()
             .id(id)
-            .h(SIDEBAR_ROW_HEIGHT)
+            .h(self.sidebar_row_height())
             .flex_shrink_0()
             .gap(px(8.))
             .px(px(10.))
@@ -432,7 +451,11 @@ impl Deck {
             .cursor_pointer()
             .hover(|s| s.bg(colors.strip))
             .child(glyph(icon, 14., colors.muted))
-            .child(text(files::label(&path), 13., colors.ink))
+            .child(
+                self.fonts
+                    .navigation
+                    .label(files::label(&path), 13., colors.ink),
+            )
             .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
     }
 
@@ -480,7 +503,8 @@ impl Deck {
                     .ghost()
                     .on_click(cx.listener(move |deck, _, _, cx| deck.pin(Some(index), cx))),
             );
-        let heading = section(name.to_owned(), self.palette)
+        let heading = self
+            .section(name.to_owned())
             .id(("group-heading", index))
             .group("sidebar-place")
             .child(actions);
@@ -638,7 +662,7 @@ impl Deck {
             .pb(px(16.));
         if self.settings.enabled(Toggle::Drives) {
             side = side.child(
-                section(t!("sidebar.drives"), colors).child(
+                self.section(t!("sidebar.drives")).child(
                     tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
                         .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
                 ),
@@ -653,7 +677,9 @@ impl Deck {
                 let used = 1. - drive.free as f32 / drive.total.max(1) as f32;
                 let block = column()
                     .id(("drive", i))
-                    .when(drive.total > 0, |s| s.h(px(70.)))
+                    .when(drive.total > 0, |s| {
+                        s.h(px(70.) + self.fonts.navigation.extra_height() * 2.)
+                    })
                     .flex_shrink_0()
                     .px(px(10.))
                     .py(px(8.))
@@ -666,16 +692,18 @@ impl Deck {
                             .gap(px(8.))
                             .child(glyph("hard-drive", 16., colors.accent))
                             .child(
-                                text(
-                                    drive
-                                        .name
-                                        .as_deref()
-                                        .map(SharedString::from)
-                                        .unwrap_or_else(|| t!("sidebar.system_volume").into()),
-                                    13.,
-                                    colors.ink,
-                                )
-                                .font_weight(FontWeight::MEDIUM),
+                                self.fonts
+                                    .navigation
+                                    .label(
+                                        drive
+                                            .name
+                                            .as_deref()
+                                            .map(SharedString::from)
+                                            .unwrap_or_else(|| t!("sidebar.system_volume").into()),
+                                        13.,
+                                        colors.ink,
+                                    )
+                                    .font_weight(FontWeight::MEDIUM),
                             ),
                     )
                     .when(drive.total > 0, |s| {
@@ -694,12 +722,14 @@ impl Deck {
                                 ),
                         )
                         .child(
-                            text(
-                                t!("sidebar.free", size = files::size(drive.free)),
-                                11.,
-                                colors.muted,
-                            )
-                            .ml(px(24.)),
+                            self.fonts
+                                .navigation
+                                .label(
+                                    t!("sidebar.free", size = files::size(drive.free)),
+                                    11.,
+                                    colors.muted,
+                                )
+                                .ml(px(24.)),
                         )
                     })
                     .on_click(
@@ -712,20 +742,20 @@ impl Deck {
         if self.settings.enabled(Toggle::Frequent) {
             let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
             frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
-            side = side.child(section(t!("sidebar.frequent"), colors));
+            side = side.child(self.section(t!("sidebar.frequent")));
             for (i, v) in frequent.into_iter().take(5).enumerate() {
                 side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
             }
         }
         if self.settings.enabled(Toggle::Recent) {
-            side = side.child(section(t!("sidebar.recent"), colors));
+            side = side.child(self.section(t!("sidebar.recent")));
             for (i, v) in self.places.visits.iter().take(5).enumerate() {
                 side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
             }
         }
         side = self.tag_section(side, cx);
         side = side.child(
-            section(t!("sidebar.favorites"), colors)
+            self.section(t!("sidebar.favorites"))
                 .group("pin-heading")
                 .child(
                     group_button("pin", t!("sidebar.pin"))
@@ -737,7 +767,13 @@ impl Deck {
                 ),
         );
         if self.places.favorites.is_empty() {
-            side = side.child(text(t!("sidebar.no_favorites"), 12., colors.muted).px(px(10.)));
+            side = side.child(
+                self.fonts
+                    .navigation
+                    .label(t!("sidebar.no_favorites"), 12., colors.muted)
+                    .flex_shrink_0()
+                    .px(px(10.)),
+            );
         }
         for i in 0..self.places.favorites.len() {
             side = side.child(self.sidebar_entry(None, i, cx));
@@ -756,7 +792,7 @@ impl Deck {
                 .group_hover("sidebar-content", |s| s.visible())
                 .mt(px(18.))
                 .w_full()
-                .h(SIDEBAR_ROW_HEIGHT)
+                .h(self.sidebar_row_height())
                 .on_click(cx.listener(|d, _, w, cx| {
                     if let Some(path) = d.panes[d.focused].tab().location.folder() {
                         d.prompt_create(Create::Group, path.to_owned(), w, cx);
@@ -777,7 +813,12 @@ impl Deck {
                         .pl(inset)
                         .border_b_1()
                         .border_color(colors.line)
-                        .child(text("FileDeck", 14., colors.ink).font_weight(FontWeight::SEMIBOLD)),
+                        .child(
+                            self.fonts
+                                .navigation
+                                .label("FileDeck", 14., colors.ink)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        ),
                 )
             })
             .child(
@@ -1046,7 +1087,7 @@ impl Deck {
         });
         let field = editor.map(|editor| self.edit_field(editor, cx));
         let item = match tab.view.mode {
-            ViewMode::Compact => self.compact_item(i, e, artwork, field),
+            ViewMode::Compact => self.compact_item(i, e, artwork, field, tab.metrics.compact),
             ViewMode::List => self.list_item(p, e, artwork, field).id(("entry", i)),
             ViewMode::Icons => self.icon_item(i, tab, layout, artwork, field, window),
         };
@@ -1058,10 +1099,11 @@ impl Deck {
                 .h(layout.item_height())
                 .justify_center()
                 .child(item)
-                .child(self.tag_origin(i, e, tab.view.mode))
+                .child(self.tag_origin(i, e, tab))
         } else {
             item
         };
+        let item = item.font_family(self.fonts.files.family.clone());
         // Text selection in the editor must not drag or open the underlying file.
         if editor.is_some() {
             return item.bg(colors.selection).into_any_element();
@@ -1199,8 +1241,8 @@ impl Deck {
                     text(t!("preview.empty_file"), 12., colors.muted)
                 } else {
                     div()
-                        .font_family("monospace")
-                        .text_size(px(12.))
+                        .font_family(self.fonts.preview.family.clone())
+                        .text_size(px(f32::from(self.fonts.preview.size)))
                         .text_color(colors.secondary)
                         .child(s.clone())
                 })
@@ -1221,7 +1263,7 @@ impl Deck {
                                 13.,
                                 if *dir { colors.folder } else { colors.muted },
                             ))
-                            .child(text(name.clone(), 12., colors.secondary)),
+                            .child(self.fonts.files.label(name.clone(), 12., colors.secondary)),
                     );
                 }
                 contents.when(*more, |s| {
@@ -1493,12 +1535,17 @@ impl Deck {
     }
 
     fn edit_field(&self, editor: &InlineEdit, cx: &Context<Self>) -> Div {
-        let (label, height, size) = match editor.target {
-            EditTarget::Address => (t!("dialog.go_to"), 25., 13.),
-            EditTarget::Folder => (t!("menu.rename_folder"), 25., 13.),
+        let (label, height, size, font) = match editor.target {
+            EditTarget::Address => (t!("dialog.go_to"), 25., 13., &self.fonts.navigation),
+            EditTarget::Folder => (t!("menu.rename_folder"), 25., 13., &self.fonts.navigation),
             EditTarget::Entry(_) => {
                 let list = self.panes[self.focused].tab().view.mode == ViewMode::List;
-                (t!("dialog.rename"), 22., if list { 13. } else { 12. })
+                (
+                    t!("dialog.rename"),
+                    22.,
+                    if list { 13. } else { 12. },
+                    &self.fonts.files,
+                )
             }
         };
         div()
@@ -1513,13 +1560,17 @@ impl Deck {
                     .aria_label(label)
                     .xsmall()
                     .rounded(px(4.))
-                    .text_size(px(size))
-                    .h(px(height)),
+                    .font_family(font.family.clone())
+                    .text_size(px(font.at(size)))
+                    // Input::h only sets the height of multiline inputs.
+                    .min_h(px(height) + font.extra_height())
+                    .max_h(px(height) + font.extra_height()),
             )
     }
 
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
+        let font = &self.fonts.navigation;
         if let Some(editor) = &self.editor
             && editor.tab_id == tab.id
             && !matches!(editor.target, EditTarget::Entry(_))
@@ -1543,7 +1594,7 @@ impl Deck {
                 .gap(px(7.))
                 .cursor_text()
                 .child(tag.dot(11.))
-                .child(text(tab.location.label(), 13., colors.ink))
+                .child(font.label(tab.location.label(), 13., colors.ink))
                 .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)));
         }
         let folder = tab.location.folder();
@@ -1564,7 +1615,8 @@ impl Deck {
                     .h_full()
                     .gap(px(4.))
                     .px(px(3.))
-                    .text_size(px(12.))
+                    .font_family(font.family.clone())
+                    .text_size(px(font.at(12.)))
                     .text_color(colors.ink)
                     .whitespace_nowrap()
                     .child(glyph("monitor", 13., colors.muted))
@@ -1614,7 +1666,8 @@ impl Deck {
                         .cursor_pointer()
                         .text_color(colors.secondary)
                         .hover(|s| s.bg(colors.rail).text_color(colors.accent))
-                        .text_size(px(12.))
+                        .font_family(font.family.clone())
+                        .text_size(px(font.at(12.)))
                         .whitespace_nowrap()
                         .child(label)
                         .on_click(cx.listener(move |d, _, _, cx| {
@@ -1624,6 +1677,7 @@ impl Deck {
                 )
                 .child(glyph("chevron-right", 10., colors.muted));
         }
+        let address_font = font.clone();
         let scroll = tab.address_scroll.clone();
         let path = folder.to_owned();
         let tab_id = tab.id;
@@ -1635,7 +1689,7 @@ impl Deck {
                     move |bounds, window, cx| {
                         let layout =
                             window.use_keyed_state(("path-layout", tab_id), cx, |_, _| None);
-                        let next = Some((path, bounds.size.width));
+                        let next = Some((path, bounds.size.width, address_font));
                         if layout.read(cx) != &next {
                             if let Some(index) = last_chevron {
                                 scroll.scroll_to_item(index);
@@ -1663,7 +1717,7 @@ impl Deck {
                             .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
                     )
                     .child(
-                        text(files::label(folder), 12., colors.ink)
+                        font.label(files::label(folder), 12., colors.ink)
                             .text_ellipsis_start()
                             .px(px(3.))
                             .max_w(relative(0.6))
@@ -1674,6 +1728,7 @@ impl Deck {
 
     fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
         let colors = self.palette;
+        let font = &self.fonts.navigation;
         let pane = &self.panes[p];
         let active = p == self.focused;
         let current = pane.active;
@@ -1707,7 +1762,9 @@ impl Deck {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .line_height(px(20.))
+                            .font_family(font.family.clone())
+                            .text_size(px(font.at(14.)))
+                            .line_height(px(20.) + font.extra_height())
                             .truncate()
                             .child(name.clone()),
                     )
@@ -1744,7 +1801,6 @@ impl Deck {
                     .max_w(MAX_TAB_WIDTH)
                     .flex_grow(1.)
                     .cursor_pointer()
-                    .text_sm()
                     .focus_visible(|s| s.border_1().border_color(colors.muted))
                     .text_color(if selected {
                         colors.ink
@@ -1894,7 +1950,7 @@ impl Deck {
         })
         .track_scroll(&tab.scroll)
         // Keep room for the folder menu without scaling it with the icons.
-        .pb(row_height.min(FileLayout::LIST_ROW))
+        .pb(row_height.min(px(28.)))
         .size_full()
         .into_any_element()
     }
@@ -1927,7 +1983,7 @@ impl Deck {
             .child(self.tab_strip(p, cx))
             .child(
                 row()
-                    .h(px(31.))
+                    .h(px(31.) + self.fonts.navigation.extra_height())
                     .flex_shrink_0()
                     .px(px(6.))
                     .gap(px(5.))

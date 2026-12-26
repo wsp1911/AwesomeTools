@@ -6,6 +6,7 @@ mod app;
 mod archive;
 mod config;
 mod files;
+mod fonts;
 mod image_preview;
 #[cfg(target_os = "macos")]
 mod macos;

@@ -211,7 +211,7 @@ mod tests {
             mode: ViewMode::Icons,
             ..Default::default()
         };
-        let grid = FileLayout::new(grid, px(400.), false);
+        let grid = FileLayout::new(grid, px(400.), false, Default::default());
         let mut drag = Marquee {
             start: point(px(8.), px(0.)),
             end: point(px(180.), px(160.)),
@@ -244,13 +244,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            drag.rows(FileLayout::new(compact, px(400.), false), px(400.), 500)
-                .indices,
+            drag.rows(
+                FileLayout::new(compact, px(400.), false, Default::default()),
+                px(400.),
+                500
+            )
+            .indices,
             [200, 202].into()
         );
         assert_eq!(
             drag.rows(
-                FileLayout::new(FileView::default(), px(400.), false),
+                FileLayout::new(FileView::default(), px(400.), false, Default::default()),
                 px(400.),
                 500
             )

@@ -48,7 +48,7 @@ impl Integration {
         }
         group.child(
             div()
-                .text_size(px(12.))
+                .text_size(rems(12. / 16.))
                 .text_color(colors.muted)
                 .child(SharedString::from(t!(self
                     .disabled

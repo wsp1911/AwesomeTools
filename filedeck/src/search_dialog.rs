@@ -23,6 +23,7 @@ struct SearchDialog {
     deck: WeakEntity<Deck>,
     pane: usize,
     colors: Palette,
+    font: crate::fonts::TextFont,
     scope: Scope,
     threads: SearchThreads,
     input: Entity<InputState>,
@@ -67,6 +68,7 @@ impl Deck {
                 deck,
                 pane,
                 colors: self.palette,
+                font: self.fonts.files.clone(),
                 scope,
                 threads: self.settings.search_threads,
                 input: input.clone(),
@@ -195,7 +197,7 @@ impl SearchDialog {
             .aria_label(full_path.clone())
             .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
             .w_full()
-            .h(px(48.))
+            .h(px(48.) + self.font.extra_height() * 2.)
             .px(px(10.))
             .gap(px(10.))
             .rounded_md()
@@ -206,8 +208,11 @@ impl SearchDialog {
             .child(
                 column()
                     .flex_1()
-                    .child(text(files::label(&hit.path), 14., colors.ink))
-                    .child(text(parent.display().to_string(), 12., colors.muted)),
+                    .child(self.font.label(files::label(&hit.path), 14., colors.ink))
+                    .child(
+                        self.font
+                            .label(parent.display().to_string(), 12., colors.muted),
+                    ),
             )
             .when(i == self.selected, |s| {
                 s.child(glyph("corner-down-left", 15., colors.accent))

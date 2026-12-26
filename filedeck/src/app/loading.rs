@@ -249,9 +249,11 @@ impl Scan {
 
 impl Deck {
     pub(super) fn load(&mut self, id: usize, mode: Load, cx: &mut Context<Self>) {
+        let metrics = super::file_view::FileMetrics::new(self.fonts.files.extra_height());
         let Some(tab) = self.tab_by_id(id) else {
             return;
         };
+        tab.set_metrics(metrics);
         let start = tab.begin_load(mode);
         let notify = tab.is_loading();
         self.sync_watches(cx);

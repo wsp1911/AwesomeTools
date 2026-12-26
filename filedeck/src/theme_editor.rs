@@ -255,7 +255,7 @@ impl Render for ThemeEditor {
             editor = editor.child(match &image.result {
                 None => text(t!("preview.loading"), 12., muted),
                 Some(Err(error)) => div()
-                    .text_size(px(12.))
+                    .text_size(rems(12. / 16.))
                     .text_color(cx.theme().danger)
                     .child(SharedString::from(t!("theme.image_error", error = error))),
                 Some(Ok(_)) => row()

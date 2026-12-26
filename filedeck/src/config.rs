@@ -1,4 +1,5 @@
 use crate::{
+    fonts::FontSettings,
     search::SearchThreads,
     theme::{Appearance, BackgroundImage},
 };
@@ -146,6 +147,7 @@ pub struct Settings {
     pub preview_position: PreviewPosition,
     pub language: Language,
     pub appearance: Appearance,
+    pub fonts: FontSettings,
     pub new_tab_path: Option<String>,
     pub search_threads: SearchThreads,
     pub disabled: BTreeSet<Toggle>,
@@ -227,6 +229,10 @@ impl Settings {
                 .unwrap_or_default(),
         };
         Ok(Self {
+            fonts: overrides
+                .get("fonts")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             appearance,
             language,
             preview_position,
@@ -259,6 +265,7 @@ impl Settings {
         }
         let stored: Map<String, Value> = read(file)?;
         let mut overrides = stored.clone();
+        update_override(&mut overrides, "fonts", &self.fonts, &draft.fonts)?;
         let before = &self.appearance;
         let after = &draft.appearance;
         update_override(
@@ -338,6 +345,41 @@ fn expand(value: &str, home: Option<&Path>) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn font_overrides_round_trip_and_reset_independently_of_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let file = home.join("settings.json");
+        let mut settings = Settings::default();
+        let mut draft = Settings::default();
+        draft.fonts.navigation.family = Some("Example Sans".into());
+        draft.fonts.files.size = Some(18);
+        draft.appearance.choice = crate::theme::ThemeChoice::Paper;
+        settings.save_at(&file, draft, Some(home)).unwrap();
+        let stored = read(&file).unwrap();
+        assert_eq!(
+            Settings::from_overrides(&stored).unwrap().fonts,
+            settings.fonts
+        );
+        assert_eq!(
+            stored["fonts"],
+            serde_json::json!({
+                "navigation": {"family": "Example Sans"}, "files": {"size": 18}
+            })
+        );
+        let mut draft = Settings::from_overrides(&stored).unwrap();
+        draft.appearance.choice = crate::theme::ThemeChoice::Glacier;
+        settings.save_at(&file, draft, Some(home)).unwrap();
+        assert_eq!(read::<Value>(&file).unwrap()["fonts"], stored["fonts"]);
+        let mut draft = Settings::from_overrides(&read(&file).unwrap()).unwrap();
+        draft.fonts = FontSettings::default();
+        settings.save_at(&file, draft, Some(home)).unwrap();
+        assert_eq!(
+            read::<Value>(&file).unwrap(),
+            serde_json::json!({"theme":"glacier"})
+        );
+    }
+
     #[test]
     fn preview_position_defaults_to_bottom_and_only_stores_right() {
         let dir = tempfile::tempdir().unwrap();

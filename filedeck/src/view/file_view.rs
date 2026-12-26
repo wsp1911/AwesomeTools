@@ -254,7 +254,7 @@ impl Deck {
                 menu
             });
         let mut bar = row()
-            .h(px(27.))
+            .h(px(27.) + self.fonts.files.extra_height())
             .flex_shrink_0()
             .px(px(6.))
             .gap(px(2.))
@@ -362,7 +362,8 @@ impl Deck {
         let colors = self.palette;
         let cells = Rc::new(std::array::from_fn(|_| Cell::new(Bounds::default())));
         let mut heads = row()
-            .h(px(27.))
+            .font_family(self.fonts.files.family.clone())
+            .h(px(27.) + self.fonts.files.extra_height())
             .flex_shrink_0()
             .px(LIST_PADDING)
             .on_drag_move(
@@ -385,7 +386,7 @@ impl Deck {
             };
             let (label, tip) = cell_text(
                 name,
-                11.,
+                self.fonts.files.at(11.),
                 if selected {
                     colors.accent
                 } else {
@@ -503,26 +504,29 @@ impl Deck {
             .into_any_element()
     }
 
-    pub(super) fn tag_origin(&self, i: usize, entry: &Entry, mode: ViewMode) -> Stateful<Div> {
+    pub(super) fn tag_origin(&self, i: usize, entry: &Entry, tab: &Tab) -> Stateful<Div> {
         let parent = entry.path.parent().unwrap_or(&entry.path).to_string_lossy();
         let label = if entry.unavailable {
             t!("tags.unavailable", path = parent).into_owned()
         } else {
             parent.into_owned()
         };
-        let (label, tip) = cell_text(label, 11., self.palette.muted);
+        let (label, tip) = cell_text(label, self.fonts.files.at(11.), self.palette.muted);
         row()
             .id(("tag-origin", i))
             .w_full()
-            .h(FileLayout::SOURCE_HEIGHT)
+            .h(tab.metrics.source)
             .px(px(4.))
-            .when(mode == ViewMode::List, |s| {
+            .when(tab.view.mode == ViewMode::List, |s| {
                 s.border_b_1().border_color(self.palette.row_line)
             })
-            .when(mode == ViewMode::Icons, |s| s.justify_center())
+            .when(tab.view.mode == ViewMode::Icons, |s| s.justify_center())
             .when(entry.unavailable, |s| {
-                s.gap(px(3.))
-                    .child(glyph("circle-alert", 12., self.palette.secondary))
+                s.gap(px(3.)).child(glyph(
+                    "circle-alert",
+                    self.fonts.files.at(12.),
+                    self.palette.secondary,
+                ))
             })
             .child(label.text_ellipsis_start())
             .tooltip(tip.tooltip())
@@ -544,7 +548,7 @@ impl Deck {
                 .flex_col()
                 .justify_center()
         };
-        let (name, name_tip) = cell_text(e.name.clone(), 13., colors.ink);
+        let (name, name_tip) = cell_text(e.name.clone(), self.fonts.files.at(13.), colors.ink);
         let kind = if e.dir {
             t!("file.folder")
         } else if let Some(extension) = &e.extension {
@@ -552,16 +556,16 @@ impl Deck {
         } else {
             t!("file.generic")
         };
-        let (kind, kind_tip) = cell_text(kind, 11., colors.secondary);
+        let (kind, kind_tip) = cell_text(kind, self.fonts.files.at(11.), colors.secondary);
         let (size, size_tip) = cell_text(
             e.size.map(files::size).unwrap_or_else(|| "—".into()),
-            11.,
+            self.fonts.files.at(11.),
             colors.secondary,
         );
         let modified = cell(Column::Modified);
         let modified = if let Some((age, tone, date)) = e.modified.map(files::modified) {
-            let (age, age_tip) = cell_text(age, 11., colors.ink);
-            let (date, date_tip) = cell_text(date, 11., colors.secondary);
+            let (age, age_tip) = cell_text(age, self.fonts.files.at(11.), colors.ink);
+            let (date, date_tip) = cell_text(date, self.fonts.files.at(11.), colors.secondary);
             modified
                 .tooltip(joined_tooltip([age_tip, date_tip], " "))
                 .child(
@@ -569,8 +573,8 @@ impl Deck {
                         .gap(px(6.))
                         .child(
                             row()
-                                .w(px(40.))
-                                .h(px(18.))
+                                .w(px(40.) + self.fonts.files.extra_height() * 2.)
+                                .h(px(18.) + self.fonts.files.extra_height())
                                 .flex_shrink_0()
                                 .justify_center()
                                 .rounded(px(3.))
@@ -580,11 +584,11 @@ impl Deck {
                         .child(date),
                 )
         } else {
-            modified.child(text("—", 12., colors.muted))
+            modified.child(self.fonts.files.label("—", 12., colors.muted))
         };
         row()
             .w_full()
-            .h(FileLayout::LIST_ROW)
+            .h(self.panes[p].tab().metrics.list)
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
@@ -613,13 +617,18 @@ impl Deck {
         entry: &Entry,
         icon: AnyElement,
         editor: Option<Div>,
+        height: Pixels,
     ) -> Stateful<Div> {
-        let (name, tip) = cell_text(entry.name.clone(), 12., self.palette.ink);
+        let (name, tip) = cell_text(
+            entry.name.clone(),
+            self.fonts.files.at(12.),
+            self.palette.ink,
+        );
         row()
             .id(("entry", i))
             .w_full()
             .min_w_0()
-            .h(FileLayout::COMPACT_ITEM)
+            .h(height)
             .rounded(px(3.))
             .gap(px(6.))
             .px(px(4.))
@@ -650,8 +659,16 @@ impl Deck {
             .py(px(5.))
             .gap(px(4.))
             .child(icon);
+        let line_height = tab.metrics.caption_line;
+        let size = px(self.fonts.files.at(12.));
         if let Some(field) = editor {
-            return item.child(row().w_full().h(px(32.)).items_start().child(field));
+            return item.child(
+                row()
+                    .w_full()
+                    .h(line_height * 2.)
+                    .items_start()
+                    .child(field),
+            );
         }
         let name = tab.entries[i].name.as_str();
         let width = layout.cell_width(tab.list_width);
@@ -659,7 +676,7 @@ impl Deck {
         // second line in the middle so the extension remains visible.
         let mut wrapper = window
             .text_system()
-            .line_wrapper(window.text_style().font(), px(12.));
+            .line_wrapper(font(self.fonts.files.family.clone()), size);
         let split = wrapper
             .wrap_line(
                 &[LineFragment::text(name)],
@@ -685,15 +702,15 @@ impl Deck {
             .w_full()
             .h(
                 if rest.is_empty() && matches!(tab.location, Location::Tag(_)) {
-                    px(16.)
+                    line_height
                 } else {
-                    px(32.)
+                    line_height * 2.
                 },
             )
             .px(px(3.))
             .text_center()
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .text_size(size)
+            .line_height(line_height)
             .child(first);
         if rest.is_empty() {
             item.child(caption).tooltip(first_tip.tooltip())

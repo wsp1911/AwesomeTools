@@ -30,14 +30,14 @@ impl Deck {
             return side;
         }
         let colors = self.palette;
-        side = side.child(section(t!("sidebar.tags"), colors));
+        side = side.child(self.section(t!("sidebar.tags")));
         for (tag, count) in self.tags.used() {
             let active = self.panes[self.focused].tab().location == Location::Tag(tag);
             let owner = cx.weak_entity();
             side = side.child(
                 row()
                     .id(("sidebar-tag", tag as usize))
-                    .h(SIDEBAR_ROW_HEIGHT)
+                    .h(self.sidebar_row_height())
                     .flex_shrink_0()
                     .px(px(10.))
                     .gap(px(9.))
@@ -46,8 +46,17 @@ impl Deck {
                     .when(active, |s| s.bg(colors.selection))
                     .when(!active, |s| s.hover(|s| s.bg(colors.strip)))
                     .child(tag.dot(11.))
-                    .child(text(tag.label(), 13., colors.ink).flex_1())
-                    .child(text(count.to_string(), 11., colors.muted))
+                    .child(
+                        self.fonts
+                            .navigation
+                            .label(tag.label(), 13., colors.ink)
+                            .flex_1(),
+                    )
+                    .child(
+                        self.fonts
+                            .navigation
+                            .label(count.to_string(), 11., colors.muted),
+                    )
                     .on_click(
                         cx.listener(move |deck, _, window, cx| deck.open_tag(tag, window, cx)),
                     )

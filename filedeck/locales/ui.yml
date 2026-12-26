@@ -64,6 +64,9 @@ settings:
   general:
     zh-CN: "通用"
     en: "General"
+  fonts:
+    zh-CN: "字体"
+    en: "Fonts"
   appearance:
     zh-CN: "外观"
     en: "Appearance"
@@ -157,6 +160,49 @@ settings:
   sidebar:
     zh-CN: "侧栏显示"
     en: "Show in sidebar"
+fonts:
+  ui:
+    zh-CN: "界面字体"
+    en: "Interface"
+  navigation:
+    zh-CN: "导航字体"
+    en: "Navigation"
+  files:
+    zh-CN: "文件字体"
+    en: "Files"
+  preview:
+    zh-CN: "文本预览字体"
+    en: "Text preview"
+  system:
+    zh-CN: "系统默认"
+    en: "System default"
+  mono:
+    zh-CN: "系统等宽字体"
+    en: "System monospace"
+  inherit:
+    zh-CN: "跟随界面"
+    en: "Use interface"
+  size_label:
+    zh-CN: "字号"
+    en: "Font size"
+  size:
+    zh-CN: "%{group} · 字号"
+    en: "%{group} font size"
+  unavailable:
+    zh-CN: "%{name}（不可用）"
+    en: "%{name} (unavailable)"
+  search:
+    zh-CN: "搜索字体"
+    en: "Search fonts"
+  sample_ui:
+    zh-CN: "字体预览 · Aa"
+    en: "Font preview · Aa"
+  sample_path:
+    zh-CN: "文档 / Projects"
+    en: "Documents / Projects"
+  sample_text:
+    zh-CN: "Hello 你好 0123456789"
+    en: "Hello 你好 0123456789"
 theme:
   title:
     zh-CN: "界面主题"

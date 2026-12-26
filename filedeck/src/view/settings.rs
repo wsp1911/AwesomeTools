@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 enum Category {
     General,
     Appearance,
+    Fonts,
     Sidebar,
     Preview,
     Search,
@@ -26,6 +27,7 @@ impl Category {
     const ALL: &'static [Self] = &[
         Self::General,
         Self::Appearance,
+        Self::Fonts,
         Self::Sidebar,
         Self::Preview,
         Self::Search,
@@ -37,6 +39,7 @@ impl Category {
         match self {
             Self::General => "settings.general",
             Self::Appearance => "settings.appearance",
+            Self::Fonts => "settings.fonts",
             Self::Sidebar => "settings.sidebar",
             Self::Preview => "settings.preview",
             Self::Search => "settings.search",
@@ -49,6 +52,7 @@ impl Category {
         match self {
             Self::General => "sliders-horizontal",
             Self::Appearance => "palette",
+            Self::Fonts => "type",
             Self::Sidebar => "panel-left",
             Self::Preview => "eye",
             Self::Search => "search",
@@ -80,6 +84,15 @@ impl Category {
                 "theme.opacity",
                 "theme.choose_image",
                 "theme.remove_image",
+            ],
+            Self::Fonts => &[
+                "fonts.ui",
+                "fonts.navigation",
+                "fonts.files",
+                "fonts.preview",
+                "fonts.system",
+                "fonts.mono",
+                "fonts.size_label",
             ],
             Self::Sidebar => &[
                 "sidebar.drives",
@@ -138,6 +151,7 @@ struct SettingsDialog {
     path: Entity<InputState>,
     threads: Entity<InputState>,
     theme: Entity<ThemeEditor>,
+    fonts: Entity<font_editor::FontEditor>,
     preview_position: PreviewPosition,
     handle_opacity: Entity<SliderState>,
     language: Language,
@@ -228,6 +242,7 @@ impl SettingsDialog {
             path,
             threads,
             theme,
+            fonts: cx.new(|_| font_editor::FontEditor::new(deck)),
             preview_position: deck.settings.preview_position,
             handle_opacity: deck.preview_handle_opacity.clone(),
             language: deck.settings.language,
@@ -289,6 +304,7 @@ impl SettingsDialog {
             .unwrap_or_default(),
             search_threads,
             appearance,
+            fonts: self.fonts.read(cx).settings(cx),
         };
         if let Err(error) = draft.tab_path() {
             self.reveal_error(Category::General, window, cx);
@@ -298,17 +314,21 @@ impl SettingsDialog {
         let result = owner.update(cx, |deck, cx| {
             let drives_visible = deck.settings.enabled(Toggle::Drives);
             let previous = deck.settings.appearance.clone();
+            let previous_fonts = deck.settings.fonts.clone();
             deck.settings.save(draft)?;
             deck.wallpaper = Wallpaper::for_settings(
                 deck.settings.appearance.background_image.as_ref(),
                 self.theme.read(cx).wallpaper.clone(),
                 cx,
             );
-            if previous.choice != deck.settings.appearance.choice
-                || previous.custom != deck.settings.appearance.custom
-            {
+            let theme_changed = previous.choice != deck.settings.appearance.choice
+                || previous.custom != deck.settings.appearance.custom;
+            if theme_changed {
                 deck.palette = deck.settings.appearance.palette();
                 deck.palette.apply(cx);
+            }
+            if theme_changed || previous_fonts != deck.settings.fonts {
+                deck.apply_fonts(cx);
             }
             deck.settings.language.apply();
             #[cfg(target_os = "macos")]
@@ -483,6 +503,7 @@ impl SettingsDialog {
         match category {
             Category::General => self.general(cx),
             Category::Appearance => self.group().child(self.theme.clone()),
+            Category::Fonts => self.group().py(px(8.)).child(self.fonts.clone()),
             Category::Sidebar => self
                 .group()
                 .child(self.toggle(Toggle::Drives, cx))
@@ -618,7 +639,7 @@ fn reset(id: &'static str, field: &Entity<InputState>, value: String) -> Button 
 
 fn hint(value: impl Into<SharedString>, color: Hsla) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(rems(12. / 16.))
         .text_color(color)
         .child(value.into())
 }
@@ -634,7 +655,7 @@ pub(super) fn switch_row(label: impl Into<SharedString>, switch: Switch, colors:
         .justify_between()
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(rems(13. / 16.))
                 .text_color(colors.ink)
                 .child(label.clone()),
         )
@@ -649,6 +670,8 @@ mod tests {
     fn filter_matches_titles_options_and_labels_in_both_languages() {
         assert_eq!(Category::matching("  gENeral "), [Category::General]);
         assert_eq!(Category::matching("简体中文"), [Category::General]);
+        assert_eq!(Category::matching("字号"), [Category::Fonts]);
+        assert_eq!(Category::matching("monospace"), [Category::Fonts]);
         assert_eq!(Category::matching("最近访问"), [Category::Sidebar]);
         assert_eq!(Category::matching("MiDNight"), [Category::Appearance]);
         assert_eq!(Category::matching("扫描线程"), [Category::Search]);

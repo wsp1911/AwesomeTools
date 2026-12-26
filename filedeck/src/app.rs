@@ -133,6 +133,7 @@ pub struct Tab {
     pub sort: Sort,
     pub view: FileView,
     pub list_width: Pixels,
+    pub metrics: file_view::FileMetrics,
     pub entries: Vec<Entry>,
     load_state: LoadState,
     pub error: Option<String>,
@@ -163,6 +164,7 @@ impl Tab {
             sort: Sort::default(),
             view: FileView::default(),
             list_width: px(0.),
+            metrics: Default::default(),
             entries: Vec::new(),
             load_state: LoadState::default(),
             error: None,
@@ -258,6 +260,7 @@ pub struct Deck {
     pub volumes: BTreeMap<char, computer::Volume>,
     pub notice: String,
     pub settings: Settings,
+    pub fonts: crate::fonts::Fonts,
     pub preview_handle_opacity: Entity<SliderState>,
     #[cfg(not(windows))]
     pub changing_defaults: bool,
@@ -313,6 +316,7 @@ impl Deck {
         let settings = settings.unwrap_or_default();
         let palette = settings.appearance.palette();
         palette.apply(cx);
+        let fonts = settings.fonts.apply(cx);
         let can_save_layout = session.as_ref().err().is_none_or(|e| {
             matches!(
                 e.kind(),
@@ -327,6 +331,7 @@ impl Deck {
         let (panes, next_id, reveal) = session.restore_panes(cwd, start, &new_tab);
         let mut deck = Self {
             panes,
+            fonts,
             images: Default::default(),
             folder_views: session.folder_views,
             sidebar_width: session.sidebar_width,

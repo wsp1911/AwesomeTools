@@ -49,6 +49,33 @@ pub struct FileView {
     pub icon_size: IconSize,
 }
 
+// Rendering, keyboard navigation and marquee hit testing must use the same
+// row heights. Keep the original padding for small fonts and grow for large ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileMetrics {
+    pub list: Pixels,
+    pub compact: Pixels,
+    pub caption_line: Pixels,
+    pub source: Pixels,
+}
+
+impl FileMetrics {
+    pub fn new(extra: Pixels) -> Self {
+        Self {
+            list: px(28.) + extra,
+            compact: px(24.) + extra,
+            caption_line: px(16.) + extra,
+            source: px(17.) + extra,
+        }
+    }
+}
+
+impl Default for FileMetrics {
+    fn default() -> Self {
+        Self::new(px(0.))
+    }
+}
+
 // Capture the row structure once for a painted frame. GPUI stretches each
 // column to fit the actual bounds before the next width measurement arrives.
 #[derive(Clone, Copy)]
@@ -61,25 +88,25 @@ pub struct FileLayout {
 impl FileLayout {
     pub const GUTTER: Pixels = px(8.);
     pub const CELL_PADDING: Pixels = px(3.);
-    pub const LIST_ROW: Pixels = px(28.);
-    pub const COMPACT_ITEM: Pixels = px(24.);
-    pub const SOURCE_HEIGHT: Pixels = px(17.);
 
-    pub(super) fn new(view: FileView, width: Pixels, tagged: bool) -> Self {
+    pub(super) fn new(view: FileView, width: Pixels, tagged: bool, metrics: FileMetrics) -> Self {
         let fit = |cell: Pixels| (((width - Self::GUTTER * 2.) / cell).floor() as usize).max(1);
         let (columns, height) = match view.mode {
-            ViewMode::List => (1, Self::LIST_ROW),
-            ViewMode::Compact => (fit(px(184.)), Self::COMPACT_ITEM + px(2.)),
+            ViewMode::List => (1, metrics.list),
+            ViewMode::Compact => (fit(px(184.)), metrics.compact + px(2.)),
             ViewMode::Icons => {
                 let edge = view.icon_size.edge();
-                (fit(px((edge + 32.).max(80.))), px(edge + 52.))
+                (
+                    fit(px((edge + 32.).max(80.))),
+                    px(edge + 20.) + metrics.caption_line * 2.,
+                )
             }
         };
         Self {
             mode: view.mode,
             columns,
             row_height: if tagged {
-                height + Self::SOURCE_HEIGHT
+                height + metrics.source
             } else {
                 height
             },
@@ -155,6 +182,7 @@ impl Tab {
             self.view,
             self.list_width,
             matches!(self.location, Location::Tag(_)),
+            self.metrics,
         )
     }
 
@@ -191,10 +219,25 @@ impl Tab {
         let before = self.file_layout();
         self.view = view;
         self.list_width = width;
-        let after = self.file_layout();
-        if self.entries.is_empty() || (view == old && before.columns == after.columns) {
+        if view != old || before.columns != self.file_layout().columns {
+            self.remap_scroll(before);
+        }
+    }
+
+    pub(super) fn set_metrics(&mut self, metrics: FileMetrics) {
+        if self.metrics != metrics {
+            let before = self.file_layout();
+            self.metrics = metrics;
+            self.marquee = None;
+            self.remap_scroll(before);
+        }
+    }
+
+    fn remap_scroll(&self, before: FileLayout) {
+        if self.entries.is_empty() {
             return;
         }
+        let after = self.file_layout();
         // The initial directory load can request a reveal before the first
         // width measurement. Re-map it before the list consumes that request.
         let mut state = self.scroll.0.borrow_mut();
@@ -253,6 +296,14 @@ fn zoom_step(total: &mut Pixels, event: &ScrollEvent) -> Option<isize> {
 }
 
 impl Deck {
+    pub fn apply_fonts(&mut self, cx: &mut Context<Self>) {
+        self.fonts = self.settings.fonts.apply(cx);
+        let metrics = FileMetrics::new(self.fonts.files.extra_height());
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            tab.set_metrics(metrics);
+        }
+    }
+
     pub fn set_view(&mut self, p: usize, view: FileView, cx: &mut Context<Self>) {
         self.focused = p;
         let tab = self.panes[p].tab_mut();
@@ -370,7 +421,8 @@ mod tests {
     #[test]
     fn sizes_fit_the_available_width_and_stop_at_both_ends() {
         assert_eq!(FileView::default().mode, ViewMode::List);
-        let columns = |view, width| FileLayout::new(view, px(width), false).columns;
+        let columns =
+            |view, width| FileLayout::new(view, px(width), false, FileMetrics::default()).columns;
         assert_eq!(columns(FileView::default(), 1024.), 1);
         assert_eq!(IconSize::default(), IconSize::Medium);
         assert_eq!(IconSize::ALL.map(IconSize::edge), [32., 64., 96., 144.]);
@@ -430,6 +482,38 @@ mod tests {
         assert_eq!(frame.entries(1, 5), 3..5);
         let blank = Bounds::new(point(px(240.), px(125.)), size(px(10.), px(10.)));
         assert!(frame.intersecting(blank, px(304.), 5).next().is_none());
+    }
+
+    #[test]
+    fn larger_fonts_keep_marquee_and_navigation_aligned_in_every_view() {
+        let mut tab = populated_tab();
+        tab.list_width = px(400.);
+        tab.selected = Rows::single(0);
+        let large = FileMetrics::new(px(12.));
+        for (mode, stride) in [
+            (ViewMode::List, 40.),
+            (ViewMode::Compact, 38.),
+            (ViewMode::Icons, 140.),
+        ] {
+            tab.view.mode = mode;
+            tab.set_metrics(large);
+            let frame = tab.file_layout();
+            assert_eq!(frame.row_height, px(stride));
+            let hit = |y| {
+                let rect = Bounds::new(point(px(15.), px(y)), size(px(1.), px(1.)));
+                frame
+                    .intersecting(rect, tab.list_width, tab.entries.len())
+                    .next()
+            };
+            assert_eq!(hit(stride - 5.), Some(0));
+            assert_eq!(hit(stride + 5.), tab.adjacent("down"));
+            tab.set_metrics(FileMetrics::default());
+            assert!(tab.file_layout().row_height < frame.row_height);
+            assert_eq!(tab.selected.lead(), Some(0));
+        }
+        tab.location = Location::Tag(crate::tags::Tag::Blue);
+        tab.set_metrics(large);
+        assert_eq!(tab.file_layout().row_height, px(140.) + large.source);
     }
 
     #[test]
@@ -499,7 +583,7 @@ mod tests {
             .0
             .borrow()
             .base_handle
-            .set_offset(gpui_kit::point(px(0.), -FileLayout::LIST_ROW * 9.));
+            .set_offset(gpui_kit::point(px(0.), -tab.metrics.list * 9.));
         tab.reflow(grid(IconSize::Medium), px(400.));
         assert_eq!(tab.file_layout().columns, 4);
         let state = tab.scroll.0.borrow();

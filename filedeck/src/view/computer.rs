@@ -37,7 +37,9 @@ impl Deck {
                             .flex_1()
                             .gap(px(5.))
                             .child(
-                                text(title.clone(), 14., colors.ink)
+                                deck.fonts
+                                    .files
+                                    .label(title.clone(), 14., colors.ink)
                                     .font_weight(FontWeight::MEDIUM),
                             )
                             .when_some(volume.space, |s, (free, total)| {
@@ -57,13 +59,17 @@ impl Deck {
                                         )),
                                 )
                             })
-                            .child(text(capacity.clone(), 12., colors.secondary));
+                            .child(
+                                deck.fonts
+                                    .files
+                                    .label(capacity.clone(), 12., colors.secondary),
+                            );
                         row()
                             .id(("drive-root", letter as usize))
                             .role(Role::Link)
                             .aria_label(format!("{title}, {capacity}"))
                             .w_full()
-                            .h(px(82.))
+                            .h(px(82.) + deck.fonts.files.extra_height() * 2.)
                             .px(px(18.))
                             .gap(px(14.))
                             .border_b_1()
