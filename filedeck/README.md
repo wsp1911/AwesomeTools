@@ -4,7 +4,7 @@ FileDeck 是使用 Rust 和 GPUI Kit 构建的桌面文件管理器，支持列�
 
 ## 运行
 
-安装 rustup 后，从仓库根目录执行以下命令。项目固定使用 Rust 1.100.1。
+FileDeck 使用 Rust 的 `stable` 工具链，最低要求为 Rust 1.100。安装 rustup 后，从仓库根目录执行以下命令。
 
 ```sh
 cd filedeck
