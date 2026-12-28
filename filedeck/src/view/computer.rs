@@ -75,8 +75,12 @@ impl Deck {
                             .border_b_1()
                             .border_color(colors.row_line)
                             .cursor_pointer()
-                            .hover(|s| s.bg(colors.strip))
-                            .when(selected == Some(letter), |s| s.bg(colors.selection))
+                            .when(selected != Some(letter), |s| {
+                                s.hover(|s| s.bg(colors.strip))
+                            })
+                            .when(selected == Some(letter), |s| {
+                                highlight_selection(s, colors, deck.focused == p, px(0.))
+                            })
                             .child(glyph("hard-drive", 27., colors.accent))
                             .child(info)
                             .child(glyph("chevron-right", 14., colors.muted))

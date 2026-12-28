@@ -259,6 +259,26 @@ fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
     }
 }
 
+fn highlight_selection<T: Styled + ParentElement>(
+    item: T,
+    colors: Palette,
+    focused: bool,
+    inset: Pixels,
+) -> T {
+    if !focused {
+        return item.bg(colors.retained_selection);
+    }
+    item.bg(colors.focused_selection).relative().child(
+        div()
+            .absolute()
+            .left_0()
+            .top(inset)
+            .bottom(inset)
+            .w(px(3.))
+            .bg(colors.focus_accent),
+    )
+}
+
 pub(crate) struct PathMenu<'a> {
     pub(crate) owner: WeakEntity<Deck>,
     pub(crate) path: &'a Path,
@@ -1088,7 +1108,9 @@ impl Deck {
         let field = editor.map(|editor| self.edit_field(editor, cx));
         let item = match tab.view.mode {
             ViewMode::Compact => self.compact_item(i, e, artwork, field, tab.metrics.compact),
-            ViewMode::List => self.list_item(p, e, artwork, field).id(("entry", i)),
+            ViewMode::List => self
+                .list_item(p, e, selected, artwork, field)
+                .id(("entry", i)),
             ViewMode::Icons => self.icon_item(i, tab, layout, artwork, field, window),
         };
         let tagged = matches!(tab.location, Location::Tag(_));
@@ -1103,13 +1125,16 @@ impl Deck {
         } else {
             item
         };
-        let item = item.font_family(self.fonts.files.family.clone());
+        let item = item
+            .font_family(self.fonts.files.family.clone())
+            .when(selected && tab.view.mode != ViewMode::List, |s| {
+                highlight_selection(s, colors, self.focused == p, px(4.))
+            });
         // Text selection in the editor must not drag or open the underlying file.
         if editor.is_some() {
-            return item.bg(colors.selection).into_any_element();
+            return item.into_any_element();
         }
-        item.when(selected, |s| s.bg(colors.selection))
-            .when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
+        item.when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
             .on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
                 let deck = deck.read(cx);
                 let tab = deck.panes[p].tab();
@@ -1571,6 +1596,13 @@ impl Deck {
     fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let font = &self.fonts.navigation;
+        let focused = p == self.focused;
+        let current = |name: String, size| {
+            font.label(name, size, colors.ink).when(focused, |s| {
+                s.text_color(colors.focus_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+        };
         if let Some(editor) = &self.editor
             && editor.tab_id == tab.id
             && !matches!(editor.target, EditTarget::Entry(_))
@@ -1594,7 +1626,7 @@ impl Deck {
                 .gap(px(7.))
                 .cursor_text()
                 .child(tag.dot(11.))
-                .child(font.label(tab.location.label(), 13., colors.ink))
+                .child(current(tab.location.label(), 13.))
                 .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)));
         }
         let folder = tab.location.folder();
@@ -1618,6 +1650,10 @@ impl Deck {
                     .font_family(font.family.clone())
                     .text_size(px(font.at(12.)))
                     .text_color(colors.ink)
+                    .when(focused && folder.is_none(), |s| {
+                        s.text_color(colors.focus_accent)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
                     .whitespace_nowrap()
                     .child(glyph("monitor", 13., colors.muted))
                     .child(t!("computer.title").into_owned())
@@ -1717,7 +1753,7 @@ impl Deck {
                             .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
                     )
                     .child(
-                        font.label(files::label(folder), 12., colors.ink)
+                        current(files::label(folder), 12.)
                             .text_ellipsis_start()
                             .px(px(3.))
                             .max_w(relative(0.6))
@@ -1807,7 +1843,11 @@ impl Deck {
                     } else {
                         colors.secondary
                     })
-                    .hover(|s| s.text_color(colors.ink))
+                    .when(selected && active, |s| {
+                        s.text_color(colors.focus_accent)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |s| s.hover(|s| s.text_color(colors.ink)))
                     .child(content)
                     .when(selected, |tab| {
                         tab.child(
@@ -1817,7 +1857,11 @@ impl Deck {
                                 .left_0()
                                 .right_0()
                                 .h(px(if active { 2. } else { 1. }))
-                                .bg(if active { colors.accent } else { colors.muted }),
+                                .bg(if active {
+                                    colors.focus_accent
+                                } else {
+                                    colors.muted
+                                }),
                         )
                     })
                     .on_click(cx.listener(move |d, _, _, cx| {
@@ -1908,14 +1952,15 @@ impl Deck {
                 let render_row = |line: usize| {
                     let entries = layout.entries(line, tab.entries.len());
                     if tab.view.mode == ViewMode::List {
-                        return div().w_full().pl(FileLayout::GUTTER).child(d.item(
-                            p,
-                            entries.start,
-                            tab,
-                            layout,
-                            window,
-                            cx,
-                        ));
+                        // Paint through the marquee gutter without extending the row hit area.
+                        let focused = p == d.focused;
+                        return div()
+                            .w_full()
+                            .pl(FileLayout::GUTTER)
+                            .when(tab.selected.contains(entries.start), |row| {
+                                highlight_selection(row, colors, focused, px(0.))
+                            })
+                            .child(d.item(p, entries.start, tab, layout, window, cx));
                     }
                     row()
                         .w_full()
@@ -1987,7 +2032,11 @@ impl Deck {
                     .flex_shrink_0()
                     .px(px(6.))
                     .gap(px(5.))
-                    .bg(colors.strip)
+                    .bg(if p == self.focused {
+                        colors.focused_path
+                    } else {
+                        colors.strip
+                    })
                     .child(
                         tool(("up", p), "arrow-up", t!("folder.parent"))
                             .accessibility_label(t!("folder.parent"))

@@ -158,6 +158,10 @@ pub struct Palette {
     pub muted: Hsla,
     pub accent: Hsla,
     pub selection: Hsla,
+    pub focus_accent: Hsla,
+    pub focused_path: Hsla,
+    pub focused_selection: Hsla,
+    pub retained_selection: Hsla,
     pub folder: Hsla,
     pub code: Hsla,
     pub image: Hsla,
@@ -178,6 +182,12 @@ fn luminance(color: Rgba) -> f32 {
     linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722
 }
 
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let a = luminance(a);
+    let b = luminance(b);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 impl From<Colors> for Palette {
     fn from(colors: Colors) -> Self {
         let background = rgb(colors.background.0);
@@ -185,6 +195,20 @@ impl From<Colors> for Palette {
         let accent = rgb(colors.accent.0);
         let tint = |over: Rgba, opacity| background.blend(over.alpha(opacity)).into();
         let dark = luminance(background) < 0.179;
+        // A custom accent can match the canvas. Keep the current path readable
+        // and the selection edge visible even in that case.
+        let accent_contrast = contrast(accent, background);
+        let focus_accent = if accent_contrast < 4.5 && contrast(text, background) > accent_contrast
+        {
+            text
+        } else {
+            accent
+        };
+        // Lift dark accents for large fills while keeping the edge dark.
+        let mut fill = Hsla::from(focus_accent);
+        if !dark {
+            fill.l = fill.l.max(0.4);
+        }
         let (code, image, document, error) = if dark {
             (0x90c2c7, 0xb2a0d0, 0x9cbacc, 0xf3ae89)
         } else {
@@ -203,6 +227,10 @@ impl From<Colors> for Palette {
             muted: tint(text, 0.65),
             accent: accent.into(),
             selection: tint(accent, 0.19),
+            focus_accent: focus_accent.into(),
+            focused_path: tint(fill.into(), 0.10),
+            focused_selection: tint(fill.into(), 0.22),
+            retained_selection: tint(text, 0.11),
             folder: rgb(colors.folder.0).into(),
             code: rgb(code).into(),
             image: rgb(image).into(),
@@ -263,5 +291,32 @@ impl Palette {
             c.title_bar = self.rail;
             c.title_bar_border = self.line;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_focus_keeps_text_legible_in_each_preset() {
+        for theme in ThemeChoice::ALL {
+            let p = Palette::from(theme.colors(Colors::default()));
+            assert_ne!(p.focused_path, p.strip);
+            assert_ne!(p.focused_selection, p.retained_selection);
+            assert_eq!(p.focus_accent, p.accent);
+            assert!(contrast(p.focus_accent.into(), p.focused_path.into()) >= 4.5);
+            for fill in [p.focused_selection, p.retained_selection] {
+                assert!(contrast(p.ink.into(), fill.into()) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn matching_custom_background_and_accent_still_show_focus() {
+        let p = Palette::from(Colors::new(0xffffff, 0x222222, 0xffffff, 0x357294));
+        assert_eq!(p.focus_accent, p.ink);
+        assert_ne!(p.focused_path, p.canvas);
+        assert_ne!(p.focused_selection, p.retained_selection);
     }
 }

@@ -1,16 +1,6 @@
 use super::*;
 use gpui_kit::component::{button::ButtonCustomVariant, menu::DropdownMenu, tooltip::Tooltip};
 
-fn toggle(button: Button, active: bool, palette: Palette, cx: &App) -> Button {
-    button.toggled(active).selected(active).when(active, |b| {
-        b.custom(
-            ButtonCustomVariant::new(cx)
-                .foreground(palette.accent)
-                .active(palette.selection),
-        )
-    })
-}
-
 impl IconSize {
     fn label(self) -> SharedString {
         match self {
@@ -120,6 +110,25 @@ fn sort_columns() -> [(Column, SharedString); 4] {
 }
 
 impl Deck {
+    fn view_toggle(&self, p: usize, button: Button, selected: bool, cx: &App) -> Button {
+        let colors = self.palette;
+        let (foreground, background) = if self.focused == p {
+            (colors.focus_accent, colors.selection)
+        } else {
+            (colors.secondary, colors.line)
+        };
+        button
+            .toggled(selected)
+            .selected(selected)
+            .when(selected, |b| {
+                b.custom(
+                    ButtonCustomVariant::new(cx)
+                        .foreground(foreground)
+                        .active(background),
+                )
+            })
+    }
+
     pub(super) fn view_buttons(&self, p: usize, view: FileView, cx: &Context<Self>) -> Div {
         let mut buttons = row().flex_shrink_0();
         for (mode, icon, label) in [
@@ -128,10 +137,10 @@ impl Deck {
             (ViewMode::Compact, "columns-3", t!("view.compact")),
         ] {
             buttons = buttons.child(
-                toggle(
+                self.view_toggle(
+                    p,
                     tool(icon, icon, label.clone()).accessibility_label(label),
                     view.mode == mode,
-                    self.palette,
                     cx,
                 )
                 .on_click(cx.listener(move |deck, _, window, cx| {
@@ -302,7 +311,8 @@ impl Deck {
         }
         for (index, icon_size) in IconSize::ALL.into_iter().enumerate() {
             bar = bar.child(
-                toggle(
+                self.view_toggle(
+                    p,
                     Button::new(("size", index))
                         .ghost()
                         .xsmall()
@@ -314,7 +324,6 @@ impl Deck {
                             pixels = icon_size.edge()
                         )),
                     icon_size == view.icon_size,
-                    self.palette,
                     cx,
                 )
                 .on_click(cx.listener(move |deck, _, window, cx| {
@@ -384,15 +393,12 @@ impl Deck {
             } else {
                 name
             };
-            let (label, tip) = cell_text(
-                name,
-                self.fonts.files.at(11.),
-                if selected {
-                    colors.accent
-                } else {
-                    colors.secondary
-                },
-            );
+            let color = if selected && p == self.focused {
+                colors.focus_accent
+            } else {
+                colors.secondary
+            };
+            let (label, tip) = cell_text(name, self.fonts.files.at(11.), color);
             let measured = cells.clone();
             heads = heads.child(
                 self.cell(p, col)
@@ -415,7 +421,7 @@ impl Deck {
                                         "arrow-up"
                                     },
                                     10.,
-                                    colors.accent,
+                                    color,
                                 ))
                             }),
                     )
@@ -517,9 +523,10 @@ impl Deck {
             .w_full()
             .h(tab.metrics.source)
             .px(px(4.))
-            .when(tab.view.mode == ViewMode::List, |s| {
-                s.border_b_1().border_color(self.palette.row_line)
-            })
+            .when(
+                tab.view.mode == ViewMode::List && !tab.selected.contains(i),
+                |s| s.border_b_1().border_color(self.palette.row_line),
+            )
             .when(tab.view.mode == ViewMode::Icons, |s| s.justify_center())
             .when(entry.unavailable, |s| {
                 s.gap(px(3.)).child(glyph(
@@ -536,10 +543,17 @@ impl Deck {
         &self,
         p: usize,
         e: &Entry,
+        selected: bool,
         icon: AnyElement,
         editor: Option<Div>,
     ) -> Div {
         let colors = self.palette;
+        let focused_selection = selected && p == self.focused;
+        let detail = if focused_selection {
+            colors.ink
+        } else {
+            colors.secondary
+        };
         let cell = |col| {
             self.cell(p, col)
                 .id(("list-cell", col as usize))
@@ -556,16 +570,16 @@ impl Deck {
         } else {
             t!("file.generic")
         };
-        let (kind, kind_tip) = cell_text(kind, self.fonts.files.at(11.), colors.secondary);
+        let (kind, kind_tip) = cell_text(kind, self.fonts.files.at(11.), detail);
         let (size, size_tip) = cell_text(
             e.size.map(files::size).unwrap_or_else(|| "—".into()),
             self.fonts.files.at(11.),
-            colors.secondary,
+            detail,
         );
         let modified = cell(Column::Modified);
         let modified = if let Some((age, tone, date)) = e.modified.map(files::modified) {
             let (age, age_tip) = cell_text(age, self.fonts.files.at(11.), colors.ink);
-            let (date, date_tip) = cell_text(date, self.fonts.files.at(11.), colors.secondary);
+            let (date, date_tip) = cell_text(date, self.fonts.files.at(11.), detail);
             modified
                 .tooltip(joined_tooltip([age_tip, date_tip], " "))
                 .child(
@@ -578,7 +592,7 @@ impl Deck {
                                 .flex_shrink_0()
                                 .justify_center()
                                 .rounded(px(3.))
-                                .bg(colors.age[tone])
+                                .when(!focused_selection, |s| s.bg(colors.age[tone]))
                                 .child(age),
                         )
                         .child(date),
@@ -592,9 +606,10 @@ impl Deck {
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
-            .when(self.panes[p].tab().location.folder().is_some(), |s| {
-                s.border_b_1().border_color(colors.row_line)
-            })
+            .when(
+                !selected && self.panes[p].tab().location.folder().is_some(),
+                |s| s.border_b_1().border_color(colors.row_line),
+            )
             .child(
                 cell(Column::Name)
                     .when(editor.is_none(), |cell| cell.tooltip(name_tip.tooltip()))
@@ -602,7 +617,9 @@ impl Deck {
                         row()
                             .gap(px(6.))
                             .child(icon)
-                            .child(editor.unwrap_or(name))
+                            .child(editor.unwrap_or_else(|| {
+                                name.when(focused_selection, |s| s.font_weight(FontWeight::MEDIUM))
+                            }))
                             .children(self.tag_dots(&e.path)),
                     ),
             )
