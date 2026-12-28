@@ -21,7 +21,7 @@ use crate::{
     config::{PreviewPosition, Toggle},
     files::{self, Column, Entry, Preview},
     fonts::TextFont,
-    places::{DraggedEntry, Drive, PlaceAction, SidebarPlace},
+    places::{DraggedEntry, Drive, PlaceAction, Section, SidebarPlace},
     theme::Palette,
 };
 use gpui_kit::{
@@ -242,6 +242,7 @@ impl Deck {
             .px(px(8.))
             .child(
                 font.label(title, 12., self.palette.muted)
+                    .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD),
             )
     }
@@ -481,56 +482,152 @@ impl Deck {
             .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
     }
 
-    fn group_heading(&self, name: &str, index: usize, cx: &Context<Self>) -> AnyElement {
-        let place = SidebarPlace::Group(name.to_owned());
-        let move_button = |id, icon, label: SharedString, action, disabled| {
-            let place = place.clone();
+    fn section_heading(
+        &self,
+        visible: &[usize],
+        index: usize,
+        group: Option<usize>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let section = &self.places.section_order[visible[index]];
+        let title: SharedString = match section {
+            Section::Drives => t!("sidebar.drives").into(),
+            Section::Frequent => t!("sidebar.frequent").into(),
+            Section::Recent => t!("sidebar.recent").into(),
+            Section::Tags => t!("sidebar.tags").into(),
+            Section::Favorites => t!("sidebar.favorites").into(),
+            Section::Group(name) => name.clone().into(),
+        };
+        let move_button = |id, icon, label: SharedString, to: Option<usize>| {
+            let current = visible[index];
+            let target = to.and_then(|i| visible.get(i).map(|&target| (i, target)));
             tool(id, icon, label.clone())
                 .xsmall()
                 .tab_stop(false)
                 .accessibility_label(label)
-                .disabled(disabled)
+                .disabled(target.is_none())
                 .on_click(cx.listener(move |deck, _, _, cx| {
                     cx.stop_propagation();
-                    deck.edit_place(&place, action, cx);
+                    if let Some((to, target)) = target {
+                        deck.update_places(cx, |places| places.section_order.swap(current, target));
+                        deck.sidebar_scroll.scroll_to_item(to);
+                    }
                 }))
         };
-        // Keep the controls on the right even when hover changes between layout and paint.
-        let actions = row()
-            .id("place-actions")
+        // Keep the hover targets in place even before the next layout pass.
+        // The always-visible refresh button occupies the last 24 px.
+        let right = if *section == Section::Drives { 32. } else { 8. };
+        let mut actions = row()
+            .id("section-actions")
             .ml_auto()
             .flex_shrink_0()
             .absolute()
-            .right(px(8.))
+            .right(px(right))
             .bg(self.palette.rail)
             .invisible()
-            .group_hover("sidebar-place", |s| s.relative().right_0().visible())
+            .group_hover("sidebar-heading", |s| s.relative().right_0().visible())
             .child(move_button(
                 "move-up",
                 "arrow-up",
                 t!("sidebar.move_up").into(),
-                PlaceAction::MoveTo(index.saturating_sub(1)),
-                index == 0,
+                index.checked_sub(1),
             ))
             .child(move_button(
                 "move-down",
                 "arrow-down",
                 t!("sidebar.move_down").into(),
-                PlaceAction::MoveTo(index + 1),
-                index + 1 == self.places.groups.len(),
-            ))
-            .child(
-                group_button("add-group", t!("sidebar.add_to_group"))
+                Some(index + 1),
+            ));
+        if matches!(section, Section::Favorites | Section::Group(_)) {
+            let label = if group.is_some() {
+                t!("sidebar.add_to_group")
+            } else {
+                t!("sidebar.pin")
+            };
+            actions = actions.child(
+                group_button("pin", label)
                     .disabled(self.panes[self.focused].tab().location.folder().is_none())
                     .ghost()
-                    .on_click(cx.listener(move |deck, _, _, cx| deck.pin(Some(index), cx))),
+                    .on_click(cx.listener(move |deck, _, _, cx| deck.pin(group, cx))),
             );
+        }
         let heading = self
-            .section(name.to_owned())
-            .id(("group-heading", index))
-            .group("sidebar-place")
-            .child(actions);
-        self.with_removal_menu(heading, place, cx)
+            .section(title)
+            .id(format!("sidebar-heading-{section:?}"))
+            .group("sidebar-heading")
+            .child(actions)
+            .when(*section == Section::Drives, |s| {
+                s.child(
+                    tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
+                        .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
+                )
+            });
+        if let Section::Group(name) = section {
+            self.with_removal_menu(heading, SidebarPlace::Group(name.clone()), cx)
+        } else {
+            heading.into_any_element()
+        }
+    }
+
+    fn sidebar_section(&self, visible: &[usize], index: usize, cx: &Context<Self>) -> Div {
+        let section = &self.places.section_order[visible[index]];
+        let group = match section {
+            Section::Group(name) => self.places.groups.iter().position(|g| &g.name == name),
+            _ => None,
+        };
+        let block = column()
+            .flex_shrink_0()
+            .child(self.section_heading(visible, index, group, cx));
+        match section {
+            Section::Drives => {
+                let volumes = column()
+                    .id("volumes")
+                    .h(self.drive_row_height() * self.drives.len().min(4))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .children(
+                        self.drives
+                            .iter()
+                            .enumerate()
+                            .map(|(i, drive)| self.drive_row(i, drive, cx)),
+                    );
+                block.child(volumes.overflow_y_scrollbar())
+            }
+            Section::Frequent => {
+                let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
+                frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
+                block.children(
+                    frequent.into_iter().take(5).enumerate().map(|(i, v)| {
+                        self.location(("often", i).into(), v.path.clone(), "folder", cx)
+                    }),
+                )
+            }
+            Section::Recent => {
+                block.children(
+                    self.places.visits.iter().take(5).enumerate().map(|(i, v)| {
+                        self.location(("recent", i).into(), v.path.clone(), "clock", cx)
+                    }),
+                )
+            }
+            Section::Tags => self.tag_rows(block, cx),
+            Section::Favorites | Section::Group(_) => {
+                let paths = match group {
+                    Some(g) => &self.places.groups[g].paths,
+                    None => &self.places.favorites,
+                };
+                block
+                    .when(group.is_none() && paths.is_empty(), |s| {
+                        s.child(
+                            self.fonts
+                                .navigation
+                                .label(t!("sidebar.no_favorites"), 12., self.palette.muted)
+                                .flex_shrink_0()
+                                .px(px(10.)),
+                        )
+                    })
+                    .children((0..paths.len()).map(|i| self.sidebar_entry(group, i, cx)))
+            }
+        }
     }
 
     fn sidebar_entry(&self, group: Option<usize>, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -626,7 +723,9 @@ impl Deck {
             .child(div().w_full().h(px(2.)).bg(self.palette.accent))
             .on_drop(cx.listener(move |deck, drag: &DraggedEntry, _, cx| {
                 if let Some(to) = drag.destination(&target, slot) {
-                    deck.edit_place(&drag.place, PlaceAction::MoveTo(to), cx);
+                    deck.update_places(cx, |places| {
+                        places.edit(&drag.place, PlaceAction::MoveTo(to))
+                    });
                 }
             }))
     }
@@ -652,7 +751,9 @@ impl Deck {
                     .icon(icon)
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |deck, cx| {
-                            deck.edit_place(&place, PlaceAction::Remove, cx)
+                            deck.update_places(cx, |places| {
+                                places.edit(&place, PlaceAction::Remove)
+                            })
                         });
                     }),
             )
@@ -758,70 +859,25 @@ impl Deck {
             .track_scroll(&self.sidebar_scroll)
             .px(px(10.))
             .pb(px(16.));
-        if self.settings.enabled(Toggle::Drives) {
-            side = side.child(
-                self.section(t!("sidebar.drives")).child(
-                    tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
-                        .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
-                ),
-            );
-            let volumes = column()
-                .id("volumes")
-                .h(self.drive_row_height() * self.drives.len().min(4))
-                .flex_shrink_0()
-                .overflow_y_scroll()
-                .children(
-                    self.drives
-                        .iter()
-                        .enumerate()
-                        .map(|(i, drive)| self.drive_row(i, drive, cx)),
-                );
-            side = side.child(volumes.overflow_y_scrollbar());
-        }
-        if self.settings.enabled(Toggle::Frequent) {
-            let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
-            frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
-            side = side.child(self.section(t!("sidebar.frequent")));
-            for (i, v) in frequent.into_iter().take(5).enumerate() {
-                side = side.child(self.location(("often", i).into(), v.path.clone(), "folder", cx));
-            }
-        }
-        if self.settings.enabled(Toggle::Recent) {
-            side = side.child(self.section(t!("sidebar.recent")));
-            for (i, v) in self.places.visits.iter().take(5).enumerate() {
-                side = side.child(self.location(("recent", i).into(), v.path.clone(), "clock", cx));
-            }
-        }
-        side = self.tag_section(side, cx);
-        side = side.child(
-            self.section(t!("sidebar.favorites"))
-                .group("pin-heading")
-                .child(
-                    group_button("pin", t!("sidebar.pin"))
-                        .disabled(self.panes[self.focused].tab().location.folder().is_none())
-                        .ghost()
-                        .opacity(0.)
-                        .group_hover("pin-heading", |s| s.opacity(1.))
-                        .on_click(cx.listener(|d, _, _, cx| d.pin(None, cx))),
-                ),
-        );
-        if self.places.favorites.is_empty() {
-            side = side.child(
-                self.fonts
-                    .navigation
-                    .label(t!("sidebar.no_favorites"), 12., colors.muted)
-                    .flex_shrink_0()
-                    .px(px(10.)),
-            );
-        }
-        for i in 0..self.places.favorites.len() {
-            side = side.child(self.sidebar_entry(None, i, cx));
-        }
-        for (g, group) in self.places.groups.iter().enumerate() {
-            side = side.child(self.group_heading(&group.name, g, cx));
-            for i in 0..group.paths.len() {
-                side = side.child(self.sidebar_entry(Some(g), i, cx));
-            }
+        // Keep indices into the saved order so hidden sections stay in place.
+        let visible: Vec<_> = self
+            .places
+            .section_order
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| match section {
+                Section::Drives => self.settings.enabled(Toggle::Drives),
+                Section::Frequent => self.settings.enabled(Toggle::Frequent),
+                Section::Recent => self.settings.enabled(Toggle::Recent),
+                Section::Tags => {
+                    self.settings.enabled(Toggle::Tags) && self.tags.used().next().is_some()
+                }
+                Section::Favorites | Section::Group(_) => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for index in 0..visible.len() {
+            side = side.child(self.sidebar_section(&visible, index, cx));
         }
         side = side.child(
             group_button("group", t!("sidebar.new_group"))

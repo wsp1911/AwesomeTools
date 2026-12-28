@@ -25,12 +25,8 @@ impl Tag {
 }
 
 impl Deck {
-    pub(super) fn tag_section(&self, mut side: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        if !self.settings.enabled(Toggle::Tags) || self.tags.used().next().is_none() {
-            return side;
-        }
+    pub(super) fn tag_rows(&self, mut side: Div, cx: &Context<Self>) -> Div {
         let colors = self.palette;
-        side = side.child(self.section(t!("sidebar.tags")));
         for (tag, count) in self.tags.used() {
             let active = self.panes[self.focused].tab().location == Location::Tag(tag);
             let owner = cx.weak_entity();

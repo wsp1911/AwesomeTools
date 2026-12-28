@@ -19,7 +19,7 @@ pub use selection::{Rows, Select};
 use crate::{
     config::{Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
-    places::{self, Drive, Group, PlaceAction, Places, SidebarPlace},
+    places::{self, Drive, Group, Places},
     tags::{Tag, Tags},
     wallpaper::Wallpaper,
 };
@@ -732,15 +732,10 @@ impl Deck {
         self.clipboard.cancel_cut();
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
     }
-    pub fn edit_place(
-        &mut self,
-        place: &SidebarPlace,
-        action: PlaceAction,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn update_places(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Places)) {
         if self.can_save {
             let mut updated = self.places.clone();
-            updated.edit(place, action);
+            edit(&mut updated);
             match updated.save() {
                 Ok(()) => self.places = updated,
                 Err(e) => self.notice = t!("notice.sidebar_save", error = e).into_owned(),
@@ -814,7 +809,7 @@ impl Deck {
                 if let Some(i) = self.places.groups.iter().position(|g| g.name == name) {
                     self.pin(Some(i), cx);
                 } else {
-                    self.places.groups.push(Group {
+                    self.places.add_group(Group {
                         name,
                         paths: vec![parent],
                     });

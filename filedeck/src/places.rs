@@ -4,12 +4,41 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::{io, path::PathBuf};
 
-#[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Section {
+    Drives,
+    Frequent,
+    Recent,
+    Tags,
+    Favorites,
+    Group(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Places {
     pub favorites: Vec<PathBuf>,
     pub groups: Vec<Group>,
     pub visits: Vec<Visit>,
+    pub section_order: Vec<Section>,
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Self {
+            favorites: Vec::new(),
+            groups: Vec::new(),
+            visits: Vec::new(),
+            section_order: vec![
+                Section::Drives,
+                Section::Frequent,
+                Section::Recent,
+                Section::Tags,
+                Section::Favorites,
+            ],
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,10 +110,22 @@ impl Places {
     pub fn save(&self) -> io::Result<()> {
         config::write(&config::file("places.json")?, self)
     }
+
+    pub fn add_group(&mut self, group: Group) {
+        self.section_order.push(Section::Group(group.name.clone()));
+        self.groups.push(group);
+    }
+
     pub fn edit(&mut self, place: &SidebarPlace, action: PlaceAction) {
         match place {
             SidebarPlace::Favorite(path) => action.apply(&mut self.favorites, |p| p == path),
-            SidebarPlace::Group(name) => action.apply(&mut self.groups, |g| &g.name == name),
+            SidebarPlace::Group(name) => {
+                if matches!(action, PlaceAction::Remove) {
+                    self.groups.retain(|g| &g.name != name);
+                    self.section_order
+                        .retain(|s| !matches!(s, Section::Group(n) if n == name));
+                }
+            }
             SidebarPlace::GroupEntry { group, path } => {
                 if let Some(g) = self.groups.iter_mut().find(|g| &g.name == group) {
                     action.apply(&mut g.paths, |p| p == path);
@@ -214,18 +255,51 @@ mod tests {
     }
 
     #[test]
+    fn section_order_survives_hidden_sections_and_group_recreation() {
+        use Section::{Drives, Favorites, Frequent, Recent, Tags};
+        let mut places = Places::default();
+        let group = Group {
+            name: "Work".into(),
+            paths: vec![PathBuf::from("projects")],
+        };
+        let work = Section::Group(group.name.clone());
+        places.add_group(group.clone());
+        // Move Work above Favorites, then above Recent while Tags is hidden.
+        places.section_order.swap(5, 4);
+        places.section_order.swap(4, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("places.json");
+        config::write(&file, &places).unwrap();
+        let mut saved: Places = config::read(&file).unwrap();
+        assert_eq!(
+            saved.section_order,
+            [Drives, Frequent, work.clone(), Tags, Recent, Favorites]
+        );
+        assert_eq!(saved.groups[0].paths, group.paths);
+        saved.edit(
+            &SidebarPlace::Group(group.name.clone()),
+            PlaceAction::Remove,
+        );
+        saved.add_group(group);
+        assert_eq!(
+            saved.section_order,
+            [Drives, Frequent, Tags, Recent, Favorites, work]
+        );
+    }
+
+    #[test]
     fn reordering_preserves_groups_and_only_moves_entries_within_their_list() {
         let paths = || vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
         let mut places = Places {
             favorites: paths(),
-            groups: ["Work", "Personal"]
-                .map(|name| Group {
-                    name: name.into(),
-                    paths: paths(),
-                })
-                .into(),
             ..Default::default()
         };
+        for name in ["Work", "Personal"] {
+            places.add_group(Group {
+                name: name.into(),
+                paths: paths(),
+            });
+        }
 
         places.edit(&SidebarPlace::Favorite("b".into()), PlaceAction::MoveTo(0));
         places.edit(
@@ -235,17 +309,20 @@ mod tests {
             },
             PlaceAction::MoveTo(2),
         );
-        places.edit(&SidebarPlace::Group("Work".into()), PlaceAction::MoveTo(1));
+        let work = Section::Group("Work".into());
+        let personal = Section::Group("Personal".into());
+        places.section_order.swap(5, 6);
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("places.json");
         config::write(&file, &places).unwrap();
         let saved: Places = config::read(&file).unwrap();
         assert_eq!(saved.favorites, ["b", "a", "c"].map(PathBuf::from));
-        assert_eq!(saved.groups[0].name, "Personal");
-        assert_eq!(saved.groups[0].paths, paths());
-        assert_eq!(saved.groups[1].name, "Work");
-        assert_eq!(saved.groups[1].paths, ["a", "c", "b"].map(PathBuf::from));
+        assert!(saved.section_order.ends_with(&[personal, work]));
+        assert_eq!(saved.groups[0].name, "Work");
+        assert_eq!(saved.groups[0].paths, ["a", "c", "b"].map(PathBuf::from));
+        assert_eq!(saved.groups[1].name, "Personal");
+        assert_eq!(saved.groups[1].paths, paths());
     }
 
     #[test]
@@ -307,13 +384,15 @@ mod tests {
         };
         let mut places = Places {
             favorites: vec![path.clone()],
-            groups: vec![group("Work"), group("Personal")],
             visits: vec![Visit {
                 path: path.clone(),
                 count: 3,
             }],
+            ..Default::default()
         };
 
+        places.add_group(group("Work"));
+        places.add_group(group("Personal"));
         places.edit(
             &SidebarPlace::GroupEntry {
                 group: "Work".into(),
