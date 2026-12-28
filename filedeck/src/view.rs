@@ -21,7 +21,7 @@ use crate::{
     config::{PreviewPosition, Toggle},
     files::{self, Column, Entry, Preview},
     fonts::TextFont,
-    places::{DraggedEntry, PlaceAction, SidebarPlace},
+    places::{DraggedEntry, Drive, PlaceAction, SidebarPlace},
     theme::Palette,
 };
 use gpui_kit::{
@@ -34,6 +34,7 @@ use gpui_kit::{
         input::{Enter, Escape, Input, InputState},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
         popover::Popover,
+        progress::ProgressCircle,
         radio::RadioGroup,
         resizable::{
             HandleEdge, ResizableState, h_resizable, resizable_panel, resize_handle,
@@ -41,6 +42,7 @@ use gpui_kit::{
         },
         scroll::{ScrollableElement, ScrollableMask},
         switch::Switch,
+        tooltip::Tooltip,
     },
     prelude::*,
     *,
@@ -663,6 +665,82 @@ impl Deck {
         (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH)
     }
 
+    fn drive_row_height(&self) -> Pixels {
+        px(46.) + self.fonts.navigation.extra_height() * 2.
+    }
+
+    fn drive_row(&self, i: usize, drive: &Drive, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = self.palette;
+        let font = &self.fonts.navigation;
+        let path = drive.path.clone();
+        let name: SharedString = drive
+            .name
+            .as_deref()
+            .map(SharedString::from)
+            .unwrap_or_else(|| t!("sidebar.system_volume").into());
+        let low = drive.low_space();
+        let (indicator, summary, detail) = if let Some(used) = drive.used_percent() {
+            let free = files::size(drive.free);
+            // At large navigation sizes, keep the number and unit together
+            // even when there isn't room for the "free" suffix.
+            let summary = if self.sidebar_width < px(65. + font.at(11.) * 7.5) {
+                free.clone().into()
+            } else {
+                t!("sidebar.free", size = &free)
+            };
+            let detail = t!(
+                "sidebar.drive_space",
+                percent = format!("{used:.1}"),
+                free = free,
+                total = files::size(drive.total)
+            );
+            let ring = ProgressCircle::new(("drive-usage", i))
+                .size(px(21.))
+                .flex_shrink_0()
+                .color(if low { colors.warning } else { colors.muted })
+                .value(used)
+                .accessibility_label(name.clone());
+            (ring.into_any_element(), summary, detail)
+        } else {
+            let icon = glyph("hard-drive", 21., colors.muted);
+            let unknown = t!("computer.unavailable");
+            (icon.into_any_element(), unknown.clone(), unknown)
+        };
+        let tip = format!("{name}\n{detail}");
+        row()
+            .id(("drive", i))
+            .role(Role::Link)
+            .aria_label(tip.clone())
+            .h(self.drive_row_height())
+            .flex_shrink_0()
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(colors.strip))
+            .child(indicator)
+            .child(
+                column()
+                    .flex_1()
+                    .child(
+                        font.label(name, 13., colors.ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_ellipsis_middle(),
+                    )
+                    .child(font.label(
+                        summary,
+                        11.,
+                        if low {
+                            colors.warning
+                        } else {
+                            colors.secondary
+                        },
+                    )),
+            )
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(420.)).build(window, cx))
+            .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
+    }
+
     fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let colors = self.palette;
         let max_width = self.max_sidebar_width(window);
@@ -687,76 +765,17 @@ impl Deck {
                         .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
                 ),
             );
-            let mut volumes = column()
+            let volumes = column()
                 .id("volumes")
-                .max_h(px(210.))
+                .h(self.drive_row_height() * self.drives.len().min(4))
                 .flex_shrink_0()
-                .overflow_y_scroll();
-            for (i, drive) in self.drives.iter().enumerate() {
-                let path = drive.path.clone();
-                let used = 1. - drive.free as f32 / drive.total.max(1) as f32;
-                let block = column()
-                    .id(("drive", i))
-                    .when(drive.total > 0, |s| {
-                        s.h(px(70.) + self.fonts.navigation.extra_height() * 2.)
-                    })
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .gap(px(6.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(colors.strip))
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .child(glyph("hard-drive", 16., colors.accent))
-                            .child(
-                                self.fonts
-                                    .navigation
-                                    .label(
-                                        drive
-                                            .name
-                                            .as_deref()
-                                            .map(SharedString::from)
-                                            .unwrap_or_else(|| t!("sidebar.system_volume").into()),
-                                        13.,
-                                        colors.ink,
-                                    )
-                                    .font_weight(FontWeight::MEDIUM),
-                            ),
-                    )
-                    .when(drive.total > 0, |s| {
-                        s.child(
-                            div()
-                                .ml(px(24.))
-                                .h(px(3.))
-                                .rounded_full()
-                                .bg(colors.line)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(used.clamp(0., 1.)))
-                                        .rounded_full()
-                                        .bg(colors.accent),
-                                ),
-                        )
-                        .child(
-                            self.fonts
-                                .navigation
-                                .label(
-                                    t!("sidebar.free", size = files::size(drive.free)),
-                                    11.,
-                                    colors.muted,
-                                )
-                                .ml(px(24.)),
-                        )
-                    })
-                    .on_click(
-                        cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)),
-                    );
-                volumes = volumes.child(block);
-            }
+                .overflow_y_scroll()
+                .children(
+                    self.drives
+                        .iter()
+                        .enumerate()
+                        .map(|(i, drive)| self.drive_row(i, drive, cx)),
+                );
             side = side.child(volumes.overflow_y_scrollbar());
         }
         if self.settings.enabled(Toggle::Frequent) {

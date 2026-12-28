@@ -24,6 +24,9 @@ sidebar:
   free:
     zh-CN: "%{size} 可用"
     en: "%{size} free"
+  drive_space:
+    zh-CN: "已用 %{percent}% · %{free} 可用，共 %{total}"
+    en: "%{percent}% used · %{free} free of %{total}"
   frequent:
     zh-CN: "最常访问"
     en: "Most Visited"

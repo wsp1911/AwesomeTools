@@ -166,6 +166,7 @@ pub struct Palette {
     pub code: Hsla,
     pub image: Hsla,
     pub document: Hsla,
+    pub warning: Hsla,
     pub error: Hsla,
     pub age: [Hsla; 6],
     mode: ThemeMode,
@@ -235,6 +236,7 @@ impl From<Colors> for Palette {
             code: rgb(code).into(),
             image: rgb(image).into(),
             document: rgb(document).into(),
+            warning: rgb(if dark { 0xe8b56d } else { 0x995916 }).into(),
             error: rgb(error).into(),
             age,
             mode: if dark {

@@ -116,11 +116,26 @@ pub struct Drive {
     pub path: PathBuf,
     pub total: u64,
     pub free: u64,
+    pub read_only: bool,
+}
+
+impl Drive {
+    pub fn used_percent(&self) -> Option<f32> {
+        (self.total > 0)
+            .then(|| 100. * self.total.saturating_sub(self.free) as f32 / self.total as f32)
+    }
+
+    pub fn low_space(&self) -> bool {
+        !self.read_only && self.total > 0 && self.free <= self.total / 10
+    }
 }
 
 pub fn drives() -> Vec<Drive> {
     let mut drives = Vec::new();
-    for disk in &sysinfo::Disks::new_with_refreshed_list() {
+    let disks = sysinfo::Disks::new_with_refreshed_list_specifics(
+        sysinfo::DiskRefreshKind::nothing().with_storage(),
+    );
+    for disk in &disks {
         let path = disk.mount_point();
         #[cfg(target_os = "macos")]
         if path != Path::new("/") && path.parent() != Some(Path::new("/Volumes")) {
@@ -137,8 +152,17 @@ pub fn drives() -> Vec<Drive> {
         if drives.iter().any(|d: &Drive| d.path == path) {
             continue;
         }
+        let read_only = disk.is_read_only();
+        // macOS presents the sealed system and writable Data volumes as one startup disk.
+        #[cfg(target_os = "macos")]
+        let read_only = read_only
+            && !(path == Path::new("/")
+                && disks.list().iter().any(|d| {
+                    d.mount_point() == Path::new("/System/Volumes/Data") && !d.is_read_only()
+                }));
         drives.push(Drive {
             name: Some(name),
+            read_only,
             path: path.to_owned(),
             total: disk.total_space(),
             free: disk.available_space(),
@@ -151,6 +175,7 @@ pub fn drives() -> Vec<Drive> {
             path: "/".into(),
             total: 0,
             free: 0,
+            read_only: false,
         });
     }
     drives.sort_by(|a, b| a.path.cmp(&b.path));
@@ -160,6 +185,33 @@ pub fn drives() -> Vec<Drive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_usage_and_warning_handle_read_only_and_unknown_capacity() {
+        let mut drive = Drive {
+            name: None,
+            path: PathBuf::new(),
+            total: 100,
+            free: 11,
+            read_only: false,
+        };
+        assert!(!drive.low_space());
+        drive.free = 10;
+        assert_eq!(drive.used_percent(), Some(90.));
+        assert!(drive.low_space());
+        drive.free = 0;
+        assert!(drive.low_space());
+        drive.read_only = true;
+        assert!(!drive.low_space());
+        assert_eq!(drive.used_percent(), Some(100.));
+        drive.read_only = false;
+        drive.total = 0;
+        assert_eq!(drive.used_percent(), None);
+        assert!(!drive.low_space());
+        drive.total = 100;
+        drive.free = 101;
+        assert_eq!(drive.used_percent(), Some(0.));
+    }
 
     #[test]
     fn reordering_preserves_groups_and_only_moves_entries_within_their_list() {
