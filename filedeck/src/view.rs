@@ -1198,16 +1198,17 @@ impl Deck {
         } else {
             item
         };
+        let list = tab.view.mode == ViewMode::List;
         let item = item
             .font_family(self.fonts.files.family.clone())
-            .when(selected && tab.view.mode != ViewMode::List, |s| {
+            .when(selected && !list, |s| {
                 highlight_selection(s, colors, self.focused == p)
             });
         // Text selection in the editor must not drag or open the underlying file.
         if editor.is_some() {
             return item.into_any_element();
         }
-        item.when(!selected, |s| s.hover(|s| s.bg(colors.strip)))
+        item.when(!selected && !list, |s| s.hover(|s| s.bg(colors.strip)))
             .on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
                 let deck = deck.read(cx);
                 let tab = deck.panes[p].tab();
@@ -1651,15 +1652,20 @@ impl Deck {
                 let render_row = |line: usize| {
                     let entries = layout.entries(line, tab.entries.len());
                     if tab.view.mode == ViewMode::List {
-                        // Paint through the marquee gutter without extending the row hit area.
+                        // GPUI needs an ID on the full-width row to repaint on hover.
+                        // Keep file gestures on the child so the gutter still starts a marquee.
                         let focused = p == d.focused;
                         return div()
+                            .id(("list-row", line))
                             .w_full()
                             .pl(FileLayout::GUTTER)
-                            .when(tab.selected.contains(entries.start), |row| {
-                                highlight_selection(row, colors, focused)
-                            })
-                            .child(d.item(p, entries.start, tab, layout, window, cx));
+                            .when_else(
+                                tab.selected.contains(entries.start),
+                                |row| highlight_selection(row, colors, focused),
+                                |row| row.hover(|s| s.bg(colors.strip)),
+                            )
+                            .child(d.item(p, entries.start, tab, layout, window, cx))
+                            .into_any_element();
                     }
                     row()
                         .w_full()
@@ -1672,6 +1678,7 @@ impl Deck {
                                 .px(FileLayout::CELL_PADDING)
                                 .child(d.item(p, i, tab, layout, window, cx))
                         }))
+                        .into_any_element()
                 };
                 // GPUI excludes bottom padding from the visible range. Let the next
                 // row paint into that space until we reach the end of the directory.
@@ -1685,6 +1692,7 @@ impl Deck {
                                 .h(row_height)
                                 .child(row)
                                 .child(render_row(next))
+                                .into_any_element()
                         } else {
                             row
                         }
