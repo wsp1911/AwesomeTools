@@ -263,7 +263,6 @@ impl Deck {
         let font = &self.fonts.navigation;
         row()
             .justify_between()
-            .mt(px(14.))
             .mb(px(2.))
             .h(px(24.) + font.extra_height())
             .flex_shrink_0()
@@ -553,6 +552,7 @@ impl Deck {
         }
         let heading = self
             .section(title)
+            .mt(px(if index == 0 { 4. } else { 14. }))
             .id(format!("sidebar-heading-{section:?}"))
             .group("sidebar-heading")
             .child(actions)
@@ -906,16 +906,12 @@ impl Deck {
                     px(12.)
                 };
                 side.child(
-                    window_header(false, colors)
-                        .pl(inset)
-                        .border_b_1()
-                        .border_color(colors.line)
-                        .child(
-                            self.fonts
-                                .navigation
-                                .label("FileDeck", 13., colors.ink)
-                                .font_weight(FontWeight::SEMIBOLD),
-                        ),
+                    window_header(false, colors).pl(inset).child(
+                        self.fonts
+                            .navigation
+                            .label("FileDeck", 13., colors.ink)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
                 )
             })
             .child(
@@ -985,8 +981,6 @@ impl Deck {
             .flex_shrink_0()
             .px(px(12.))
             .gap(px(4.))
-            .border_t_1()
-            .border_color(colors.line)
             .child(
                 colors
                     .tool("settings", "settings", t!("settings.title"))
