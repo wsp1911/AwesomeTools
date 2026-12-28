@@ -3,7 +3,7 @@ use crate::{
     files,
     search::{self, Hit, Scope, SearchThreads},
     theme::Palette,
-    view::{PathMenu, column, glyph, row, text},
+    view::{PathMenu, column, glyph, path_glyph, row, text},
 };
 use gpui_kit::{
     component::{
@@ -182,11 +182,6 @@ impl SearchDialog {
 
     fn item(&self, i: usize, hit: &Hit, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = self.colors;
-        let (icon, tint) = if hit.dir {
-            ("folder", colors.folder)
-        } else {
-            ("file", colors.secondary)
-        };
         let parent = hit.path.parent().unwrap_or(&hit.path);
         let owner = self.deck.clone();
         let path = hit.path.clone();
@@ -204,7 +199,7 @@ impl SearchDialog {
             .cursor_pointer()
             .when(i == self.selected, |s| s.bg(colors.selection))
             .when(i != self.selected, |s| s.hover(|s| s.bg(colors.strip)))
-            .child(glyph(icon, 18., tint))
+            .child(path_glyph(&hit.path, hit.dir, 17., colors))
             .child(
                 column()
                     .flex_1()

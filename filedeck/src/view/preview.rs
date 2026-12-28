@@ -44,11 +44,7 @@ impl Deck {
                     contents = contents.child(
                         row()
                             .gap(px(8.))
-                            .child(glyph(
-                                if *dir { "folder" } else { "file" },
-                                13.,
-                                if *dir { colors.folder } else { colors.muted },
-                            ))
+                            .child(path_glyph(Path::new(name), *dir, 15., colors))
                             .child(self.fonts.files.label(name.clone(), 12., colors.secondary)),
                     );
                 }
@@ -130,7 +126,7 @@ impl Deck {
             }))
     }
 
-    fn preview_summary(&self, tab: &Tab) -> Stateful<Div> {
+    fn preview_summary(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let summary = row()
             .id(("preview-name", tab.id))
@@ -139,12 +135,14 @@ impl Deck {
             .flex_1()
             .gap(px(7.))
             .pl(px(11.));
-        let Some(entry) = tab.preview_index.and_then(|i| tab.entries.get(i)) else {
+        let Some((i, entry)) = tab
+            .preview_index
+            .and_then(|i| tab.entries.get(i).map(|entry| (i, entry)))
+        else {
             return summary
                 .child(glyph("eye", 15., colors.secondary))
                 .child(text(t!("settings.preview"), 12., colors.secondary));
         };
-        let (icon, color) = mark(entry, colors);
         let detail = match &tab.preview {
             Some(Ok(Preview::Folder(children, more))) => {
                 let count = children.len();
@@ -163,7 +161,7 @@ impl Deck {
         };
         let name = entry.name.clone();
         summary
-            .child(glyph(icon, 15., color))
+            .child(self.file_image(tab, i, FileView::default(), 1., cx))
             .child(
                 text(name.clone(), 12., colors.ink)
                     .min_w_0()
@@ -206,7 +204,8 @@ impl Deck {
             .flex_shrink_0()
             .pr(px(5.))
             .child(
-                tool(("preview-position", p), icon, label.clone())
+                colors
+                    .tool(("preview-position", p), icon, label.clone())
                     .accessibility_label(label)
                     .on_click(cx.listener(move |deck, _, _, cx| {
                         deck.panes[p].preview_position =
@@ -215,7 +214,8 @@ impl Deck {
                     })),
             )
             .child(
-                tool(("preview-close", p), arrow, t!("preview.collapse"))
+                colors
+                    .tool(("preview-close", p), arrow, t!("preview.collapse"))
                     .accessibility_label(t!("preview.collapse"))
                     .on_click(cx.listener(move |deck, _, _, cx| {
                         deck.set_preview(p, PreviewState::default(), cx);
@@ -238,7 +238,7 @@ impl Deck {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.preview_summary(tab)),
+                    .child(self.preview_summary(tab, cx)),
             )
             .child(controls);
         let body = column().flex_1().h_full().bg(colors.canvas);

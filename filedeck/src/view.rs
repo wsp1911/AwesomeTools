@@ -5,12 +5,16 @@ mod file_default;
 mod file_gestures;
 mod file_view;
 mod font_editor;
+mod icons;
 #[cfg(target_os = "macos")]
 mod integration;
 mod open_with;
 mod preview;
 mod settings;
 mod tagging;
+
+use icons::file_mark;
+pub(crate) use icons::{glyph, path_glyph};
 
 use crate::{
     app::{
@@ -116,11 +120,15 @@ struct DraggedTab {
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        drag_preview("folder", self.name.clone(), self.colors)
+        drag_preview(
+            ("folder", self.colors.folder),
+            self.name.clone(),
+            self.colors,
+        )
     }
 }
 
-fn drag_preview(icon: &'static str, name: SharedString, colors: Palette) -> Div {
+fn drag_preview((icon, color): (&'static str, Hsla), name: SharedString, colors: Palette) -> Div {
     row()
         .h(px(30.))
         .max_w(px(180.))
@@ -130,13 +138,13 @@ fn drag_preview(icon: &'static str, name: SharedString, colors: Palette) -> Div 
         .border_1()
         .border_color(colors.accent)
         .bg(colors.rail)
-        .child(glyph(icon, 14., colors.folder))
+        .child(glyph(icon, 14., color))
         .child(text(name, 13., colors.ink))
 }
 
 struct EntryPreview {
     name: SharedString,
-    icon: &'static str,
+    icon: (&'static str, Hsla),
     colors: Palette,
     offset: Point<Pixels>,
     scrolls: Rc<[ScrollHandle]>,
@@ -187,23 +195,38 @@ fn window_header(controls: bool, colors: Palette) -> TitleBar {
 pub(crate) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
-pub(crate) fn glyph(name: &'static str, n: f32, color: Hsla) -> Svg {
-    svg()
-        .path(format!("icons/{name}.svg"))
-        .size(px(n))
-        .flex_shrink_0()
-        .text_color(color)
-}
 fn kit_icon(name: &'static str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
 }
-fn tool(id: impl Into<ElementId>, icon: &'static str, tip: impl Into<SharedString>) -> Button {
+impl Palette {
+    fn tool(
+        self,
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        tip: impl Into<SharedString>,
+    ) -> Button {
+        // Keep the standard 24 px button target around the 15 px artwork.
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(kit_icon(icon).min_w(px(15.)).min_h(px(15.)))
+            .text_color(self.secondary)
+            .tooltip(tip)
+    }
+}
+
+fn small_tool(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    tip: impl Into<SharedString>,
+) -> Button {
     Button::new(id)
         .ghost()
-        .small()
+        .xsmall()
         .icon(kit_icon(icon))
         .tooltip(tip)
 }
+
 fn group_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     Button::new(id)
@@ -248,21 +271,6 @@ impl Deck {
             )
     }
 }
-fn mark(entry: &Entry, colors: Palette) -> (&'static str, Hsla) {
-    if entry.dir {
-        return ("folder", colors.folder);
-    }
-    match entry.extension.as_deref().unwrap_or_default() {
-        "RS" | "JS" | "TS" | "PY" | "HTML" | "CSS" | "JSON" | "TOML" | "YAML" | "SH" => {
-            ("file-code", colors.code)
-        }
-        ext if crate::image_preview::supported(ext) => ("file-image", colors.image),
-        "ZIP" | "GZ" | "TAR" | "TGZ" | "7Z" => ("file-archive", colors.folder),
-        "MD" | "TXT" | "RTF" => ("file-text", colors.document),
-        _ => ("file", colors.secondary),
-    }
-}
-
 fn highlight_selection<T: Styled>(item: T, colors: Palette, focused: bool) -> T {
     item.bg(if focused {
         colors.focused_selection
@@ -462,7 +470,7 @@ impl Deck {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(colors.strip))
-            .child(glyph(icon, 14., colors.muted))
+            .child(glyph(icon, 15., colors.muted))
             .child(
                 self.fonts
                     .navigation
@@ -490,8 +498,7 @@ impl Deck {
         let move_button = |id, icon, label: SharedString, to: Option<usize>| {
             let current = visible[index];
             let target = to.and_then(|i| visible.get(i).map(|&target| (i, target)));
-            tool(id, icon, label.clone())
-                .xsmall()
+            small_tool(id, icon, label.clone())
                 .tab_stop(false)
                 .accessibility_label(label)
                 .disabled(target.is_none())
@@ -547,7 +554,8 @@ impl Deck {
             .child(actions)
             .when(*section == Section::Drives, |s| {
                 s.child(
-                    tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
+                    self.palette
+                        .tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
                         .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
                 )
             });
@@ -668,7 +676,7 @@ impl Deck {
                 .on_drag(entry, move |_, offset, _, cx| {
                     cx.new(|_| EntryPreview {
                         name: name.clone(),
-                        icon,
+                        icon: (icon, colors.muted),
                         colors,
                         offset,
                         scrolls: Rc::from([scroll.clone()]),
@@ -947,13 +955,14 @@ impl Deck {
             .anchor(Anchor::BottomLeft)
             .p(px(4.))
             .bg(colors.strip)
-            .trigger(tool("layout", current.icon(), current.name()))
+            .trigger(colors.tool("layout", current.icon(), current.name()))
             .content(move |_, _, cx| {
                 let mut choices = row().gap(px(3.));
                 for layout in [Layout::Single, Layout::Side, Layout::Stack, Layout::Quad] {
                     let deck = deck.clone();
                     choices = choices.child(
-                        tool(layout.icon(), layout.icon(), layout.name())
+                        colors
+                            .tool(layout.icon(), layout.icon(), layout.name())
                             .selected(layout == current)
                             .on_click(cx.listener(move |popover, _, window, cx| {
                                 popover.dismiss(window, cx);
@@ -974,12 +983,14 @@ impl Deck {
             .border_t_1()
             .border_color(colors.line)
             .child(
-                tool("settings", "settings", t!("settings.title"))
+                colors
+                    .tool("settings", "settings", t!("settings.title"))
                     .on_click(cx.listener(|d, _, w, cx| d.open_settings(w, cx))),
             )
             .child(picker)
             .child(
-                tool("search", "search", t!("search.global"))
+                colors
+                    .tool("search", "search", t!("search.global"))
                     .accessibility_label(t!("search.global"))
                     .on_click(cx.listener(|d, _, w, cx| d.open_search(d.focused, None, w, cx))),
             )
@@ -1159,8 +1170,7 @@ impl Deck {
         let e = &tab.entries[i];
         let selected = tab.selected.contains(i);
         let colors = self.palette;
-        let (icon, _) = mark(e, colors);
-        let artwork = self.file_image(tab, i, window, cx);
+        let artwork = self.file_image(tab, i, tab.view, window.scale_factor(), cx);
         let path = e.path.clone();
         let dir = e.dir;
         let owner = cx.weak_entity();
@@ -1213,6 +1223,12 @@ impl Deck {
                     .iter()
                     .map(|pane| pane.tab().scroll.0.borrow().base_handle.clone())
                     .collect();
+                let icon = tab
+                    .entries
+                    .get(i)
+                    .map_or(("file", colors.secondary), |entry| {
+                        file_mark(entry.dir, entry.extension.as_deref(), colors)
+                    });
                 cx.new(|_| EntryPreview {
                     name: match paths.as_slice() {
                         [one] => files::label(one).into(),
@@ -1674,8 +1690,7 @@ impl Deck {
                             .child(name.clone()),
                     )
                     .when(pane.tabs.len() > 1, |row| {
-                        let close = tool(("close-tab", t.id), "x", t!("tabs.close"))
-                            .xsmall()
+                        let close = small_tool(("close-tab", t.id), "x", t!("tabs.close"))
                             .tab_stop(false)
                             .accessibility_label(t!("tabs.close_named", name = name))
                             .on_click(cx.listener(move |deck, _, _, cx| {
@@ -1744,7 +1759,8 @@ impl Deck {
             .overflow_hidden()
             .child(strip)
             .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
-        let plus = tool(("new-tab", p), "plus", t!("tabs.new"))
+        let plus = colors
+            .tool(("new-tab", p), "plus", t!("tabs.new"))
             .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
         row()
             .h(TAB_ROW_HEIGHT)
@@ -1891,9 +1907,12 @@ impl Deck {
                         colors.strip
                     })
                     .child(
-                        tool(("up", p), "arrow-up", t!("folder.parent"))
+                        colors
+                            .tool(("up", p), "arrow-up", t!("folder.parent"))
                             .accessibility_label(t!("folder.parent"))
-                            .disabled(tab.location.parent().is_none())
+                            .when(tab.location.parent().is_none(), |s| {
+                                s.disabled(true).opacity(0.45)
+                            })
                             .on_click(cx.listener(move |d, _, _, cx| d.go_up(p, cx))),
                     )
                     .child(self.address(p, tab, cx))

@@ -28,18 +28,11 @@ pub struct ImageKey {
 
 impl ImageKey {
     pub fn new(entry: &Entry, view: FileView, scale: f32) -> Option<Self> {
-        // Ordinary folders keep the user's theme color. Application bundles
-        // on macOS have individual artwork even though they are directories.
-        if entry.dir
-            && !(cfg!(target_os = "macos")
-                && entry
-                    .path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("app")))
-        {
+        let grid = view.mode == ViewMode::Icons;
+        // Only applications need individual system artwork at list size.
+        if (entry.dir || !grid) && !is_application(entry) {
             return None;
         }
-        let grid = view.mode == ViewMode::Icons;
         Some(Self {
             path: entry.path.clone(),
             modified: entry.modified,
@@ -69,24 +62,49 @@ impl ImageKey {
         open_with::file_icon(&self.path, self.edge)
     }
 
-    fn visible(&self, tab: &Tab, i: usize) -> bool {
+    fn visible(&self, tab: &Tab, i: usize, preview_open: bool) -> bool {
         let Some(entry) = tab.entries.get(i) else {
             return false;
         };
-        let grid_size = (tab.view.mode == ViewMode::Icons).then_some(tab.view.icon_size);
         if tab.is_loading()
             || tab.error.is_some()
-            || self.grid_size != grid_size
             || self.path != entry.path
             || self.bytes != entry.size
             || self.modified != entry.modified
         {
             return false;
         }
+        // The preview header can still show an application after its row
+        // scrolls off screen, including while the grid uses a larger icon.
+        if self.grid_size.is_none() && preview_open && tab.preview_index == Some(i) {
+            return true;
+        }
+        if self.grid_size != (tab.view.mode == ViewMode::Icons).then_some(tab.view.icon_size) {
+            return false;
+        }
         let scroll = tab.scroll.0.borrow();
         let handle = &scroll.base_handle;
         tab.file_layout()
             .intersects_viewport(i, -handle.offset().y, handle.bounds().size.height)
+    }
+}
+
+fn is_application(entry: &Entry) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        entry.dir
+            && entry
+                .path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    }
+    #[cfg(windows)]
+    {
+        matches!(entry.extension.as_deref(), Some("EXE" | "LNK"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        matches!(entry.extension.as_deref(), Some("DESKTOP" | "APPIMAGE"))
     }
 }
 
@@ -176,7 +194,7 @@ impl Deck {
                 deck.images.running.remove(&key);
                 if deck.panes[..deck.layout.count()].iter().any(|pane| {
                     let tab = pane.tab();
-                    tab.id == tab_id && key.visible(tab, i)
+                    tab.id == tab_id && key.visible(tab, i, pane.preview.expanded)
                 }) {
                     deck.images
                         .insert(key, image, |old| App::drop_image(cx, old, None));
@@ -209,23 +227,38 @@ mod tests {
         let image = key.load().unwrap();
         assert_eq!(image.as_bytes(0).unwrap().len(), 128 * 64 * 4);
         assert_ne!(key, ImageKey::new(entry, view, 1.).unwrap());
-        let list = ImageKey::new(entry, FileView::default(), 2.).unwrap();
-        assert!(!list.thumbnail);
-        assert_eq!(
-            Some(list),
-            ImageKey::new(
-                entry,
-                FileView {
-                    mode: ViewMode::Compact,
-                    ..view
-                },
-                2.
-            )
-        );
+        for mode in [ViewMode::List, ViewMode::Compact] {
+            assert!(ImageKey::new(entry, FileView { mode, ..view }, 2.).is_none());
+        }
         entry.modified = Some(SystemTime::UNIX_EPOCH);
         assert_ne!(key, ImageKey::new(entry, view, 2.).unwrap());
         entry.dir = true;
         assert!(ImageKey::new(entry, view, 2.).is_none());
+    }
+
+    #[test]
+    fn applications_keep_native_icons_in_all_views() {
+        let folder = tempfile::tempdir().unwrap();
+        if cfg!(target_os = "macos") {
+            std::fs::create_dir(folder.path().join("Sample.app")).unwrap();
+        } else {
+            let name = if cfg!(windows) {
+                "Sample.exe"
+            } else {
+                "Sample.desktop"
+            };
+            std::fs::write(folder.path().join(name), "").unwrap();
+        }
+        let entries = files::list(folder.path(), Default::default()).unwrap();
+        for mode in [ViewMode::List, ViewMode::Compact, ViewMode::Icons] {
+            let view = FileView {
+                mode,
+                ..Default::default()
+            };
+            let key = ImageKey::new(&entries[0], view, 2.).unwrap();
+            assert!(!key.thumbnail);
+            assert_eq!(key.edge, if mode == ViewMode::Icons { 128 } else { 40 });
+        }
     }
 
     fn key(i: usize) -> ImageKey {

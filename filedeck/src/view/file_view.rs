@@ -153,7 +153,9 @@ impl Deck {
 
     pub(super) fn view_buttons(&self, p: usize, view: FileView, cx: &Context<Self>) -> Div {
         let owner = cx.entity();
-        let switcher = tool(("view-mode", p), view.mode.icon(), t!("view.title"))
+        let switcher = self
+            .palette
+            .tool(("view-mode", p), view.mode.icon(), t!("view.title"))
             .accessibility_label(view.mode.label())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let view = owner.read(cx).panes[p].tab().view;
@@ -172,7 +174,9 @@ impl Deck {
         } else {
             t!("preview.expand")
         };
-        let preview = tool(("toggle-preview", p), "eye", label.clone())
+        let preview = self
+            .palette
+            .tool(("toggle-preview", p), "eye", label.clone())
             .accessibility_label(label)
             .toggled(expanded);
         row()
@@ -317,7 +321,7 @@ impl Deck {
             .border_color(self.palette.line)
             .child(field)
             .child(
-                tool(
+                small_tool(
                     "reverse",
                     if sort.reverse {
                         "arrow-down"
@@ -326,7 +330,7 @@ impl Deck {
                     },
                     t!("view.reverse"),
                 )
-                .xsmall()
+                .text_color(self.palette.secondary)
                 .on_click(cx.listener(move |deck, _, _, cx| deck.sort(p, sort.column, cx))),
             )
             .child(div().flex_1().min_w_0().when(tab.selected.len() > 1, |s| {
@@ -519,18 +523,19 @@ impl Deck {
         &self,
         tab: &Tab,
         i: usize,
-        window: &Window,
+        view: FileView,
+        scale: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let entry = &tab.entries[i];
-        let (icon, color) = mark(entry, self.palette);
-        let edge = if tab.view.mode == ViewMode::Icons {
-            tab.view.icon_size.edge()
+        let (icon, color) = file_mark(entry.dir, entry.extension.as_deref(), self.palette);
+        let edge = if view.mode == ViewMode::Icons {
+            view.icon_size.edge()
         } else {
             17.
         };
         let fallback = || glyph(icon, edge, color).into_any_element();
-        let Some(key) = crate::app::ImageKey::new(entry, tab.view, window.scale_factor()) else {
+        let Some(key) = crate::app::ImageKey::new(entry, view, scale) else {
             return fallback();
         };
         if let Some(cached) = self.images.get(&key) {
