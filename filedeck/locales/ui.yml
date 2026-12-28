@@ -88,9 +88,6 @@ settings:
   preview_position:
     zh-CN: "预览位置"
     en: "Preview position"
-  handle_opacity:
-    zh-CN: "预览把手背景不透明度"
-    en: "Preview handle background opacity"
   preview_bottom:
     zh-CN: "面板底部"
     en: "Bottom"
@@ -434,6 +431,18 @@ menu:
     zh-CN: "重命名文件夹…"
     en: "Rename Folder…"
 preview:
+  move_right:
+    zh-CN: "将此面板的预览移到右侧"
+    en: "Move this pane’s preview to the right"
+  move_bottom:
+    zh-CN: "将此面板的预览移到底部"
+    en: "Move this pane’s preview to the bottom"
+  items:
+    zh-CN: "%{count} 项"
+    en: "%{count} items"
+  one_item:
+    zh-CN: "1 项"
+    en: "1 item"
   select_item:
     zh-CN: "单击文件或文件夹以预览"
     en: "Click a file or folder to preview it"

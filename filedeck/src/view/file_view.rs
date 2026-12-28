@@ -1,6 +1,27 @@
 use super::*;
 use chrono::{DateTime, Datelike, Local};
-use gpui_kit::component::{button::ButtonCustomVariant, menu::DropdownMenu, tooltip::Tooltip};
+use gpui_kit::component::{
+    Side, button::ButtonCustomVariant, menu::DropdownMenu, tooltip::Tooltip,
+};
+
+impl ViewMode {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Icons => "layout-grid",
+            Self::List => "list",
+            Self::Compact => "columns-3",
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Icons => t!("view.icons"),
+            Self::List => t!("view.list"),
+            Self::Compact => t!("view.compact"),
+        }
+        .into()
+    }
+}
 
 impl IconSize {
     fn label(self) -> SharedString {
@@ -131,26 +152,63 @@ impl Deck {
     }
 
     pub(super) fn view_buttons(&self, p: usize, view: FileView, cx: &Context<Self>) -> Div {
-        let mut buttons = row().flex_shrink_0();
-        for (mode, icon, label) in [
-            (ViewMode::Icons, "layout-grid", t!("view.icons")),
-            (ViewMode::List, "list", t!("view.list")),
-            (ViewMode::Compact, "columns-3", t!("view.compact")),
-        ] {
-            buttons = buttons.child(
-                self.view_toggle(
+        let owner = cx.entity();
+        let switcher = tool(("view-mode", p), view.mode.icon(), t!("view.title"))
+            .accessibility_label(view.mode.label())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let view = owner.read(cx).panes[p].tab().view;
+                let mut menu = menu.min_w(px(144.)).check_side(Side::Right);
+                for mode in [ViewMode::Icons, ViewMode::List, ViewMode::Compact] {
+                    menu = menu.item(
+                        Self::view_choice(&owner, p, mode.label(), FileView { mode, ..view }, cx)
+                            .icon(kit_icon(mode.icon())),
+                    );
+                }
+                menu
+            });
+        let expanded = self.panes[p].preview.expanded;
+        let label = if expanded {
+            t!("preview.collapse")
+        } else {
+            t!("preview.expand")
+        };
+        let preview = tool(("toggle-preview", p), "eye", label.clone())
+            .accessibility_label(label)
+            .toggled(expanded);
+        row()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(switcher)
+            .child(preview.on_click(cx.listener(move |deck, _, window, cx| {
+                deck.set_preview(
                     p,
-                    tool(icon, icon, label.clone()).accessibility_label(label),
-                    view.mode == mode,
+                    PreviewState {
+                        expanded: !expanded,
+                        ..Default::default()
+                    },
                     cx,
-                )
-                .on_click(cx.listener(move |deck, _, window, cx| {
-                    deck.set_view(p, FileView { mode, ..view }, cx);
+                );
+                deck.focus.focus(window, cx);
+            })))
+    }
+
+    fn view_choice(
+        owner: &Entity<Self>,
+        p: usize,
+        label: SharedString,
+        next: FileView,
+        cx: &App,
+    ) -> PopupMenuItem {
+        let checked = owner.read(cx).panes[p].tab().view == next;
+        let owner = owner.downgrade();
+        PopupMenuItem::new(label)
+            .checked(checked)
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |deck, cx| {
+                    deck.set_view(p, next, cx);
                     deck.focus.focus(window, cx);
-                })),
-            );
-        }
-        buttons
+                });
+            })
     }
 
     pub(super) fn view_menu(
@@ -161,34 +219,17 @@ impl Deck {
         cx: &App,
     ) -> PopupMenu {
         let view = owner.read(cx).panes[p].tab().view;
-        let choice = |label: SharedString, next: FileView| {
-            let owner = owner.downgrade();
-            PopupMenuItem::new(label)
-                .checked(view == next)
-                .on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |deck, cx| {
-                        deck.set_view(p, next, cx);
-                        deck.focus.focus(window, cx);
-                    });
-                })
-        };
         if include_list {
-            menu = menu
-                .item(choice(
-                    t!("view.list").into(),
-                    FileView {
-                        mode: ViewMode::List,
-                        ..view
-                    },
-                ))
-                .item(choice(
-                    t!("view.compact").into(),
-                    FileView {
-                        mode: ViewMode::Compact,
-                        ..view
-                    },
-                ))
-                .separator();
+            for mode in [ViewMode::List, ViewMode::Compact] {
+                menu = menu.item(Self::view_choice(
+                    owner,
+                    p,
+                    mode.label(),
+                    FileView { mode, ..view },
+                    cx,
+                ));
+            }
+            menu = menu.separator();
         }
         for icon_size in IconSize::ALL {
             let label = t!(
@@ -196,12 +237,15 @@ impl Deck {
                 size = icon_size.label(),
                 pixels = icon_size.edge()
             );
-            menu = menu.item(choice(
+            menu = menu.item(Self::view_choice(
+                owner,
+                p,
                 label.into(),
                 FileView {
                     mode: ViewMode::Icons,
                     icon_size,
                 },
+                cx,
             ));
         }
         if include_list && owner.read(cx).panes[p].tab().location.folder().is_some() {
@@ -358,7 +402,7 @@ impl Deck {
             Column::Kind => base.w(relative(0.115)),
             // Leave room for the age badge and a timestamp including the year.
             Column::Modified => {
-                let side_preview = self.settings.preview_position == PreviewPosition::Right
+                let side_preview = self.preview_position(p) == PreviewPosition::Right
                     && self.panes[p].preview.expanded;
                 base.w(px(150.) + self.fonts.files.extra_height() * 8.)
                     .max_w(relative(if side_preview { 0.32 } else { 0.44 }))

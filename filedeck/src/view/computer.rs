@@ -79,7 +79,7 @@ impl Deck {
                                 s.hover(|s| s.bg(colors.strip))
                             })
                             .when(selected == Some(letter), |s| {
-                                highlight_selection(s, colors, deck.focused == p, px(0.))
+                                highlight_selection(s, colors, deck.focused == p)
                             })
                             .child(glyph("hard-drive", 27., colors.accent))
                             .child(info)

@@ -1,14 +1,11 @@
 use super::*;
 use crate::{
-    config::{Language, PreviewHandleOpacity, Settings},
+    config::{Language, Settings},
     search::SearchThreads,
-    theme_editor::{ThemeEditor, opacity_slider},
+    theme_editor::ThemeEditor,
     wallpaper::Wallpaper,
 };
-use gpui_kit::component::{
-    input::{Enter, InputEvent, NumberInput},
-    slider::SliderState,
-};
+use gpui_kit::component::input::{Enter, InputEvent, NumberInput};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +101,6 @@ impl Category {
                 "settings.preview_position",
                 "settings.preview_bottom",
                 "settings.preview_right",
-                "settings.handle_opacity",
             ],
             Self::Search => &[
                 "settings.threads",
@@ -153,7 +149,6 @@ struct SettingsDialog {
     theme: Entity<ThemeEditor>,
     fonts: Entity<font_editor::FontEditor>,
     preview_position: PreviewPosition,
-    handle_opacity: Entity<SliderState>,
     language: Language,
     disabled: BTreeSet<Toggle>,
     #[cfg(target_os = "macos")]
@@ -169,7 +164,6 @@ impl Deck {
             let body = view.clone();
             let save = view.clone();
             let deck = owner.clone();
-            let restore = owner.clone();
             dialog
                 .entrance(DialogEntrance::None)
                 .confirm()
@@ -181,13 +175,6 @@ impl Deck {
                 .ok_text(t!("dialog.save"))
                 .cancel_text(t!("dialog.cancel"))
                 .content(move |content, _, _| content.p_0().child(body.clone()))
-                .on_close(move |_, window, cx| {
-                    // End the live preview with the saved value, including on cancel.
-                    let deck = restore.read(cx);
-                    let saved = deck.settings.preview_handle_opacity.percent();
-                    let slider = deck.preview_handle_opacity.clone();
-                    slider.update(cx, |state, cx| state.set_value(saved, window, cx));
-                })
                 .on_ok(move |_, window, cx| {
                     save.update(cx, |view, cx| view.save(&deck, window, cx))
                 })
@@ -244,7 +231,6 @@ impl SettingsDialog {
             theme,
             fonts: cx.new(|_| font_editor::FontEditor::new(deck)),
             preview_position: deck.settings.preview_position,
-            handle_opacity: deck.preview_handle_opacity.clone(),
             language: deck.settings.language,
             disabled: deck.settings.disabled.clone(),
             #[cfg(target_os = "macos")]
@@ -298,10 +284,6 @@ impl SettingsDialog {
             disabled: self.disabled.clone(),
             language: self.language,
             preview_position: self.preview_position,
-            preview_handle_opacity: PreviewHandleOpacity::new(
-                self.handle_opacity.read(cx).value().start().round() as u8,
-            )
-            .unwrap_or_default(),
             search_threads,
             appearance,
             fonts: self.fonts.read(cx).settings(cx),
@@ -315,7 +297,13 @@ impl SettingsDialog {
             let drives_visible = deck.settings.enabled(Toggle::Drives);
             let previous = deck.settings.appearance.clone();
             let previous_fonts = deck.settings.fonts.clone();
+            let previous_position = deck.settings.preview_position;
             deck.settings.save(draft)?;
+            if previous_position != deck.settings.preview_position {
+                for pane in &mut deck.panes {
+                    pane.preview_position = None;
+                }
+            }
             deck.wallpaper = Wallpaper::for_settings(
                 deck.settings.appearance.background_image.as_ref(),
                 self.theme.read(cx).wallpaper.clone(),
@@ -411,46 +399,28 @@ impl SettingsDialog {
 
     fn preview(&self, cx: &Context<Self>) -> Div {
         let positions = [PreviewPosition::Bottom, PreviewPosition::Right];
-        let percent = self.handle_opacity.read(cx).value().start();
-        self.group()
-            .child(
-                row()
-                    .justify_between()
-                    .child(self.label("settings.preview_position"))
-                    .child(
-                        RadioGroup::horizontal("preview-position")
-                            .flex_none()
-                            .children(
-                                [t!("settings.preview_bottom"), t!("settings.preview_right")]
-                                    .map(SharedString::from),
-                            )
-                            .selected_index(
-                                positions
-                                    .iter()
-                                    .position(|pos| *pos == self.preview_position),
-                            )
-                            .on_change(cx.listener(move |view, index, _, cx| {
-                                view.preview_position = positions[*index];
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(divider(self.colors))
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(self.label("settings.handle_opacity"))
-                    .child(opacity_slider(
-                        &self.handle_opacity,
-                        t!("settings.handle_opacity").into(),
-                        cx,
-                    ))
-                    .child(
-                        text(format!("{percent:.0}%"), 12., self.colors.ink)
-                            .w(px(36.))
-                            .text_right(),
-                    ),
-            )
+        self.group().child(
+            row()
+                .justify_between()
+                .child(self.label("settings.preview_position"))
+                .child(
+                    RadioGroup::horizontal("preview-position")
+                        .flex_none()
+                        .children(
+                            [t!("settings.preview_bottom"), t!("settings.preview_right")]
+                                .map(SharedString::from),
+                        )
+                        .selected_index(
+                            positions
+                                .iter()
+                                .position(|pos| *pos == self.preview_position),
+                        )
+                        .on_change(cx.listener(move |view, index, _, cx| {
+                            view.preview_position = positions[*index];
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     fn toggle(&self, option: Toggle, cx: &Context<Self>) -> Div {
@@ -674,15 +644,10 @@ mod tests {
         assert_eq!(Category::matching("monospace"), [Category::Fonts]);
         assert_eq!(Category::matching("最近访问"), [Category::Sidebar]);
         assert_eq!(Category::matching("MiDNight"), [Category::Appearance]);
+        assert_eq!(Category::matching("预览位置"), [Category::Preview]);
         assert_eq!(Category::matching("扫描线程"), [Category::Search]);
-        assert_eq!(
-            Category::matching("opacity"),
-            [Category::Appearance, Category::Preview]
-        );
-        assert_eq!(
-            Category::matching("不透明度"),
-            [Category::Appearance, Category::Preview]
-        );
+        assert_eq!(Category::matching("opacity"), [Category::Appearance]);
+        assert_eq!(Category::matching("不透明度"), [Category::Appearance]);
     }
 
     #[test]

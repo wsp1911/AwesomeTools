@@ -69,6 +69,8 @@ struct SavedPane {
     preview_height: PreviewHeight,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview_width: Option<Pixels>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_position: Option<config::PreviewPosition>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ impl SavedPane {
                 (true, None) => PreviewHeight::Default,
             },
             preview_width: pane.preview.width,
+            preview_position: pane.preview_position,
             ..Self::default()
         };
         for (index, tab) in pane.tabs.iter().enumerate() {
@@ -276,6 +279,7 @@ impl Session {
                     .column_splits
                     .filter(|&[a, b, c]| 0. <= a && a <= b && b <= c && c <= 1.),
                 preview,
+                preview_position: saved.preview_position,
             });
         }
         let reveal = start.and_then(|(path, name)| {
@@ -476,8 +480,8 @@ mod tests {
                     {"path":cwd,"selected":"A","preview":"B"},
                     {"path":cwd,"sort":{"column":"size","reverse":true},"view":{"mode":"icons","iconSize":"extraLarge"}}
                 ]},
-                {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default","previewWidth":320},
-                {"tabs":[{"path":cwd.join("third")}]},
+                {"tabs":[{"path":cwd.join("offline")}],"previewHeight":"default","previewWidth":320,"previewPosition":"right"},
+                {"tabs":[{"path":cwd.join("third")}],"previewPosition":"bottom"},
                 {"tabs":[{"path":cwd.join("fourth"),"view":{"iconSize":"small"}}]}
             ]
         }))
@@ -493,6 +497,16 @@ mod tests {
         assert_eq!(panes[0].preview.width, None);
         assert!(panes[1].preview.expanded);
         assert_eq!(panes[1].preview.width, Some(px(320.)));
+        assert_eq!(panes[0].preview_position, None);
+        assert_eq!(
+            panes[1].preview_position,
+            Some(config::PreviewPosition::Right)
+        );
+        assert_eq!(
+            panes[2].preview_position,
+            Some(config::PreviewPosition::Bottom)
+        );
+        assert!(!panes[2].preview.expanded);
         assert_eq!(panes[0].tab().sort.column, Column::Size);
         assert!(panes[0].tab().sort.reverse);
         assert_eq!(panes[0].tabs[0].view, FileView::default());

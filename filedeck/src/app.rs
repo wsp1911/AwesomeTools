@@ -17,7 +17,7 @@ pub use operations::{ClipboardAction, can_move_to};
 pub use selection::{Rows, Select};
 
 use crate::{
-    config::{Settings, Toggle},
+    config::{PreviewPosition, Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
     places::{self, Drive, Group, Places},
     tags::{Tag, Tags},
@@ -28,7 +28,6 @@ use gpui_kit::{
         WindowExt,
         dialog::DialogEntrance,
         input::{Input, InputState},
-        slider::SliderState,
     },
     *,
 };
@@ -196,6 +195,7 @@ pub struct Pane {
     pub tab_scroll: ScrollHandle,
     pub column_splits: Option<[f32; 3]>,
     pub preview: PreviewState,
+    pub preview_position: Option<PreviewPosition>,
 }
 impl Pane {
     pub fn tab(&self) -> &Tab {
@@ -261,7 +261,7 @@ pub struct Deck {
     pub notice: String,
     pub settings: Settings,
     pub fonts: crate::fonts::Fonts,
-    pub preview_handle_opacity: Entity<SliderState>,
+    pub preview_grab: Point<Pixels>,
     #[cfg(not(windows))]
     pub changing_defaults: bool,
     pub wallpaper: Option<Entity<Wallpaper>>,
@@ -350,9 +350,7 @@ impl Deck {
                 None,
                 cx,
             ),
-            preview_handle_opacity: cx.new(|_| {
-                SliderState::new().default_value(settings.preview_handle_opacity.percent())
-            }),
+            preview_grab: Point::default(),
             settings,
             #[cfg(not(windows))]
             changing_defaults: false,
@@ -400,6 +398,7 @@ impl Deck {
             tab_scroll: ScrollHandle::new(),
             column_splits: None,
             preview: PreviewState::default(),
+            preview_position: None,
         });
         self.load(id, mode, cx);
     }
@@ -651,6 +650,12 @@ impl Deck {
             });
         }));
     }
+    pub fn preview_position(&self, p: usize) -> PreviewPosition {
+        self.panes[p]
+            .preview_position
+            .unwrap_or(self.settings.preview_position)
+    }
+
     pub fn set_preview(&mut self, p: usize, preview: PreviewState, cx: &mut Context<Self>) {
         let previous = self.panes[p].preview;
         if previous == preview {
