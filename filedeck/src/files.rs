@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDateTime};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -124,9 +124,24 @@ pub fn size(bytes: u64) -> String {
     unreachable!()
 }
 
-pub fn modified(time: SystemTime) -> (String, usize, String) {
+pub fn full_date(time: SystemTime) -> String {
+    DateTime::<Local>::from(time)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+pub fn list_date(local: NaiveDateTime, current_year: i32) -> String {
+    let format = if local.year() == current_year {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    local.format(format).to_string()
+}
+
+pub fn age(time: SystemTime) -> (String, usize) {
     let seconds = time.elapsed().map(|d| d.as_secs()).unwrap_or(0);
-    let (age, tone) = match seconds {
+    match seconds {
         0..60 => (t!("age.now").into(), 0),
         60..3600 => (t!("age.minutes", n = seconds / 60).into_owned(), 0),
         3600..86400 => (t!("age.hours", n = seconds / 3600).into_owned(), 1),
@@ -134,14 +149,7 @@ pub fn modified(time: SystemTime) -> (String, usize, String) {
         604800..2592000 => (t!("age.days", n = seconds / 86400).into_owned(), 3),
         2592000..31536000 => (t!("age.months", n = seconds / 2592000).into_owned(), 4),
         _ => (t!("age.years", n = seconds / 31536000).into_owned(), 5),
-    };
-    (
-        age,
-        tone,
-        DateTime::<Local>::from(time)
-            .format("%Y-%m-%d %H:%M")
-            .to_string(),
-    )
+    }
 }
 
 pub enum Preview {
@@ -337,6 +345,20 @@ pub fn publish_unique(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_dates_omit_only_the_current_year() {
+        let timestamp = |year, month, day| {
+            chrono::NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_opt(9, 5, 0)
+                .unwrap()
+        };
+        assert_eq!(list_date(timestamp(2026, 1, 1), 2026), "01-01 09:05");
+        assert_eq!(list_date(timestamp(2026, 12, 31), 2026), "12-31 09:05");
+        assert_eq!(list_date(timestamp(2025, 12, 31), 2026), "2025-12-31 09:05");
+        assert_eq!(list_date(timestamp(2027, 1, 1), 2026), "2027-01-01 09:05");
+    }
 
     #[test]
     fn moving_files_and_folders_keeps_names_and_contents() {

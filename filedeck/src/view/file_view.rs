@@ -1,4 +1,5 @@
 use super::*;
+use chrono::{DateTime, Datelike, Local};
 use gpui_kit::component::{button::ButtonCustomVariant, menu::DropdownMenu, tooltip::Tooltip};
 
 impl IconSize {
@@ -355,11 +356,13 @@ impl Deck {
         match col {
             Column::Name => base.flex_1(),
             Column::Kind => base.w(relative(0.115)),
-            Column::Modified => base.w(px(150.)).when(
-                self.settings.preview_position == PreviewPosition::Right
-                    && self.panes[p].preview.expanded,
-                |s| s.max_w(relative(0.32)),
-            ),
+            // Leave room for the age badge and a timestamp including the year.
+            Column::Modified => {
+                let side_preview = self.settings.preview_position == PreviewPosition::Right
+                    && self.panes[p].preview.expanded;
+                base.w(px(150.) + self.fonts.files.extra_height() * 8.)
+                    .max_w(relative(if side_preview { 0.32 } else { 0.44 }))
+            }
             Column::Size => base.w(relative(0.14)),
         }
     }
@@ -384,7 +387,7 @@ impl Deck {
                 }),
             )
             .bg(colors.rail)
-            .border_y_1()
+            .border_b_1()
             .border_color(colors.line);
         for (index, (col, name)) in sort_columns().into_iter().enumerate() {
             let selected = col == tab.sort.column;
@@ -523,10 +526,6 @@ impl Deck {
             .w_full()
             .h(tab.metrics.source)
             .px(px(4.))
-            .when(
-                tab.view.mode == ViewMode::List && !tab.selected.contains(i),
-                |s| s.border_b_1().border_color(self.palette.row_line),
-            )
             .when(tab.view.mode == ViewMode::Icons, |s| s.justify_center())
             .when(entry.unavailable, |s| {
                 s.gap(px(3.)).child(glyph(
@@ -552,8 +551,9 @@ impl Deck {
         let detail = if focused_selection {
             colors.ink
         } else {
-            colors.secondary
+            colors.metadata
         };
+        let font = &self.fonts.files;
         let cell = |col| {
             self.cell(p, col)
                 .id(("list-cell", col as usize))
@@ -562,7 +562,7 @@ impl Deck {
                 .flex_col()
                 .justify_center()
         };
-        let (name, name_tip) = cell_text(e.name.clone(), self.fonts.files.at(13.), colors.ink);
+        let (name, name_tip) = cell_text(e.name.clone(), font.at(13.), colors.ink);
         let kind = if e.dir {
             t!("file.folder")
         } else if let Some(extension) = &e.extension {
@@ -570,35 +570,47 @@ impl Deck {
         } else {
             t!("file.generic")
         };
-        let (kind, kind_tip) = cell_text(kind, self.fonts.files.at(11.), detail);
-        let (size, size_tip) = cell_text(
-            e.size.map(files::size).unwrap_or_else(|| "—".into()),
-            self.fonts.files.at(11.),
-            detail,
-        );
+        let (kind, kind_tip) = cell_text(kind, font.at(11.), detail);
+        let size = cell(Column::Size).when(!e.dir, |cell| {
+            let (size, tip) = cell_text(
+                e.size.map(files::size).unwrap_or_else(|| "—".into()),
+                font.at(11.),
+                if focused_selection {
+                    colors.ink
+                } else {
+                    colors.secondary
+                },
+            );
+            cell.tooltip(tip.tooltip()).child(size)
+        });
         let modified = cell(Column::Modified);
-        let modified = if let Some((age, tone, date)) = e.modified.map(files::modified) {
-            let (age, age_tip) = cell_text(age, self.fonts.files.at(11.), colors.ink);
-            let (date, date_tip) = cell_text(date, self.fonts.files.at(11.), detail);
+        let modified = if let Some(time) = e.modified {
+            let (age, tone) = files::age(time);
+            let badge = font.label(age, 11., colors.ink);
+            let local = DateTime::<Local>::from(time).naive_local();
+            let date = files::list_date(local, Local::now().year());
             modified
-                .tooltip(joined_tooltip([age_tip, date_tip], " "))
+                .tooltip(move |window, cx| {
+                    let (age, _) = files::age(time);
+                    Tooltip::new(format!("{age}  {}", files::full_date(time))).build(window, cx)
+                })
                 .child(
                     row()
                         .gap(px(6.))
                         .child(
                             row()
-                                .w(px(40.) + self.fonts.files.extra_height() * 2.)
-                                .h(px(18.) + self.fonts.files.extra_height())
+                                .w(px(40.) + font.extra_height() * 2.)
+                                .h(px(18.) + font.extra_height())
                                 .flex_shrink_0()
                                 .justify_center()
                                 .rounded(px(3.))
                                 .when(!focused_selection, |s| s.bg(colors.age[tone]))
-                                .child(age),
+                                .child(badge),
                         )
-                        .child(date),
+                        .child(font.label(date, 11., detail).min_w_0()),
                 )
         } else {
-            modified.child(self.fonts.files.label("—", 12., colors.muted))
+            modified.child(font.label("—", 12., colors.muted))
         };
         row()
             .w_full()
@@ -606,10 +618,6 @@ impl Deck {
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
-            .when(
-                !selected && self.panes[p].tab().location.folder().is_some(),
-                |s| s.border_b_1().border_color(colors.row_line),
-            )
             .child(
                 cell(Column::Name)
                     .when(editor.is_none(), |cell| cell.tooltip(name_tip.tooltip()))
@@ -625,7 +633,7 @@ impl Deck {
             )
             .child(cell(Column::Kind).tooltip(kind_tip.tooltip()).child(kind))
             .child(modified)
-            .child(cell(Column::Size).tooltip(size_tip.tooltip()).child(size))
+            .child(size)
     }
 
     pub(super) fn compact_item(

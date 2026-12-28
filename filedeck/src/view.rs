@@ -1101,7 +1101,7 @@ impl Deck {
                         fields.push((t!("column.size"), files::size(metadata.len())));
                     }
                     if let Ok(time) = metadata.modified() {
-                        fields.push((t!("column.modified"), files::modified(time).2));
+                        fields.push((t!("column.modified"), files::full_date(time)));
                     }
                     let colors = deck.palette;
                     window.open_alert_dialog(cx, move |dialog, _, _| {

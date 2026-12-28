@@ -152,9 +152,11 @@ pub struct Palette {
     pub rail: Hsla,
     pub strip: Hsla,
     pub line: Hsla,
+    #[cfg(windows)]
     pub row_line: Hsla,
     pub ink: Hsla,
     pub secondary: Hsla,
+    pub metadata: Hsla,
     pub muted: Hsla,
     pub accent: Hsla,
     pub selection: Hsla,
@@ -222,9 +224,11 @@ impl From<Colors> for Palette {
             rail: tint(text, 0.03),
             strip: tint(text, 0.065),
             line: tint(text, 0.15),
+            #[cfg(windows)]
             row_line: tint(text, 0.05),
             ink: text.into(),
             secondary: tint(text, 0.78),
+            metadata: tint(text, 0.70),
             muted: tint(text, 0.65),
             accent: accent.into(),
             selection: tint(accent, 0.19),
