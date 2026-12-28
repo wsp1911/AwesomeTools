@@ -1,3 +1,4 @@
+mod address;
 #[cfg(windows)]
 mod computer;
 #[cfg(not(windows))]
@@ -59,7 +60,10 @@ use std::{
     rc::Rc,
 };
 
-const TAB_ROW_HEIGHT: Pixels = px(35.);
+const TAB_ROW_HEIGHT: Pixels = px(36.);
+const DETAIL_SIZE: f32 = 11.5;
+static TABULAR_DIGITS: std::sync::LazyLock<FontFeatures> =
+    std::sync::LazyLock::new(|| FontFeatures(vec![("tnum".into(), 1)].into()));
 const MIN_PANE_WIDTH: f32 = 300.;
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const MIN_LIST_WIDTH: Pixels = px(220.);
@@ -252,20 +256,20 @@ impl TextFont {
 
 impl Deck {
     fn sidebar_row_height(&self) -> Pixels {
-        px(29.) + self.fonts.navigation.extra_height()
+        px(28.) + self.fonts.navigation.extra_height()
     }
 
     fn section(&self, title: impl Into<SharedString>) -> Div {
         let font = &self.fonts.navigation;
         row()
             .justify_between()
-            .mt(px(18.))
-            .mb(px(5.))
+            .mt(px(14.))
+            .mb(px(2.))
             .h(px(24.) + font.extra_height())
             .flex_shrink_0()
-            .px(px(8.))
+            .px(px(6.))
             .child(
-                font.label(title, 12., self.palette.muted)
+                font.label(title, DETAIL_SIZE, self.palette.muted)
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD),
             )
@@ -465,8 +469,8 @@ impl Deck {
             .id(id)
             .h(self.sidebar_row_height())
             .flex_shrink_0()
-            .gap(px(8.))
-            .px(px(10.))
+            .gap(px(9.))
+            .px(px(6.))
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(colors.strip))
@@ -793,14 +797,14 @@ impl Deck {
                 total = files::size(drive.total)
             );
             let ring = ProgressCircle::new(("drive-usage", i))
-                .size(px(21.))
+                .size(px(20.))
                 .flex_shrink_0()
                 .color(if low { colors.warning } else { colors.muted })
                 .value(used)
                 .accessibility_label(name.clone());
             (ring.into_any_element(), summary, detail)
         } else {
-            let icon = glyph("hard-drive", 21., colors.muted);
+            let icon = glyph("hard-drive", 20., colors.muted);
             let unknown = t!("computer.unavailable");
             (icon.into_any_element(), unknown.clone(), unknown)
         };
@@ -811,8 +815,9 @@ impl Deck {
             .aria_label(tip.clone())
             .h(self.drive_row_height())
             .flex_shrink_0()
-            .px(px(8.))
-            .gap(px(8.))
+            .pl(px(4.))
+            .pr(px(6.))
+            .gap(px(6.))
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(colors.strip))
@@ -908,7 +913,7 @@ impl Deck {
                         .child(
                             self.fonts
                                 .navigation
-                                .label("FileDeck", 14., colors.ink)
+                                .label("FileDeck", 13., colors.ink)
                                 .font_weight(FontWeight::SEMIBOLD),
                         ),
                 )
@@ -1477,175 +1482,6 @@ impl Deck {
             )
     }
 
-    fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.palette;
-        let font = &self.fonts.navigation;
-        let focused = p == self.focused;
-        let current = |name: String, size| {
-            font.label(name, size, colors.ink).when(focused, |s| {
-                s.text_color(colors.focus_accent)
-                    .font_weight(FontWeight::SEMIBOLD)
-            })
-        };
-        if let Some(editor) = &self.editor
-            && editor.tab_id == tab.id
-            && !matches!(editor.target, EditTarget::Entry(_))
-        {
-            return row()
-                .id(("edit-address", tab.id))
-                .h_full()
-                .flex_1()
-                .min_w_0()
-                .when(matches!(editor.target, EditTarget::Folder), |s| {
-                    s.gap(px(4.)).child(glyph("folder-pen", 14., colors.folder))
-                })
-                .child(self.edit_field(editor, cx));
-        }
-        if let Location::Tag(tag) = tab.location {
-            return row()
-                .id(("address", p))
-                .h_full()
-                .flex_1()
-                .min_w_0()
-                .gap(px(7.))
-                .cursor_text()
-                .child(tag.dot(11.))
-                .child(current(tab.location.label(), 13.))
-                .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)));
-        }
-        let folder = tab.location.folder();
-        let address = row()
-            .id(("address", p))
-            .relative()
-            .h_full()
-            .flex_1()
-            .min_w_0()
-            .pr(px(6.))
-            .cursor_text()
-            .on_click(cx.listener(move |d, _, w, cx| d.edit_address(p, w, cx)))
-            .when(cfg!(windows), |s| {
-                // Keep the same footprint when This PC changes from the current location to a link.
-                let computer = row()
-                    .id(("computer", p))
-                    .flex_shrink_0()
-                    .h_full()
-                    .gap(px(4.))
-                    .px(px(3.))
-                    .font_family(font.family.clone())
-                    .text_size(px(font.at(12.)))
-                    .text_color(colors.ink)
-                    .when(focused && folder.is_none(), |s| {
-                        s.text_color(colors.focus_accent)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .whitespace_nowrap()
-                    .child(glyph("monitor", 13., colors.muted))
-                    .child(t!("computer.title").into_owned())
-                    .when(folder.is_some(), |link| {
-                        link.role(Role::Link)
-                            .aria_label(t!("computer.title"))
-                            .cursor_pointer()
-                            .text_color(colors.secondary)
-                            .hover(|s| s.bg(colors.rail).text_color(colors.accent))
-                            .on_click(cx.listener(move |deck, _, _, cx| {
-                                cx.stop_propagation();
-                                deck.go_to(p, Location::Computer, cx);
-                            }))
-                    });
-                s.child(computer).when(folder.is_some(), |s| {
-                    s.child(glyph("chevron-right", 10., colors.muted))
-                })
-            });
-        let Some(folder) = folder else {
-            return address;
-        };
-        let ancestors: Vec<_> = folder
-            .ancestors()
-            .skip(1)
-            .filter(|path| !path.as_os_str().is_empty())
-            .collect();
-        let mut parents = row()
-            .id(("path-parents", tab.id))
-            .w_auto()
-            .h_full()
-            .min_w_0()
-            .flex_initial();
-        let last_chevron = (2 * ancestors.len()).checked_sub(1);
-        for (i, path) in ancestors.into_iter().rev().enumerate() {
-            let label = files::label(path);
-            let target = path.to_owned();
-            parents = parents
-                .child(
-                    row()
-                        .id(("ancestor", i))
-                        .role(Role::Link)
-                        .aria_label(label.clone())
-                        .h_full()
-                        .px(px(3.))
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .text_color(colors.secondary)
-                        .hover(|s| s.bg(colors.rail).text_color(colors.accent))
-                        .font_family(font.family.clone())
-                        .text_size(px(font.at(12.)))
-                        .whitespace_nowrap()
-                        .child(label)
-                        .on_click(cx.listener(move |d, _, _, cx| {
-                            cx.stop_propagation();
-                            d.navigate(p, target.clone(), cx);
-                        })),
-                )
-                .child(glyph("chevron-right", 10., colors.muted));
-        }
-        let address_font = font.clone();
-        let scroll = tab.address_scroll.clone();
-        let path = folder.to_owned();
-        let tab_id = tab.id;
-        address
-            // Run before the scroll area lays out its visible children. Wheel scrolling
-            // stays under the user's control until the address or available width changes.
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let layout =
-                            window.use_keyed_state(("path-layout", tab_id), cx, |_, _| None);
-                        let next = Some((path, bounds.size.width, address_font));
-                        if layout.read(cx) != &next {
-                            if let Some(index) = last_chevron {
-                                scroll.scroll_to_item(index);
-                            }
-                            layout.update(cx, |previous, _| *previous = next);
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-            .child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(
-                        parents
-                            .relative()
-                            .overflow_x_scroll()
-                            .track_scroll(&tab.address_scroll)
-                            .child(ScrollableMask::vertical_wheel(&tab.address_scroll)),
-                    )
-                    .child(
-                        current(files::label(folder), 12.)
-                            .text_ellipsis_start()
-                            .px(px(3.))
-                            .max_w(relative(0.6))
-                            .flex_shrink_0(),
-                    ),
-            )
-    }
-
     fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
         let colors = self.palette;
         let font = &self.fonts.navigation;
@@ -1671,10 +1507,10 @@ impl Deck {
                 let content = row()
                     .relative()
                     .h_full()
-                    .pl(px(9.))
-                    .pr(px(if pane.tabs.len() > 1 { 23. } else { 9. }))
+                    .pl(px(6.))
+                    .pr(px(if pane.tabs.len() > 1 { 23. } else { 16. }))
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(match t.location {
                         Location::Computer => glyph("monitor", 14., colors.accent),
                         Location::Tag(tag) => glyph("tag", 14., tag.color()),
@@ -1684,7 +1520,7 @@ impl Deck {
                         div()
                             .min_w_0()
                             .font_family(font.family.clone())
-                            .text_size(px(font.at(14.)))
+                            .text_size(px(font.at(13.)))
                             .line_height(px(20.) + font.extra_height())
                             .truncate()
                             .child(name.clone()),
@@ -1755,7 +1591,7 @@ impl Deck {
             .relative()
             .self_end()
             .min_w_0()
-            .h(px(29.))
+            .h(px(30.))
             .overflow_hidden()
             .child(strip)
             .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
@@ -1767,7 +1603,7 @@ impl Deck {
             .flex_shrink_0()
             .min_w_0()
             .bg(colors.rail)
-            .pl(px(6.))
+            .pl(px(8.))
             .child(tabs)
             .child(div().flex_shrink_0().px(px(2.)).child(plus))
             .when(
@@ -1897,10 +1733,10 @@ impl Deck {
             .child(self.tab_strip(p, cx))
             .child(
                 row()
-                    .h(px(31.) + self.fonts.navigation.extra_height())
+                    .h(px(34.) + self.fonts.navigation.extra_height())
                     .flex_shrink_0()
-                    .px(px(6.))
-                    .gap(px(5.))
+                    .px(px(8.))
+                    .gap(px(4.))
                     .bg(if p == self.focused {
                         colors.focused_path
                     } else {

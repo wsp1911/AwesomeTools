@@ -134,7 +134,7 @@ impl Deck {
             .min_w_0()
             .flex_1()
             .gap(px(7.))
-            .pl(px(11.));
+            .pl(px(12.));
         let Some((i, entry)) = tab
             .preview_index
             .and_then(|i| tab.entries.get(i).map(|entry| (i, entry)))
@@ -169,7 +169,11 @@ impl Deck {
                     .text_ellipsis_middle(),
             )
             .when_some(detail, |s, value| {
-                s.child(text(value, 11., colors.muted).flex_shrink_0())
+                s.child(
+                    text(value, DETAIL_SIZE, colors.muted)
+                        .font_features(TABULAR_DIGITS.clone())
+                        .flex_shrink_0(),
+                )
             })
             .child(div().flex_1())
             .tooltip(move |window, cx| Tooltip::new(name.clone()).max_w(px(480.)).build(window, cx))
@@ -202,7 +206,8 @@ impl Deck {
         };
         let controls = row()
             .flex_shrink_0()
-            .pr(px(5.))
+            .pr(px(8.))
+            .gap(px(4.))
             .child(
                 colors
                     .tool(("preview-position", p), icon, label.clone())

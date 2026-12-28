@@ -312,7 +312,7 @@ impl Deck {
                 menu
             });
         let mut bar = row()
-            .h(px(27.) + self.fonts.files.extra_height())
+            .h(px(26.) + self.fonts.files.extra_height())
             .flex_shrink_0()
             .px(px(6.))
             .gap(px(2.))
@@ -423,7 +423,8 @@ impl Deck {
         let cells = Rc::new(std::array::from_fn(|_| Cell::new(Bounds::default())));
         let mut heads = row()
             .font_family(self.fonts.files.family.clone())
-            .h(px(27.) + self.fonts.files.extra_height())
+            .font_weight(FontWeight::MEDIUM)
+            .h(px(26.) + self.fonts.files.extra_height())
             .flex_shrink_0()
             .px(LIST_PADDING)
             .on_drag_move(
@@ -449,7 +450,7 @@ impl Deck {
             } else {
                 colors.secondary
             };
-            let (label, tip) = cell_text(name, self.fonts.files.at(11.), color);
+            let (label, tip) = cell_text(name, self.fonts.files.at(DETAIL_SIZE), color);
             let measured = cells.clone();
             heads = heads.child(
                 self.cell(p, col)
@@ -569,7 +570,7 @@ impl Deck {
         } else {
             parent.into_owned()
         };
-        let (label, tip) = cell_text(label, self.fonts.files.at(11.), self.palette.muted);
+        let (label, tip) = cell_text(label, self.fonts.files.at(DETAIL_SIZE), self.palette.muted);
         row()
             .id(("tag-origin", i))
             .w_full()
@@ -619,18 +620,19 @@ impl Deck {
         } else {
             t!("file.generic")
         };
-        let (kind, kind_tip) = cell_text(kind, font.at(11.), detail);
+        let (kind, kind_tip) = cell_text(kind, font.at(DETAIL_SIZE), detail);
         let size = cell(Column::Size).when(!e.dir, |cell| {
             let (size, tip) = cell_text(
                 e.size.map(files::size).unwrap_or_else(|| "—".into()),
-                font.at(11.),
+                font.at(DETAIL_SIZE),
                 if focused_selection {
                     colors.ink
                 } else {
                     colors.secondary
                 },
             );
-            cell.tooltip(tip.tooltip()).child(size)
+            cell.tooltip(tip.tooltip())
+                .child(size.font_features(TABULAR_DIGITS.clone()))
         });
         let modified = cell(Column::Modified);
         let modified = if let Some(time) = e.modified {
@@ -656,7 +658,11 @@ impl Deck {
                                 .when(!focused_selection, |s| s.bg(colors.age[tone]))
                                 .child(badge),
                         )
-                        .child(font.label(date, 11., detail).min_w_0()),
+                        .child(
+                            font.label(date, DETAIL_SIZE, detail)
+                                .font_features(TABULAR_DIGITS.clone())
+                                .min_w_0(),
+                        ),
                 )
         } else {
             modified.child(font.label("—", 12., colors.muted))
@@ -672,7 +678,7 @@ impl Deck {
                     .when(editor.is_none(), |cell| cell.tooltip(name_tip.tooltip()))
                     .child(
                         row()
-                            .gap(px(6.))
+                            .gap(px(7.))
                             .child(icon)
                             .child(editor.unwrap_or_else(|| {
                                 name.when(focused_selection, |s| s.font_weight(FontWeight::MEDIUM))

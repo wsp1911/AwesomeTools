@@ -590,6 +590,9 @@ folder:
   parent:
     zh-CN: "上一级文件夹"
     en: "Go to parent folder"
+  ancestors:
+    zh-CN: "显示折叠的上级目录"
+    en: "Show hidden parent folders"
 file:
   selected:
     zh-CN: "已选 %{count} 项"
