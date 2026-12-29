@@ -1500,6 +1500,8 @@ impl Deck {
         let pane = &self.panes[p];
         let active = p == self.focused;
         let current = pane.active;
+        // The context menu inherits the tab button's line height. Its 1em default clips descenders.
+        let menu_line_height = window.text_style().line_height;
         let current_bg = if active {
             colors.focused_path
         } else {
@@ -1538,6 +1540,10 @@ impl Deck {
                             .font_family(font.family.clone())
                             .text_size(px(font.at(13.)))
                             .line_height(px(20.) + font.extra_height())
+                            .when(selected && active, |s| {
+                                s.text_color(colors.focus_accent)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
                             .truncate()
                             .child(name.clone()),
                     )
@@ -1563,6 +1569,7 @@ impl Deck {
                 let owner = cx.entity();
                 TabButton::new(("file-tab", t.id))
                     .group("file-tab")
+                    .line_height(menu_line_height)
                     .selected(selected)
                     .accessibility_label(name.clone())
                     .set_position(index + 1, pane.tabs.len())
@@ -1577,10 +1584,6 @@ impl Deck {
                         colors.ink
                     } else {
                         colors.secondary
-                    })
-                    .when(selected && active, |s| {
-                        s.text_color(colors.focus_accent)
-                            .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!selected, |s| s.hover(|s| s.text_color(colors.ink)))
                     .child(content)
