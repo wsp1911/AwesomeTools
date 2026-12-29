@@ -163,16 +163,7 @@ fn breadcrumbs(
     owner: WeakEntity<Deck>,
     window: &Window,
 ) -> Div {
-    let width = |label: &SharedString, weight| {
-        let mut run = window.text_style().to_run(label.len());
-        run.font.family = nav.family.clone();
-        run.font.weight = weight;
-        window
-            .text_system()
-            .shape_line(label.clone(), px(nav.at(12.)), &[run], None)
-            .width
-            .ceil()
-    };
+    let width = |label: &SharedString, weight| nav.label_width(label, 12., weight, window);
     let current = name(folder);
     let current_width = width(&current, FontWeight::MEDIUM);
     let mut parents = folder

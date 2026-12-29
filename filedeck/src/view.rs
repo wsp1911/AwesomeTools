@@ -247,6 +247,23 @@ pub(crate) fn text(value: impl Into<SharedString>, n: f32, color: Hsla) -> Div {
         .child(value.into())
 }
 impl TextFont {
+    fn label_width(
+        &self,
+        label: &SharedString,
+        base: f32,
+        weight: FontWeight,
+        window: &Window,
+    ) -> Pixels {
+        let mut run = window.text_style().to_run(label.len());
+        run.font.family = self.family.clone();
+        run.font.weight = weight;
+        window
+            .text_system()
+            .layout_line(label, px(self.at(base)), &[run], None)
+            .width
+            .ceil()
+    }
+
     pub(crate) fn label(&self, value: impl Into<SharedString>, base: f32, color: Hsla) -> Div {
         text(value, base, color)
             .font_family(self.family.clone())
@@ -1477,7 +1494,7 @@ impl Deck {
             )
     }
 
-    fn tab_strip(&self, p: usize, cx: &Context<Self>) -> Div {
+    fn tab_strip(&self, p: usize, window: &Window, cx: &Context<Self>) -> Div {
         let colors = self.palette;
         let font = &self.fonts.navigation;
         let pane = &self.panes[p];
@@ -1498,7 +1515,10 @@ impl Deck {
             .track_scroll(&pane.tab_scroll)
             .children(pane.tabs.iter().enumerate().map(|(index, t)| {
                 let selected = index == current;
-                let name = t.location.label();
+                let name: SharedString = t.location.label().into();
+                // Reserve the wider setting so changing focus leaves adjacent tabs in place.
+                let width = |weight| font.label_width(&name, 13., weight, window);
+                let label_width = width(FontWeight::NORMAL).max(width(FontWeight::SEMIBOLD));
                 let content = row()
                     .relative()
                     .h_full()
@@ -1513,6 +1533,7 @@ impl Deck {
                     })
                     .child(
                         div()
+                            .w(label_width)
                             .min_w_0()
                             .font_family(font.family.clone())
                             .text_size(px(font.at(13.)))
@@ -1572,7 +1593,7 @@ impl Deck {
                             DraggedTab {
                                 pane: p,
                                 id: t.id,
-                                name: name.into(),
+                                name,
                                 colors,
                             },
                             |drag, _, _, cx| cx.new(|_| drag.clone()),
@@ -1707,7 +1728,7 @@ impl Deck {
         .into_any_element()
     }
 
-    fn pane(&self, p: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn pane(&self, p: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let tab = self.panes[p].tab();
         let pane = column()
@@ -1732,7 +1753,7 @@ impl Deck {
                     cx.notify();
                 }),
             )
-            .child(self.tab_strip(p, cx))
+            .child(self.tab_strip(p, window, cx))
             .child(
                 row()
                     .h(px(34.) + self.fonts.navigation.extra_height())
@@ -1938,14 +1959,15 @@ impl Deck {
     }
 
     fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pair = |p, cx: &Context<Self>| [p, p + 1].map(|i| self.pane(i, cx).into_any_element());
+        let pair = |p| [p, p + 1].map(|i| self.pane(i, window, cx).into_any_element());
         match self.layout {
-            Layout::Single => self.pane(0, cx).into_any_element(),
-            Layout::Side => self.split("side", Axis::Horizontal, pair(0, cx), window, cx),
-            Layout::Stack => self.split("stack", Axis::Vertical, pair(0, cx), window, cx),
+            Layout::Single => self.pane(0, window, cx).into_any_element(),
+            Layout::Side => self.split("side", Axis::Horizontal, pair(0), window, cx),
+            Layout::Stack => self.split("stack", Axis::Vertical, pair(0), window, cx),
             Layout::Quad => {
-                let upper = self.split("upper", Axis::Horizontal, pair(0, cx), window, cx);
-                let lower = self.split("lower", Axis::Horizontal, pair(2, cx), window, cx);
+                let [upper, lower] = [pair(0), pair(2)];
+                let upper = self.split("upper", Axis::Horizontal, upper, window, cx);
+                let lower = self.split("lower", Axis::Horizontal, lower, window, cx);
                 self.split("quad", Axis::Vertical, [upper, lower], window, cx)
             }
         }
