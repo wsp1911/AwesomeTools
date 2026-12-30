@@ -3,7 +3,7 @@ use super::*;
 impl Deck {
     pub(super) fn file_gestures(
         &self,
-        p: usize,
+        p: PaneIndex,
         tab: &Tab,
         layout: FileLayout,
         cx: &Context<Self>,
@@ -37,9 +37,9 @@ impl Deck {
                 let moving = owner.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture()
-                        && moving.upgrade().is_some_and(|deck| {
-                            deck.read(cx).workspace.panes[p].tab().marquee.is_some()
-                        })
+                        && moving
+                            .upgrade()
+                            .is_some_and(|deck| deck.read(cx).workspace[p].tab().marquee.is_some())
                     {
                         let _ = moving.update(cx, |deck, cx| {
                             if event.dragging() {
@@ -71,7 +71,7 @@ impl Deck {
                 if y != scroll.offset().y {
                     window.on_next_frame(move |window, cx| {
                         let _ = owner.update(cx, |deck, cx| {
-                            let tab = deck.workspace.panes[p].tab();
+                            let tab = deck.workspace[p].tab();
                             if tab.id == id && tab.marquee.is_some() && window.is_window_active() {
                                 let mouse = window.mouse_position();
                                 scroll.set_offset(point(px(0.), edge_scroll(&scroll, mouse.y)));

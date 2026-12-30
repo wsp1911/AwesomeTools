@@ -8,16 +8,18 @@ pub(crate) struct PathMenu<'a> {
 
 impl PathMenu<'_> {
     pub(crate) fn copy_path(&self) -> PopupMenuItem {
-        self.item(t!("menu.copy_path"), IconName::Route, |d, path, _, cx| {
-            d.copy_path(&path, cx)
-        })
+        self.item(
+            t!("menu.copy_path"),
+            IconName::Route,
+            |deck, path, _, cx| deck.copy_path(&path, cx),
+        )
     }
 
     fn properties(&self) -> PopupMenuItem {
         self.item(t!("menu.properties"), IconName::Info, Deck::show_properties)
     }
 
-    fn search(&self, pane: usize) -> PopupMenuItem {
+    fn search(&self, pane: PaneIndex) -> PopupMenuItem {
         self.item(
             t!("search.folder"),
             IconName::FolderSearch,
@@ -31,14 +33,14 @@ impl PathMenu<'_> {
         self.item(
             t!("menu.open_in_terminal"),
             IconName::SquareTerminal,
-            |d, path, _, cx| d.open_in_terminal(path, cx),
+            |deck, path, _, cx| deck.open_in_terminal(path, cx),
         )
     }
 
     fn open_menu(
         &self,
         menu: PopupMenu,
-        p: usize,
+        pane_index: PaneIndex,
         dir: bool,
         window: &mut Window,
         cx: &mut App,
@@ -48,19 +50,20 @@ impl PathMenu<'_> {
         } else {
             IconName::ExternalLink
         };
-        menu.item(self.item(t!("menu.open"), icon, move |d, path, _, cx| {
-            d.activate(p, path, dir, cx)
+        menu.item(self.item(t!("menu.open"), icon, move |deck, path, _, cx| {
+            deck.activate(pane_index, path, dir, cx)
         }))
         .when(dir, |menu| {
             menu.item(self.item(
                 t!("menu.open_new_tab"),
                 IconName::CopyPlus,
-                move |deck, path, _, cx| deck.open_tab(p, path, None, cx),
+                move |deck, path, _, cx| deck.open_tab(pane_index, path, None, cx),
             ))
         })
         .item(self.open_with_menu(dir, window, cx))
         .when(dir, |menu| {
-            menu.item(self.search(p)).item(self.open_in_terminal())
+            menu.item(self.search(pane_index))
+                .item(self.open_in_terminal())
         })
         .separator()
     }
@@ -68,7 +71,7 @@ impl PathMenu<'_> {
     fn entry_menu(
         &self,
         mut menu: PopupMenu,
-        p: usize,
+        pane_index: PaneIndex,
         dir: bool,
         paths: Rc<Vec<PathBuf>>,
         can_extract: bool,
@@ -111,20 +114,20 @@ impl PathMenu<'_> {
             (t!("menu.cut"), IconName::Scissors, ClipboardAction::Cut),
         ] {
             let paths = paths.clone();
-            menu = menu.item(self.item(label, icon, move |d, _, _, cx| {
-                d.put_files(&paths, action, cx)
+            menu = menu.item(self.item(label, icon, move |deck, _, _, cx| {
+                deck.put_files(&paths, action, cx)
             }));
         }
         menu.when(single, |menu| {
             menu.item(self.copy_path()).item(self.item(
                 t!("menu.rename"),
                 IconName::TextCursorInput,
-                move |d, path, w, cx| d.rename_entry(p, path, w, cx),
+                move |deck, path, w, cx| deck.rename_entry(pane_index, path, w, cx),
             ))
         })
         .item(
-            self.item(t!("menu.delete"), IconName::Trash, move |d, _, w, cx| {
-                d.confirm_delete(paths.to_vec(), w, cx)
+            self.item(t!("menu.delete"), IconName::Trash, move |deck, _, w, cx| {
+                deck.confirm_delete(paths.to_vec(), w, cx)
             }),
         )
         .when(single, |menu| {
@@ -133,7 +136,7 @@ impl PathMenu<'_> {
                     menu.item(self.item(
                         t!("menu.paste_current"),
                         IconName::ClipboardPaste,
-                        move |d, _, _, cx| d.paste(p, cx),
+                        move |deck, _, _, cx| deck.paste(pane_index, cx),
                     ))
                 })
                 .item(self.properties())
@@ -158,7 +161,7 @@ impl PathMenu<'_> {
     pub(super) fn for_entry(
         &self,
         menu: PopupMenu,
-        pane: usize,
+        pane: PaneIndex,
         index: usize,
         dir: bool,
         window: &mut Window,
@@ -167,7 +170,7 @@ impl PathMenu<'_> {
         let Some(deck) = self.owner.upgrade() else {
             return menu;
         };
-        let tab = deck.read(cx).workspace.panes[pane].tab();
+        let tab = deck.read(cx).workspace[pane].tab();
         let tagged = matches!(tab.location, Location::Tag(_));
         let path = self.path;
         let (paths, can_extract) = if tab.selected.contains(index) {
@@ -186,9 +189,9 @@ impl PathMenu<'_> {
             menu.item(self.item(
                 t!("tags.reveal"),
                 IconName::FolderOpen,
-                move |d, path, _, cx| {
+                move |deck, path, _, cx| {
                     if let Some(parent) = path.parent() {
-                        d.open_tab(pane, parent.to_owned(), path.file_name(), cx);
+                        deck.open_tab(pane, parent.to_owned(), path.file_name(), cx);
                     }
                 },
             ))
@@ -200,7 +203,7 @@ impl PathMenu<'_> {
 }
 
 impl Deck {
-    pub(super) fn refresh_item(owner: &Entity<Self>, tab_id: usize) -> PopupMenuItem {
+    pub(super) fn refresh_item(owner: &Entity<Self>, tab_id: TabId) -> PopupMenuItem {
         let owner = owner.downgrade();
         PopupMenuItem::new(t!("menu.refresh"))
             .icon(kit_icon("refresh-cw"))
@@ -211,13 +214,13 @@ impl Deck {
 
     pub(super) fn tab_menu(
         owner: &Entity<Self>,
-        p: usize,
+        pane_index: PaneIndex,
         index: usize,
         mut menu: PopupMenu,
         window: &mut Window,
         cx: &mut App,
     ) -> PopupMenu {
-        let pane = &owner.read(cx).workspace.panes[p];
+        let pane = &owner.read(cx).workspace[pane_index];
         let Some(tab) = pane.tabs.get(index) else {
             return menu;
         };
@@ -228,7 +231,7 @@ impl Deck {
             PopupMenuItem::new(t!("tabs.duplicate"))
                 .icon(IconName::CopyPlus)
                 .on_click(move |_, _, cx| {
-                    deck.update(cx, |deck, cx| deck.duplicate_tab(p, id, cx));
+                    deck.update(cx, |deck, cx| deck.duplicate_tab(pane_index, id, cx));
                 }),
         );
         for (name, icon, scope, enabled) in [
@@ -258,27 +261,29 @@ impl Deck {
                     .disabled(!enabled)
                     .on_click(move |_, _, cx| {
                         owner.update(cx, |deck, cx| {
-                            if let Some(index) = deck.workspace.panes[p]
+                            if let Some(index) = deck.workspace[pane_index]
                                 .tabs
                                 .iter()
                                 .position(|tab| tab.id == id)
                             {
-                                deck.close_tabs(p, index, scope, cx);
+                                deck.close_tabs(pane_index, index, scope, cx);
                             }
                         });
                     }),
             );
         }
         match tab.location.folder().map(Path::to_owned) {
-            Some(path) => Self::folder_menu(owner, p, id, &path, menu.separator(), window, cx),
+            Some(path) => {
+                Self::folder_menu(owner, pane_index, id, &path, menu.separator(), window, cx)
+            }
             None => menu,
         }
     }
 
     pub(super) fn folder_menu(
         owner: &Entity<Self>,
-        p: usize,
-        tab_id: usize,
+        pane_index: PaneIndex,
+        tab_id: TabId,
         path: &Path,
         menu: PopupMenu,
         window: &mut Window,
@@ -289,36 +294,38 @@ impl Deck {
             path,
         };
         menu.item(target.open_with_menu(true, window, cx))
-            .item(target.search(p))
+            .item(target.search(pane_index))
             .item(target.open_in_terminal())
-            .item(
-                target.item(t!("menu.copy_folder"), IconName::Copy, |d, path, _, cx| {
-                    d.put_files(&[path], ClipboardAction::Copy, cx)
-                }),
-            )
+            .item(target.item(
+                t!("menu.copy_folder"),
+                IconName::Copy,
+                |deck, path, _, cx| deck.put_files(&[path], ClipboardAction::Copy, cx),
+            ))
             .item(target.copy_path())
             .item(target.item(
                 t!("menu.paste_here"),
                 IconName::ClipboardPaste,
-                |d, path, _, cx| d.paste_into(path, cx),
+                |deck, path, _, cx| deck.paste_into(path, cx),
             ))
             .separator()
             .item(target.item(
                 t!("menu.new_file"),
                 IconName::FilePlus,
-                move |d, path, w, cx| d.prompt_create(Create::File, path, w, cx),
+                move |deck, path, w, cx| deck.prompt_create(Create::File, path, w, cx),
             ))
             .item(target.item(
                 t!("menu.new_folder"),
                 IconName::FolderPlus,
-                move |d, path, w, cx| d.prompt_create(Create::Folder, path, w, cx),
+                move |deck, path, w, cx| deck.prompt_create(Create::Folder, path, w, cx),
             ))
             .item(
                 target
                     .item(
                         t!("menu.rename_folder"),
                         IconName::FolderPen,
-                        move |d, path, w, cx| d.rename_folder(p, tab_id, path, w, cx),
+                        move |deck, path, w, cx| {
+                            deck.rename_folder(pane_index, tab_id, path, w, cx)
+                        },
                     )
                     .disabled(path.parent().is_none()),
             )

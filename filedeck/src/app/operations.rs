@@ -1,4 +1,4 @@
-use super::{Deck, Load, Tab};
+use super::{Deck, Load, PaneIndex, Tab};
 use crate::{
     archive::{self, Destination, Format},
     files, platform,
@@ -23,6 +23,9 @@ pub enum ClipboardAction {
     Cut,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OperationId(usize);
+
 #[derive(Default)]
 pub(super) struct FileOperations {
     clipboard: FileClipboard,
@@ -42,6 +45,14 @@ struct Cut {
     sequence: Option<u64>,
     remaining: Vec<PathBuf>,
     busy: bool,
+}
+
+impl FileOperations {
+    fn allocate_id(&mut self) -> OperationId {
+        let id = OperationId(self.next_operation_id);
+        self.next_operation_id += 1;
+        id
+    }
 }
 
 impl FileClipboard {
@@ -381,9 +392,9 @@ impl Deck {
         cx.notify();
     }
 
-    pub fn paste(&mut self, p: usize, cx: &mut Context<Self>) {
+    pub fn paste(&mut self, p: PaneIndex, cx: &mut Context<Self>) {
         self.workspace.focused = p;
-        if let Some(path) = self.workspace.panes[p].tab().location.folder() {
+        if let Some(path) = self.workspace[p].tab().location.folder() {
             self.paste_into(path.to_owned(), cx);
         }
     }
@@ -462,12 +473,11 @@ impl Deck {
         cx: &mut Context<Self>,
     ) {
         let handle = self.window;
-        let id = self.operations.next_operation_id;
-        self.operations.next_operation_id += 1;
+        let id = self.operations.allocate_id();
         // Replace this job's progress without dismissing notices from concurrent jobs.
         let notify = move |message: String, cx: &mut AsyncApp| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.push_notification(Notification::from(message).id1::<Changes>(id), cx);
+                window.push_notification(Notification::from(message).id1::<OperationId>(id.0), cx);
             });
         };
         let mut work = cx.background_spawn(async move {
@@ -628,7 +638,7 @@ mod tests {
         assert!(!left.join("folder").exists());
         assert!(right.join("folder/nested").is_dir());
         assert_eq!(changes.moved.len(), 1);
-        let mut tab = Tab::new(1, left.join("folder/nested"));
+        let mut tab = Tab::new(crate::app::TabId(1), left.join("folder/nested"));
         assert!(matches!(changes.reload(&mut tab), Some(Load::Restore)));
         assert_eq!(tab.location.folder().unwrap(), right.join("folder/nested"));
         assert!(matches!(
@@ -709,7 +719,7 @@ mod tests {
         let mut changes = Changes::default();
         changes.moved("work/Z/A".into(), "dest/A".into());
         changes.moved("work/Z".into(), "dest/Z".into());
-        let mut tab = Tab::new(1, "work/Z/A/notes".into());
+        let mut tab = Tab::new(crate::app::TabId(1), "work/Z/A/notes".into());
         let mut saved = PathBuf::from("work/Z/A/notes");
         let mut clipboard = cut_clipboard(&[saved.clone(), "work/Z-other".into()]);
         clipboard.update_cut(&changes);
@@ -727,13 +737,13 @@ mod tests {
     fn nested_deletions_skip_the_entire_removed_tree_but_not_failed_parents() {
         let mut changes = Changes::default();
         changes.deleted.insert("work/Z/middle/A".into());
-        let mut tab = Tab::new(1, "work/Z/middle/A/notes".into());
+        let mut tab = Tab::new(crate::app::TabId(1), "work/Z/middle/A/notes".into());
         assert!(matches!(changes.reload(&mut tab), Some(Load::Read)));
         assert_eq!(tab.location.folder(), Some(Path::new("work/Z/middle")));
 
         changes.deleted.insert("work/Z".into());
         for path in ["work/Z/middle/A/notes", "work/Z/middle/A", "work/Z/middle"] {
-            let mut tab = Tab::new(1, path.into());
+            let mut tab = Tab::new(crate::app::TabId(1), path.into());
             assert!(matches!(changes.reload(&mut tab), Some(Load::Read)));
             assert_eq!(tab.location.folder(), Some(Path::new("work")));
         }
@@ -746,7 +756,7 @@ mod tests {
         let existing = root.path().join("b.txt");
         fs::write(&source, "a").unwrap();
         fs::write(&existing, "b").unwrap();
-        let mut tab = Tab::new(1, root.path().to_owned());
+        let mut tab = Tab::new(crate::app::TabId(1), root.path().to_owned());
         tab.entries = files::list(root.path(), tab.sort).unwrap();
         tab.selected = crate::app::Rows::single(0);
 
@@ -769,8 +779,8 @@ mod tests {
         let mut changes = Changes::default();
         changes.deleted.insert("left/removed".into());
         changes.refresh("left".into());
-        let mut removed = Tab::new(1, "left/removed/sub".into());
-        let mut kept = Tab::new(2, "left/kept".into());
+        let mut removed = Tab::new(crate::app::TabId(1), "left/removed/sub".into());
+        let mut kept = Tab::new(crate::app::TabId(2), "left/kept".into());
         assert!(matches!(changes.reload(&mut removed), Some(Load::Read)));
         assert_eq!(removed.location.folder(), Some(Path::new("left")));
         assert!(changes.reload(&mut kept).is_none());

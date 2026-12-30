@@ -45,12 +45,7 @@ impl Deck {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let colors = self.appearance.palette;
-        let active = colors.modern
-            && self.workspace.panes[self.workspace.focused]
-                .tab()
-                .location
-                .folder()
-                == Some(&path);
+        let active = colors.modern && self.workspace.focused_tab().location.folder() == Some(&path);
         row()
             .id(id)
             .h(self.sidebar_row_height())
@@ -143,13 +138,7 @@ impl Deck {
             };
             actions = actions.child(
                 group_button("pin", label)
-                    .disabled(
-                        self.workspace.panes[self.workspace.focused]
-                            .tab()
-                            .location
-                            .folder()
-                            .is_none(),
-                    )
+                    .disabled(self.workspace.focused_tab().location.folder().is_none())
                     .ghost()
                     .on_click(cx.listener(move |deck, _, _, cx| deck.pin(group, cx))),
             );
@@ -506,13 +495,7 @@ impl Deck {
         }
         side = side.child(
             group_button("group", t!("sidebar.new_group"))
-                .disabled(
-                    self.workspace.panes[self.workspace.focused]
-                        .tab()
-                        .location
-                        .folder()
-                        .is_none(),
-                )
+                .disabled(self.workspace.focused_tab().location.folder().is_none())
                 .outline()
                 .invisible()
                 .group_hover("sidebar-content", |s| s.visible())
@@ -520,11 +503,7 @@ impl Deck {
                 .w_full()
                 .h(self.sidebar_row_height())
                 .on_click(cx.listener(|d, _, w, cx| {
-                    if let Some(path) = d.workspace.panes[d.workspace.focused]
-                        .tab()
-                        .location
-                        .folder()
-                    {
+                    if let Some(path) = d.workspace.focused_tab().location.folder() {
                         d.prompt_create(Create::Group, path.to_owned(), w, cx);
                     }
                 })),

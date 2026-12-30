@@ -1,4 +1,4 @@
-use super::{Deck, FileView, Layout, Location, Pane, PreviewState, Selection, Tab};
+use super::{Deck, FileView, Layout, Location, Pane, PreviewState, Selection, Tab, TabId};
 use crate::{config, files::Sort};
 use gpui_kit::{Context, Pixels, ScrollHandle, Size, Window, component::WindowExt, px};
 use rust_i18n::t;
@@ -161,7 +161,7 @@ impl Session {
         Self {
             window_size: deck.session.window_size,
             layout: deck.workspace.layout,
-            focused: deck.workspace.focused,
+            focused: deck.workspace.focused.0,
             sidebar_width: deck.sidebar.width,
             splits: deck.workspace.splits.clone(),
             folder_views: deck.workspace.folder_views.clone(),
@@ -179,7 +179,7 @@ impl Session {
         cwd: PathBuf,
         start: Option<(PathBuf, Option<OsString>)>,
         new_tab: &Path,
-    ) -> (Vec<Pane>, usize, Option<OsString>) {
+    ) -> (Vec<Pane>, TabId, Option<OsString>) {
         self.panes.truncate(Layout::Quad.count());
         self.panes.resize_with(
             self.panes.len().max(self.layout.count()),
@@ -188,10 +188,10 @@ impl Session {
         self.focused = self.focused.min(self.layout.count() - 1);
         self.sidebar_width = self.sidebar_width.max(MIN_SIDEBAR_WIDTH);
         self.splits.retain(|_, ratio| *ratio > 0. && *ratio < 1.);
-        let mut next_id = 0;
+        let mut last_tab_id = 0;
         let mut fresh = |location| {
-            next_id += 1;
-            Tab::at(next_id, location)
+            last_tab_id += 1;
+            Tab::at(TabId(last_tab_id), location)
         };
         let mut panes = Vec::new();
         for (p, saved) in self.panes.drain(..).enumerate() {
@@ -266,7 +266,7 @@ impl Session {
         for pane in &panes {
             pane.tab_scroll.scroll_to_item(pane.active);
         }
-        (panes, next_id, reveal)
+        (panes, TabId(last_tab_id), reveal)
     }
 }
 
@@ -411,13 +411,13 @@ mod tests {
         let cwd = dir.path();
         let home = cwd.join("home");
         let mut session: Session = config::read(&cwd.join("layout.json")).unwrap();
-        let (panes, next_id, reveal) = session.restore_panes(cwd.into(), None, &home);
+        let (panes, last_tab_id, reveal) = session.restore_panes(cwd.into(), None, &home);
         assert_eq!(session.layout, Layout::Side);
         assert_eq!(panes.len(), 2);
         assert_eq!(panes[0].tab().location.folder(), Some(cwd));
         assert_eq!(panes[1].tab().location.folder(), Some(home.as_path()));
         assert!(panes.iter().all(|p| p.tab().record_visit));
-        assert_eq!(next_id, 2);
+        assert_eq!(last_tab_id, TabId(2));
         assert_eq!(reveal, None);
     }
 
@@ -472,8 +472,8 @@ mod tests {
         .unwrap();
         config::write(&file, &expected).unwrap();
         let mut session: Session = config::read(&file).unwrap();
-        let (panes, next_id, _) = session.restore_panes(cwd.into(), None, cwd);
-        assert_eq!(next_id, 5);
+        let (panes, last_tab_id, _) = session.restore_panes(cwd.into(), None, cwd);
+        assert_eq!(last_tab_id, TabId(5));
         assert_eq!(panes[0].column_splits, Some([0.4, 0.4, 0.8]));
         assert_eq!(panes[1].column_splits, None);
         assert!(panes[0].preview.expanded);
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn multiple_rows_restore_by_name_with_the_range_anchor_and_lead() {
         let dir = tempfile::tempdir().unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(TabId(1), dir.path().into());
         for name in ["a", "b", "c", "d"] {
             std::fs::write(dir.path().join(name), name).unwrap();
         }
@@ -624,7 +624,7 @@ mod tests {
     fn selection_and_preview_follow_names_after_directory_changes() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
-        let mut tab = Tab::new(1, cwd.into());
+        let mut tab = Tab::new(TabId(1), cwd.into());
         for name in ["b", "c"] {
             std::fs::write(cwd.join(name), "sample").unwrap();
         }

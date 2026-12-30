@@ -5,18 +5,18 @@ use std::path::PathBuf;
 
 impl Deck {
     pub fn open_tag(&mut self, tag: Tag, window: &mut Window, cx: &mut Context<Self>) {
-        let p = self.workspace.focused;
+        let pane_index = self.workspace.focused;
         let location = Location::Tag(tag);
-        let pane = &self.workspace.panes[p];
+        let pane = &self.workspace[pane_index];
         if let Some(index) = pane.tabs.iter().position(|tab| tab.location == location) {
-            self.select_tab(p, index, cx);
-            self.workspace.panes[p].tab_scroll.scroll_to_item(index);
+            self.select_tab(pane_index, index, cx);
+            self.workspace[pane_index].tab_scroll.scroll_to_item(index);
         } else {
-            self.workspace.next_id += 1;
-            let mut tab = Tab::at(self.workspace.next_id, location);
-            tab.view = pane.tab().view;
-            let id = tab.id;
-            self.insert_tab(p, pane.tabs.len(), tab, cx);
+            let (index, view) = (pane.tabs.len(), pane.tab().view);
+            let id = self.workspace.allocate_tab_id();
+            let mut tab = Tab::at(id, location);
+            tab.view = view;
+            self.insert_tab(pane_index, index, tab, cx);
             self.load(id, Load::Read, cx);
         }
         self.focus.focus(window, cx);
@@ -49,8 +49,8 @@ impl Deck {
                 return;
             }
         };
-        for p in 0..self.workspace.layout.count() {
-            let tab = self.workspace.panes[p].tab();
+        for pane_index in self.workspace.layout.indices() {
+            let tab = self.workspace[pane_index].tab();
             if let Location::Tag(tag) = tab.location
                 && !self.sidebar.tags.same_paths(&previous, tag)
             {

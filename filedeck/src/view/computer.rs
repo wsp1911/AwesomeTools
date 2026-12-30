@@ -1,7 +1,7 @@
 use super::*;
 
 impl Deck {
-    pub(super) fn computer_view(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+    pub(super) fn computer_view(&self, p: PaneIndex, tab: &Tab, cx: &Context<Self>) -> Div {
         let colors = self.appearance.palette;
         if self.volumes.is_empty() {
             return column()
@@ -12,9 +12,9 @@ impl Deck {
         }
         let owner = cx.entity();
         let count = self.volumes.len();
-        let list = uniform_list(("computer-drives", tab.id), count, move |range, _, cx| {
+        let list = uniform_list(("computer-drives", tab.id.0), count, move |range, _, cx| {
             owner.update(cx, |deck, cx| {
-                let selected = deck.workspace.panes[p].tab().selected_drive;
+                let selected = deck.workspace[p].tab().selected_drive;
                 deck.volumes
                     .iter()
                     .skip(range.start)

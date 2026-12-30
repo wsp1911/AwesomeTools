@@ -1,4 +1,4 @@
-use super::{Deck, FileView, Location, Rows, Selection, Tab};
+use super::{Deck, FileView, Location, Rows, Selection, Tab, TabId};
 use crate::files::{self, Entry, Sort};
 use gpui_kit::{AppContext, Context, ScrollStrategy};
 use std::{ffi::OsString, io, path::PathBuf};
@@ -232,7 +232,7 @@ impl Scan {
 }
 
 impl Deck {
-    pub(super) fn load(&mut self, id: usize, mode: Load, cx: &mut Context<Self>) {
+    pub(super) fn load(&mut self, id: TabId, mode: Load, cx: &mut Context<Self>) {
         let metrics = self.file_metrics();
         let Some(tab) = self.workspace.tab_by_id(id) else {
             return;
@@ -280,7 +280,8 @@ impl Deck {
                     .workspace
                     .visible()
                     .iter()
-                    .position(|p| p.tab().id == id);
+                    .position(|pane| pane.tab().id == id)
+                    .map(super::PaneIndex);
                 let Some(effects) = deck.workspace.tab_by_id(id).and_then(|tab| {
                     tab.finish_load(revision, result, resolved_view, pane.is_some())
                 }) else {
@@ -333,7 +334,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("target"), "").unwrap();
         for visible in [true, false] {
-            let mut tab = Tab::new(1, dir.path().into());
+            let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
             let scan = start(&mut tab, Load::Reveal("target".into()));
             for _ in 0..100 {
                 assert!(matches!(tab.begin_load(Load::Watch), Start::Queued));
@@ -355,7 +356,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let next = dir.path().join("folder");
         fs::create_dir(&next).unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
         let old = start(&mut tab, Load::Read);
         tab.location = Location::Path(next.clone());
         let current = start(&mut tab, Load::Read);
@@ -378,7 +379,7 @@ mod tests {
         let path = dir.path().join("c");
         fs::write(&path, "text").unwrap();
         fs::write(dir.path().join("b"), "").unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
         let first = start(&mut tab, Load::Reveal("b".into()));
         complete(&mut tab, first, true);
         let scan = start(&mut tab, Load::Watch);
@@ -400,7 +401,7 @@ mod tests {
     fn failed_watch_preserves_selection_for_queued_retry() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("target"), "").unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
         let first = start(&mut tab, Load::Reveal("target".into()));
         complete(&mut tab, first, true);
         let scan = start(&mut tab, Load::Watch);
@@ -425,7 +426,7 @@ mod tests {
     fn sorting_preserves_non_utf8_selection_and_preview() {
         use std::os::unix::ffi::OsStringExt;
         let dir = tempfile::tempdir().unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
         let path = dir.path().join(OsString::from_vec(vec![0xff]));
         let other = dir.path().join("�");
         tab.entries = files::tagged(vec![other, path.clone()], tab.sort);
@@ -448,7 +449,7 @@ mod tests {
     fn sorting_reuses_idle_entries_but_supersedes_an_active_scan() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("b"), "").unwrap();
-        let mut tab = Tab::new(1, dir.path().into());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().into());
         let first = start(&mut tab, Load::Reveal("b".into()));
         complete(&mut tab, first, true);
         fs::write(dir.path().join("a"), "").unwrap();

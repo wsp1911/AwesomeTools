@@ -28,8 +28,7 @@ impl Deck {
     pub(super) fn tag_rows(&self, mut side: Div, cx: &Context<Self>) -> Div {
         let colors = self.appearance.palette;
         for (tag, count) in self.sidebar.tags.used() {
-            let active =
-                self.workspace.panes[self.workspace.focused].tab().location == Location::Tag(tag);
+            let active = self.workspace.focused_tab().location == Location::Tag(tag);
             let owner = cx.weak_entity();
             side = side.child(
                 row()

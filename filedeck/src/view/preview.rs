@@ -59,7 +59,7 @@ impl Deck {
             }
         };
         div()
-            .id(("preview", tab.id))
+            .id(("preview", tab.id.0))
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -75,12 +75,12 @@ impl Deck {
 
     pub(super) fn resize_preview(
         &mut self,
-        p: usize,
+        p: PaneIndex,
         bounds: Bounds<Pixels>,
         mouse: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.workspace.panes[p].preview.resized(
+        let preview = self.workspace[p].preview.resized(
             self.preview_position(p),
             bounds,
             mouse,
@@ -93,7 +93,7 @@ impl Deck {
     fn preview_edge(
         &self,
         id: &'static str,
-        p: usize,
+        p: PaneIndex,
         area: Rc<Cell<Bounds<Pixels>>>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -102,7 +102,7 @@ impl Deck {
         let origin = Rc::new(Cell::new(Point::<Pixels>::default()));
         let measured = origin.clone();
         row()
-            .id((id, p))
+            .id((id, p.0))
             .on_prepaint(move |bounds, _, _| measured.set(bounds.origin))
             .on_mouse_down(
                 MouseButton::Left,
@@ -135,7 +135,7 @@ impl Deck {
     fn preview_summary(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.appearance.palette;
         let summary = row()
-            .id(("preview-name", tab.id))
+            .id(("preview-name", tab.id.0))
             .overflow_hidden()
             .min_w_0()
             .flex_1()
@@ -188,13 +188,13 @@ impl Deck {
 
     pub(super) fn preview(
         &self,
-        p: usize,
+        p: PaneIndex,
         tab: &Tab,
         area: Rc<Cell<Bounds<Pixels>>>,
         cx: &Context<Self>,
     ) -> Div {
         let colors = self.appearance.palette;
-        let preview = self.workspace.panes[p].preview;
+        let preview = self.workspace[p].preview;
         let right = self.preview_position(p) == PreviewPosition::Right;
         let (next, icon, label, arrow) = if right {
             (
@@ -217,17 +217,17 @@ impl Deck {
             .gap(px(4.))
             .child(
                 colors
-                    .tool(("preview-position", p), icon, label.clone())
+                    .tool(("preview-position", p.0), icon, label.clone())
                     .accessibility_label(label)
                     .on_click(cx.listener(move |deck, _, _, cx| {
-                        deck.workspace.panes[p].preview_position =
+                        deck.workspace[p].preview_position =
                             (deck.settings.preview_position != next).then_some(next);
                         cx.notify();
                     })),
             )
             .child(
                 colors
-                    .tool(("preview-close", p), arrow, t!("preview.collapse"))
+                    .tool(("preview-close", p.0), arrow, t!("preview.collapse"))
                     .accessibility_label(t!("preview.collapse"))
                     .on_click(cx.listener(move |deck, _, _, cx| {
                         deck.set_preview(p, PreviewState::default(), cx);

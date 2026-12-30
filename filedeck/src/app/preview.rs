@@ -1,4 +1,4 @@
-use super::{Deck, PreviewPosition, PreviewState};
+use super::{Deck, PaneIndex, PreviewPosition, PreviewState};
 use crate::files::{self, Entry, Preview};
 use gpui_kit::{AppContext, Context, Task};
 
@@ -65,8 +65,8 @@ impl TabPreview {
 }
 
 impl Deck {
-    pub fn preview_after_click(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
-        let tab = self.workspace.panes[p].tab_mut();
+    pub fn preview_after_click(&mut self, pane_index: PaneIndex, i: usize, cx: &mut Context<Self>) {
+        let tab = self.workspace[pane_index].tab_mut();
         if tab.preview.index == Some(i) {
             return;
         }
@@ -77,43 +77,50 @@ impl Deck {
         tab.preview.pending_click = Some(cx.spawn(async move |this, cx| {
             delay.await;
             let _ = this.update(cx, |deck, cx| {
-                if let Some(p) = deck
+                if let Some(pane_index) = deck
                     .workspace
                     .panes
                     .iter()
                     .position(|pane| pane.tab().id == id)
+                    .map(PaneIndex)
                 {
-                    let tab = deck.workspace.panes[p].tab_mut();
+                    let tab = deck.workspace[pane_index].tab_mut();
                     // A watch refresh may have moved the clicked row during the delay.
                     let Some(i) = tab.selected.lead() else { return };
                     tab.preview.select(i);
-                    deck.sync_preview(p, cx);
+                    deck.sync_preview(pane_index, cx);
                     cx.notify();
                 }
             });
         }));
     }
-    pub fn preview_position(&self, p: usize) -> PreviewPosition {
-        self.workspace.panes[p]
+    pub fn preview_position(&self, pane_index: PaneIndex) -> PreviewPosition {
+        self.workspace[pane_index]
             .preview_position
             .unwrap_or(self.settings.preview_position)
     }
 
-    pub fn set_preview(&mut self, p: usize, preview: PreviewState, cx: &mut Context<Self>) {
-        let previous = self.workspace.panes[p].preview;
+    pub fn set_preview(
+        &mut self,
+        pane_index: PaneIndex,
+        preview: PreviewState,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.workspace[pane_index].preview;
         if previous == preview {
             return;
         }
-        self.workspace.panes[p].preview = preview;
+        self.workspace[pane_index].preview = preview;
         if previous.expanded != preview.expanded {
-            self.sync_preview(p, cx);
+            self.sync_preview(pane_index, cx);
         }
         cx.notify();
     }
 
-    pub(super) fn sync_preview(&mut self, p: usize, cx: &mut Context<Self>) {
-        let pane = &mut self.workspace.panes[p];
-        let visible = p < self.workspace.layout.count() && pane.preview.expanded;
+    pub(super) fn sync_preview(&mut self, pane_index: PaneIndex, cx: &mut Context<Self>) {
+        let visible = pane_index.0 < self.workspace.layout.count()
+            && self.workspace[pane_index].preview.expanded;
+        let pane = &mut self.workspace[pane_index];
         let tab = pane.tab_mut();
         if !visible {
             tab.preview.cancel_load();

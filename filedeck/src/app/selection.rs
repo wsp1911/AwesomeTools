@@ -1,4 +1,4 @@
-use super::{Deck, FileLayout, Location, Tab};
+use super::{Deck, FileLayout, Location, PaneIndex, Tab};
 use crate::files::Entry;
 use gpui_kit::{Bounds, Context, Pixels, Point, px};
 use std::{
@@ -164,9 +164,9 @@ impl Tab {
 }
 
 impl Deck {
-    pub fn select(&mut self, p: usize, action: Select, cx: &mut Context<Self>) {
-        self.workspace.focused = p;
-        let tab = self.workspace.panes[p].tab_mut();
+    pub fn select(&mut self, pane_index: PaneIndex, action: Select, cx: &mut Context<Self>) {
+        self.workspace.focused = pane_index;
+        let tab = self.workspace[pane_index].tab_mut();
         if tab.is_loading() {
             return;
         }
@@ -208,13 +208,13 @@ impl Marquee {
 impl Deck {
     pub fn begin_marquee(
         &mut self,
-        p: usize,
+        pane_index: PaneIndex,
         position: Point<Pixels>,
         additive: bool,
         cx: &mut Context<Self>,
     ) {
-        self.workspace.focused = p;
-        let tab = self.workspace.panes[p].tab_mut();
+        self.workspace.focused = pane_index;
+        let tab = self.workspace[pane_index].tab_mut();
         if tab.is_loading() || tab.entries.is_empty() {
             return;
         }
@@ -238,12 +238,12 @@ impl Deck {
 
     pub fn extend_marquee(
         &mut self,
-        p: usize,
+        pane_index: PaneIndex,
         layout: FileLayout,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.workspace.panes[p].tab_mut();
+        let tab = self.workspace[pane_index].tab_mut();
         let Some(drag) = tab.marquee.as_mut() else {
             return;
         };
@@ -265,8 +265,8 @@ impl Deck {
         cx.notify();
     }
 
-    pub fn end_marquee(&mut self, p: usize, cancel: bool, cx: &mut Context<Self>) {
-        let tab = self.workspace.panes[p].tab_mut();
+    pub fn end_marquee(&mut self, pane_index: PaneIndex, cancel: bool, cx: &mut Context<Self>) {
+        let tab = self.workspace[pane_index].tab_mut();
         if let Some(drag) = tab.marquee.take() {
             if cancel {
                 tab.selected = drag.before;

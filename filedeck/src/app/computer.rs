@@ -1,4 +1,4 @@
-use super::Deck;
+use super::{Deck, PaneIndex};
 use gpui_kit::{Context, ScrollStrategy, Task};
 use std::{io, path::PathBuf, ptr::null_mut};
 use windows_sys::Win32::{
@@ -76,12 +76,12 @@ impl Deck {
         }
     }
 
-    pub fn open_drive(&mut self, p: usize, letter: char, cx: &mut Context<Self>) {
+    pub fn open_drive(&mut self, p: PaneIndex, letter: char, cx: &mut Context<Self>) {
         self.navigate(p, PathBuf::from(format!("{letter}:\\")), cx);
     }
 
-    pub fn drive_key(&mut self, p: usize, key: &str, cx: &mut Context<Self>) -> bool {
-        let tab = self.workspace.panes[p].tab_mut();
+    pub fn drive_key(&mut self, p: PaneIndex, key: &str, cx: &mut Context<Self>) -> bool {
+        let tab = self.workspace[p].tab_mut();
         let index = self
             .volumes
             .keys()

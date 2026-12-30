@@ -70,8 +70,9 @@ impl Deck {
     }
 
     pub fn pin(&mut self, group: Option<usize>, cx: &mut Context<Self>) {
-        let Some(path) = self.workspace.panes[self.workspace.focused]
-            .tab()
+        let Some(path) = self
+            .workspace
+            .focused_tab()
             .location
             .folder()
             .map(Path::to_owned)

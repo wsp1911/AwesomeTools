@@ -29,7 +29,7 @@ pub(crate) use settings::SettingsNavigation;
 use crate::{
     app::{
         ClipboardAction, CloseTabs, Create, Deck, EditTarget, FileLayout, FileView, IconSize,
-        InlineEdit, Layout, Location, PreviewState, Select, Tab, ViewMode,
+        InlineEdit, Layout, Location, PaneIndex, PreviewState, Select, Tab, TabId, ViewMode,
         session::MIN_OPEN_PREVIEW,
     },
     config::{PreviewPosition, Toggle},
@@ -109,7 +109,7 @@ impl PreviewState {
     }
 }
 
-struct ResizePreview(usize);
+struct ResizePreview(PaneIndex);
 
 fn drag_preview((icon, color): (&'static str, Hsla), name: SharedString, colors: Palette) -> Div {
     row()
@@ -321,8 +321,7 @@ impl Deck {
                 &self.appearance.fonts.navigation,
             ),
             EditTarget::Entry(_) => {
-                let list =
-                    self.workspace.panes[self.workspace.focused].tab().view.mode == ViewMode::List;
+                let list = self.workspace.focused_tab().view.mode == ViewMode::List;
                 (
                     t!("dialog.rename"),
                     22.,

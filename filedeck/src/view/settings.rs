@@ -269,10 +269,7 @@ impl SettingsDialog {
             ThemeEditor::new(
                 deck.settings.appearance.clone(),
                 deck.appearance.wallpaper.clone(),
-                deck.workspace.panes[deck.workspace.focused]
-                    .tab()
-                    .location
-                    .label(),
+                deck.workspace.focused_tab().location.label(),
                 window,
                 cx,
             )

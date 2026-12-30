@@ -64,7 +64,7 @@ impl Deck {
         cx.observe_window_activation(window, move |deck, window, cx| {
             if !window.is_window_active() {
                 was_inactive = true;
-                for p in 0..deck.workspace.layout.count() {
+                for p in deck.workspace.layout.indices() {
                     deck.end_marquee(p, true, cx);
                 }
             } else if std::mem::take(&mut was_inactive) {
@@ -97,8 +97,8 @@ impl Deck {
     }
 
     fn refresh_visible(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
-        for p in 0..self.workspace.layout.count() {
-            let tab = self.workspace.panes[p].tab();
+        for p in self.workspace.layout.indices() {
+            let tab = self.workspace[p].tab();
             if path.is_none_or(|path| tab.location.folder() == Some(path)) {
                 self.load(tab.id, Load::Watch, cx);
             }

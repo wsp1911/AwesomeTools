@@ -59,6 +59,10 @@ pub enum Layout {
     Quad,
 }
 impl Layout {
+    fn indices(self) -> impl Iterator<Item = PaneIndex> {
+        (0..self.count()).map(PaneIndex)
+    }
+
     pub fn count(self) -> usize {
         match self {
             Self::Single => 1,
@@ -131,8 +135,16 @@ impl Location {
     }
 }
 
+/// A pane is addressed by its fixed slot in the current layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PaneIndex(pub usize);
+
+/// A tab keeps its identity across reorders, moves and asynchronous work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabId(pub usize);
+
 pub struct Tab {
-    pub id: usize,
+    pub id: TabId,
     pub location: Location,
     #[cfg(windows)]
     pub selected_drive: Option<char>,
@@ -153,11 +165,11 @@ pub struct Tab {
 }
 
 impl Tab {
-    fn new(id: usize, path: PathBuf) -> Self {
+    fn new(id: TabId, path: PathBuf) -> Self {
         Self::at(id, Location::Path(path))
     }
 
-    fn at(id: usize, location: Location) -> Self {
+    fn at(id: TabId, location: Location) -> Self {
         Self {
             id,
             location,
@@ -330,11 +342,11 @@ impl Deck {
             notice = t!("notice.tab_path", error = e).into_owned();
             dirs::home_dir().unwrap_or_else(|| cwd.clone())
         });
-        let (panes, next_id, reveal) = session.restore_panes(cwd, start, &new_tab);
+        let (panes, last_tab_id, reveal) = session.restore_panes(cwd, start, &new_tab);
         let mut deck = Self {
             workspace: Workspace::new(
                 panes,
-                next_id,
+                last_tab_id,
                 session.layout,
                 session.focused,
                 session.splits,
@@ -361,16 +373,16 @@ impl Deck {
             deck.track_session(window, cx);
         }
         let mut reveal = reveal;
-        for p in 0..deck.workspace.layout.count() {
+        for p in deck.workspace.layout.indices() {
             let mode = reveal.take().map_or(Load::Restore, Load::Reveal);
-            deck.load(deck.workspace.panes[p].tab().id, mode, cx);
+            deck.load(deck.workspace[p].tab().id, mode, cx);
         }
         if deck.settings.enabled(Toggle::Drives) {
             deck.refresh_drives(cx);
         }
         deck
     }
-    pub fn activate(&mut self, p: usize, path: PathBuf, dir: bool, cx: &mut Context<Self>) {
+    pub fn activate(&mut self, p: PaneIndex, path: PathBuf, dir: bool, cx: &mut Context<Self>) {
         self.workspace.focused = p;
         if dir {
             self.navigate(p, path, cx);

@@ -3,8 +3,8 @@ use gpui_kit::base::{Tab as TabButton, Tabs};
 
 #[derive(Clone)]
 pub(super) struct DraggedTab {
-    pub(super) pane: usize,
-    pub(super) id: usize,
+    pub(super) pane: PaneIndex,
+    pub(super) id: TabId,
     name: SharedString,
     colors: Palette,
 }
@@ -19,11 +19,16 @@ impl Render for DraggedTab {
     }
 }
 impl Deck {
-    pub(super) fn tab_strip(&self, p: usize, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn tab_strip(
+        &self,
+        pane_index: PaneIndex,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let colors = self.appearance.palette;
         let font = &self.appearance.fonts.navigation;
-        let pane = &self.workspace.panes[p];
-        let active = p == self.workspace.focused;
+        let pane = &self.workspace[pane_index];
+        let active = pane_index == self.workspace.focused;
         let current = pane.active;
         // The context menu inherits the tab button's line height. Its 1em default clips descenders.
         let menu_line_height = window.text_style().line_height;
@@ -35,15 +40,15 @@ impl Deck {
         };
         let top_right = self.workspace.layout.columns() - 1;
         let strip = row()
-            .id(("tab-scroll", p))
+            .id(("tab-scroll", pane_index.0))
             .h_full()
             .gap(px(4.))
             .overflow_x_scroll()
             .lock_scroll_axis()
             .track_scroll(&pane.tab_scroll)
-            .children(pane.tabs.iter().enumerate().map(|(index, t)| {
+            .children(pane.tabs.iter().enumerate().map(|(index, tab)| {
                 let selected = index == current;
-                let name: SharedString = t.location.label().into();
+                let name: SharedString = tab.location.label().into();
                 // Reserve the wider setting so changing focus leaves adjacent tabs in place.
                 let width = |weight| font.label_width(&name, 13., weight, window);
                 let label_width = width(FontWeight::NORMAL).max(width(FontWeight::SEMIBOLD));
@@ -54,7 +59,7 @@ impl Deck {
                     .pr(px(if pane.tabs.len() > 1 { 23. } else { 16. }))
                     .min_w_0()
                     .gap(px(8.))
-                    .child(match t.location {
+                    .child(match tab.location {
                         Location::Computer => glyph("monitor", 14., colors.accent),
                         Location::Tag(tag) => glyph("tag", 14., tag.color()),
                         Location::Path(_) => glyph("folder", 14., colors.folder),
@@ -74,12 +79,12 @@ impl Deck {
                             .child(name.clone()),
                     )
                     .when(pane.tabs.len() > 1, |row| {
-                        let close = small_tool(("close-tab", t.id), "x", t!("tabs.close"))
+                        let close = small_tool(("close-tab", tab.id.0), "x", t!("tabs.close"))
                             .tab_stop(false)
                             .accessibility_label(t!("tabs.close_named", name = name))
                             .on_click(cx.listener(move |deck, _, _, cx| {
                                 cx.stop_propagation();
-                                deck.close_tabs(p, index, CloseTabs::One, cx);
+                                deck.close_tabs(pane_index, index, CloseTabs::One, cx);
                             }));
                         row.child(
                             div()
@@ -94,7 +99,7 @@ impl Deck {
                         )
                     });
                 let owner = cx.entity();
-                TabButton::new(("file-tab", t.id))
+                TabButton::new(("file-tab", tab.id.0))
                     .group("file-tab")
                     .line_height(menu_line_height)
                     .selected(selected)
@@ -123,15 +128,15 @@ impl Deck {
                         })
                     })
                     .child(content)
-                    .on_click(cx.listener(move |d, _, _, cx| {
-                        d.workspace.panes[p].tab_scroll.scroll_to_item(index);
-                        d.select_tab(p, index, cx);
+                    .on_click(cx.listener(move |deck, _, _, cx| {
+                        deck.workspace[pane_index].tab_scroll.scroll_to_item(index);
+                        deck.select_tab(pane_index, index, cx);
                     }))
-                    .when(self.workspace.layout.count() > 1, |tab| {
-                        tab.on_drag(
+                    .when(self.workspace.layout.count() > 1, |button| {
+                        button.on_drag(
                             DraggedTab {
-                                pane: p,
-                                id: t.id,
+                                pane: pane_index,
+                                id: tab.id,
                                 name,
                                 colors,
                             },
@@ -139,10 +144,10 @@ impl Deck {
                         )
                     })
                     .context_menu(move |menu, window, cx| {
-                        Self::tab_menu(&owner, p, index, menu, window, cx)
+                        Self::tab_menu(&owner, pane_index, index, menu, window, cx)
                     })
             }));
-        let tabs = Tabs::new(("tabs", p))
+        let tabs = Tabs::new(("tabs", pane_index.0))
             .relative()
             .when(!colors.modern, |s| s.self_end())
             .min_w_0()
@@ -151,8 +156,8 @@ impl Deck {
             .child(strip)
             .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
         let plus = colors
-            .tool(("new-tab", p), "plus", t!("tabs.new"))
-            .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
+            .tool(("new-tab", pane_index.0), "plus", t!("tabs.new"))
+            .on_click(cx.listener(move |deck, _, _, cx| deck.new_tab(pane_index, cx)));
         row()
             .h(colors.tab_height())
             .flex_shrink_0()
@@ -166,9 +171,9 @@ impl Deck {
             .child(tabs)
             .child(div().flex_shrink_0().px(px(2.)).child(plus))
             .when(
-                cfg!(any(target_os = "macos", windows)) && p <= top_right,
+                cfg!(any(target_os = "macos", windows)) && pane_index.0 <= top_right,
                 |row| {
-                    let controls = cfg!(windows) && p == top_right;
+                    let controls = cfg!(windows) && pane_index.0 == top_right;
                     row.child(
                         div()
                             .flex_1()

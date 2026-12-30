@@ -59,7 +59,7 @@ fn resized_splits(widths: [Pixels; 4], divider: usize, delta: Pixels) -> [f32; 3
 }
 
 struct ResizeColumn {
-    pane: usize,
+    pane: PaneIndex,
     divider: usize,
     cells: Rc<[Cell<Bounds<Pixels>>; 4]>,
 }
@@ -132,7 +132,7 @@ fn sort_columns() -> [(Column, SharedString); 4] {
 }
 
 impl Deck {
-    fn view_toggle(&self, p: usize, button: Button, selected: bool, cx: &App) -> Button {
+    fn view_toggle(&self, p: PaneIndex, button: Button, selected: bool, cx: &App) -> Button {
         let colors = self.appearance.palette;
         let (foreground, background) = if self.workspace.focused == p {
             (colors.focus_accent, colors.selection)
@@ -151,15 +151,15 @@ impl Deck {
             })
     }
 
-    pub(super) fn view_buttons(&self, p: usize, view: FileView, cx: &Context<Self>) -> Div {
+    pub(super) fn view_buttons(&self, p: PaneIndex, view: FileView, cx: &Context<Self>) -> Div {
         let owner = cx.entity();
         let switcher = self
             .appearance
             .palette
-            .tool(("view-mode", p), view.mode.icon(), t!("view.title"))
+            .tool(("view-mode", p.0), view.mode.icon(), t!("view.title"))
             .accessibility_label(view.mode.label())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let view = owner.read(cx).workspace.panes[p].tab().view;
+                let view = owner.read(cx).workspace[p].tab().view;
                 let mut menu = menu.min_w(px(144.)).check_side(Side::Right);
                 for mode in [ViewMode::Icons, ViewMode::List, ViewMode::Compact] {
                     menu = menu.item(
@@ -169,7 +169,7 @@ impl Deck {
                 }
                 menu
             });
-        let expanded = self.workspace.panes[p].preview.expanded;
+        let expanded = self.workspace[p].preview.expanded;
         let label = if expanded {
             t!("preview.collapse")
         } else {
@@ -178,7 +178,7 @@ impl Deck {
         let preview = self
             .appearance
             .palette
-            .tool(("toggle-preview", p), "eye", label.clone())
+            .tool(("toggle-preview", p.0), "eye", label.clone())
             .accessibility_label(label)
             .toggled(expanded)
             .when(self.appearance.palette.modern && expanded, |b| {
@@ -209,12 +209,12 @@ impl Deck {
 
     fn view_choice(
         owner: &Entity<Self>,
-        p: usize,
+        p: PaneIndex,
         label: SharedString,
         next: FileView,
         cx: &App,
     ) -> PopupMenuItem {
-        let checked = owner.read(cx).workspace.panes[p].tab().view == next;
+        let checked = owner.read(cx).workspace[p].tab().view == next;
         let owner = owner.downgrade();
         PopupMenuItem::new(label)
             .checked(checked)
@@ -228,12 +228,12 @@ impl Deck {
 
     pub(super) fn view_menu(
         owner: &Entity<Self>,
-        p: usize,
+        p: PaneIndex,
         mut menu: PopupMenu,
         include_list: bool,
         cx: &App,
     ) -> PopupMenu {
-        let view = owner.read(cx).workspace.panes[p].tab().view;
+        let view = owner.read(cx).workspace[p].tab().view;
         if include_list {
             for mode in [ViewMode::List, ViewMode::Compact] {
                 menu = menu.item(Self::view_choice(
@@ -264,14 +264,14 @@ impl Deck {
             ));
         }
         if include_list
-            && owner.read(cx).workspace.panes[p]
+            && owner.read(cx).workspace[p]
                 .tab()
                 .location
                 .folder()
                 .is_some()
         {
             let deck = owner.read(cx);
-            let remembered = deck.workspace.panes[p]
+            let remembered = deck.workspace[p]
                 .tab()
                 .location
                 .folder()
@@ -291,7 +291,7 @@ impl Deck {
         menu
     }
 
-    fn icon_header(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+    fn icon_header(&self, p: PaneIndex, tab: &Tab, cx: &Context<Self>) -> Div {
         let owner = cx.entity();
         let sort = tab.sort;
         let view = tab.view;
@@ -318,7 +318,7 @@ impl Deck {
                             .checked(col == sort.column)
                             .on_click(move |_, window, cx| {
                                 let _ = owner.update(cx, |deck, cx| {
-                                    if deck.workspace.panes[p].tab().sort.column != col {
+                                    if deck.workspace[p].tab().sort.column != col {
                                         deck.sort(p, col, cx);
                                     }
                                     deck.focus.focus(window, cx);
@@ -410,20 +410,25 @@ impl Deck {
         bar
     }
 
-    fn set_column_splits(&mut self, p: usize, splits: Option<[f32; 3]>, cx: &mut Context<Self>) {
-        if self.workspace.panes[p].column_splits != splits {
-            self.workspace.panes[p].column_splits = splits;
+    fn set_column_splits(
+        &mut self,
+        p: PaneIndex,
+        splits: Option<[f32; 3]>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace[p].column_splits != splits {
+            self.workspace[p].column_splits = splits;
             cx.notify();
         }
     }
 
-    fn cell(&self, p: usize, col: Column) -> Div {
+    fn cell(&self, p: PaneIndex, col: Column) -> Div {
         let index = col as usize;
         let base = div()
             .min_w(COLUMN_MIN[index])
             .overflow_hidden()
             .when(col == Column::Size, |s| s.text_right());
-        if let Some([a, b, c]) = self.workspace.panes[p].column_splits {
+        if let Some([a, b, c]) = self.workspace[p].column_splits {
             let share = [a, b - a, c - b, 1. - c][index];
             return base.flex_basis(COLUMN_MIN[index]).flex_grow(share);
         }
@@ -433,7 +438,7 @@ impl Deck {
             // Leave room for the age badge and a timestamp including the year.
             Column::Modified => {
                 let side_preview = self.preview_position(p) == PreviewPosition::Right
-                    && self.workspace.panes[p].preview.expanded;
+                    && self.workspace[p].preview.expanded;
                 base.w(px(150.) + self.appearance.fonts.files.extra_height() * 8.)
                     .max_w(relative(if side_preview { 0.32 } else { 0.44 }))
             }
@@ -441,7 +446,7 @@ impl Deck {
         }
     }
 
-    pub(super) fn file_headers(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
+    pub(super) fn file_headers(&self, p: PaneIndex, tab: &Tab, cx: &Context<Self>) -> Div {
         if tab.view.mode != ViewMode::List {
             return self.icon_header(p, tab, cx);
         }
@@ -630,7 +635,7 @@ impl Deck {
 
     pub(super) fn list_item(
         &self,
-        p: usize,
+        p: PaneIndex,
         e: &Entry,
         selected: bool,
         icon: AnyElement,
@@ -709,7 +714,7 @@ impl Deck {
         };
         row()
             .w_full()
-            .h(self.workspace.panes[p].tab().metrics.list)
+            .h(self.workspace[p].tab().metrics.list)
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)

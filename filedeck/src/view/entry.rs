@@ -12,9 +12,15 @@ impl DraggedFiles {
         self.0.get().map_or(&[], Vec::as_slice)
     }
 
-    fn start(&self, deck: &Deck, pane: usize, index: usize, offset: Point<Pixels>) -> EntryPreview {
+    fn start(
+        &self,
+        deck: &Deck,
+        pane: PaneIndex,
+        index: usize,
+        offset: Point<Pixels>,
+    ) -> EntryPreview {
         let colors = deck.appearance.palette;
-        let tab = deck.workspace.panes[pane].tab();
+        let tab = deck.workspace[pane].tab();
         let paths = self.0.get_or_init(|| {
             if tab.selected.contains(index) {
                 tab.selected_paths()
@@ -74,40 +80,42 @@ impl Deck {
 
     fn item(
         &self,
-        p: usize,
-        i: usize,
+        pane_index: PaneIndex,
+        entry_index: usize,
         tab: &Tab,
         layout: FileLayout,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let e = &tab.entries[i];
-        let selected = tab.selected.contains(i);
+        let entry = &tab.entries[entry_index];
+        let selected = tab.selected.contains(entry_index);
         let colors = self.appearance.palette;
-        let artwork = self.file_image(tab, i, tab.view, window.scale_factor(), cx);
-        let path = e.path.clone();
-        let dir = e.dir;
+        let artwork = self.file_image(tab, entry_index, tab.view, window.scale_factor(), cx);
+        let path = entry.path.clone();
+        let dir = entry.dir;
         let editor = self.editor.as_ref().filter(|editor| {
             editor.tab_id == tab.id
                 && matches!(&editor.target, EditTarget::Entry(target) if target == &path)
         });
         let field = editor.map(|editor| self.edit_field(editor, cx));
         let item = match tab.view.mode {
-            ViewMode::Compact => self.compact_item(i, e, artwork, field, tab.metrics.compact),
+            ViewMode::Compact => {
+                self.compact_item(entry_index, entry, artwork, field, tab.metrics.compact)
+            }
             ViewMode::List => self
-                .list_item(p, e, selected, artwork, field)
-                .id(("entry", i)),
-            ViewMode::Icons => self.icon_item(i, tab, layout, artwork, field, window),
+                .list_item(pane_index, entry, selected, artwork, field)
+                .id(("entry", entry_index)),
+            ViewMode::Icons => self.icon_item(entry_index, tab, layout, artwork, field, window),
         };
         let tagged = matches!(tab.location, Location::Tag(_));
         let item = if tagged {
             column()
-                .id(("tag-result", i))
+                .id(("tag-result", entry_index))
                 .w_full()
                 .h(layout.item_height())
                 .justify_center()
                 .child(item)
-                .child(self.tag_origin(i, e, tab))
+                .child(self.tag_origin(entry_index, entry, tab))
         } else {
             item
         };
@@ -116,21 +124,21 @@ impl Deck {
             .font_family(self.appearance.fonts.files.family.clone())
             .when(colors.modern && !list, |s| s.rounded(CONTROL_RADIUS))
             .when(selected && !list, |s| {
-                highlight_selection(s, colors, self.workspace.focused == p)
+                highlight_selection(s, colors, self.workspace.focused == pane_index)
             });
         // Text selection in the editor must not drag or open the underlying file.
         if editor.is_some() {
             return item.into_any_element();
         }
         let item = item.when(!selected && !list, |s| s.hover(|s| s.bg(colors.strip)));
-        self.bind_entry_events(item, p, i, path, dir, cx)
+        self.bind_entry_events(item, pane_index, entry_index, path, dir, cx)
     }
 
     fn bind_entry_events(
         &self,
         item: Stateful<Div>,
-        p: usize,
-        i: usize,
+        pane_index: PaneIndex,
+        entry_index: usize,
         path: PathBuf,
         dir: bool,
         cx: &Context<Self>,
@@ -139,34 +147,37 @@ impl Deck {
         let deck = cx.entity();
         let colors = self.appearance.palette;
         item.on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
-            cx.new(|cx| drag.start(deck.read(cx), p, i, offset))
+            cx.new(|cx| drag.start(deck.read(cx), pane_index, entry_index, offset))
         })
         .when(dir, |row| {
             self.file_drop_target(row, &path, colors.accent.opacity(0.25), cx)
         })
-        .on_any_mouse_down(cx.listener(move |d, event: &MouseDownEvent, w, cx| {
+        .on_any_mouse_down(cx.listener(move |deck, event: &MouseDownEvent, w, cx| {
             let additive = event.modifiers.secondary(cx);
             let action = match event.button {
-                MouseButton::Right => Select::Press(i),
+                MouseButton::Right => Select::Press(entry_index),
                 MouseButton::Left => {
                     // Keep the list background from clearing a row selection.
                     cx.stop_propagation();
                     if event.modifiers.shift {
-                        Select::Range { end: i, additive }
+                        Select::Range {
+                            end: entry_index,
+                            additive,
+                        }
                     } else if additive {
-                        Select::Toggle(i)
+                        Select::Toggle(entry_index)
                     } else {
-                        Select::Press(i)
+                        Select::Press(entry_index)
                     }
                 }
                 _ => return,
             };
-            d.focus.focus(w, cx);
-            d.select(p, action, cx);
+            deck.focus.focus(w, cx);
+            deck.select(pane_index, action, cx);
         }))
         .on_click(cx.listener({
             let path = path.clone();
-            move |d, event: &ClickEvent, _, cx| {
+            move |deck, event: &ClickEvent, _, cx| {
                 let ClickEvent::Mouse(click) = event else {
                     return;
                 };
@@ -174,10 +185,10 @@ impl Deck {
                     return;
                 }
                 // A drag consumes the press, so only a completed click collapses a group.
-                d.select(p, Select::Only(i), cx);
+                deck.select(pane_index, Select::Only(entry_index), cx);
                 match event.click_count() {
-                    1 => d.preview_after_click(p, i, cx),
-                    2 => d.activate(p, path.clone(), dir, cx),
+                    1 => deck.preview_after_click(pane_index, entry_index, cx),
+                    2 => deck.activate(pane_index, path.clone(), dir, cx),
                     _ => {}
                 }
             }
@@ -187,18 +198,21 @@ impl Deck {
                 owner: owner.clone(),
                 path: &path,
             }
-            .for_entry(menu, p, i, dir, window, cx)
+            .for_entry(menu, pane_index, entry_index, dir, window, cx)
         })
         .into_any_element()
     }
 
     // Keep the full-width hover target and the marquee gutter independent
     // of the inset selection background.
-    fn list_row(&self, p: usize, tab: &Tab, i: usize) -> Stateful<Div> {
+    fn list_row(&self, pane_index: PaneIndex, tab: &Tab, entry_index: usize) -> Stateful<Div> {
         let colors = self.appearance.palette;
-        let focused = p == self.workspace.focused;
-        let selected = tab.selected.contains(i);
-        let row = div().id(("list-row", i)).w_full().pl(FileLayout::GUTTER);
+        let focused = pane_index == self.workspace.focused;
+        let selected = tab.selected.contains(entry_index);
+        let row = div()
+            .id(("list-row", entry_index))
+            .w_full()
+            .pl(FileLayout::GUTTER);
         if !colors.modern {
             return row.when_else(
                 selected,
@@ -213,10 +227,11 @@ impl Deck {
             .bottom_0()
             .left(PANEL_GAP)
             .right(PANEL_GAP)
-            .when(!selected || i == 0 || !tab.selected.contains(i - 1), |s| {
-                s.rounded_t(CONTROL_RADIUS)
-            })
-            .when(!selected || !tab.selected.contains(i + 1), |s| {
+            .when(
+                !selected || entry_index == 0 || !tab.selected.contains(entry_index - 1),
+                |s| s.rounded_t(CONTROL_RADIUS),
+            )
+            .when(!selected || !tab.selected.contains(entry_index + 1), |s| {
                 s.rounded_b(CONTROL_RADIUS)
             })
             .when_else(
@@ -229,7 +244,7 @@ impl Deck {
 
     pub(super) fn file_list(
         &self,
-        p: usize,
+        pane_index: PaneIndex,
         tab: &Tab,
         layout: FileLayout,
         cx: &Context<Self>,
@@ -237,8 +252,11 @@ impl Deck {
         let colors = self.appearance.palette;
         let message = if tab.is_loading() {
             Some(("loader", t!("folder.loading").into()))
-        } else if let Some(e) = &tab.error {
-            Some(("circle-alert", t!("folder.error", error = e).into_owned()))
+        } else if let Some(entry) = &tab.error {
+            Some((
+                "circle-alert",
+                t!("folder.error", error = entry).into_owned(),
+            ))
         } else if tab.entries.is_empty() && matches!(tab.location, Location::Tag(_)) {
             Some(("tag", t!("tags.empty").into()))
         } else if tab.entries.is_empty() {
@@ -259,27 +277,27 @@ impl Deck {
         let owner = cx.entity();
         let row_count = layout.row_count(tab.entries.len());
         let row_height = layout.row_height;
-        uniform_list(("files", tab.id), row_count, move |range, window, cx| {
-            owner.update(cx, |d, cx| {
-                let tab = d.workspace.panes[p].tab();
+        uniform_list(("files", tab.id.0), row_count, move |range, window, cx| {
+            owner.update(cx, |deck, cx| {
+                let tab = deck.workspace[pane_index].tab();
                 let render_row = |line: usize| {
                     let entries = layout.entries(line, tab.entries.len());
                     if tab.view.mode == ViewMode::List {
-                        return d
-                            .list_row(p, tab, entries.start)
-                            .child(d.item(p, entries.start, tab, layout, window, cx))
+                        return deck
+                            .list_row(pane_index, tab, entries.start)
+                            .child(deck.item(pane_index, entries.start, tab, layout, window, cx))
                             .into_any_element();
                     }
                     row()
                         .w_full()
                         .px(FileLayout::GUTTER)
                         .h(row_height)
-                        .children(entries.map(|i| {
+                        .children(entries.map(|entry_index| {
                             div()
                                 .w(relative(1. / layout.columns as f32))
                                 .min_w_0()
                                 .px(FileLayout::CELL_PADDING)
-                                .child(d.item(p, i, tab, layout, window, cx))
+                                .child(deck.item(pane_index, entry_index, tab, layout, window, cx))
                         }))
                         .into_any_element()
                 };

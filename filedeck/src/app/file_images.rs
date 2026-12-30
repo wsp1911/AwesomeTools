@@ -1,6 +1,6 @@
 //! Shared across panes. Only painted items submit work, never directory scans
 //! or the uniform list's off-screen measurement row.
-use super::{Deck, FileView, Tab, ViewMode};
+use super::{Deck, FileView, Tab, TabId, ViewMode};
 use crate::{files::Entry, image_preview, open_with};
 use gpui_kit::{App, AppContext, Context, RenderImage};
 use std::{
@@ -175,7 +175,7 @@ impl FileImages {
 impl Deck {
     pub fn request_image(
         &mut self,
-        tab_id: usize,
+        tab_id: TabId,
         i: usize,
         key: ImageKey,
         cx: &mut Context<Self>,

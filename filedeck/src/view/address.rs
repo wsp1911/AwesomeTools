@@ -26,7 +26,7 @@ fn visible_parents(available: Pixels, widths: impl Iterator<Item = Pixels>) -> u
 }
 
 impl Deck {
-    pub(super) fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn address(&self, p: PaneIndex, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.appearance.palette;
         let font = &self.appearance.fonts.navigation;
         if let Some(editor) = &self.editor
@@ -34,7 +34,7 @@ impl Deck {
             && !matches!(editor.target, EditTarget::Entry(_))
         {
             return row()
-                .id(("edit-address", tab.id))
+                .id(("edit-address", tab.id.0))
                 .h_full()
                 .flex_1()
                 .min_w_0()
@@ -45,7 +45,7 @@ impl Deck {
         }
         if let Location::Tag(tag) = tab.location {
             return row()
-                .id(("address", p))
+                .id(("address", p.0))
                 .h_full()
                 .flex_1()
                 .min_w_0()
@@ -60,7 +60,7 @@ impl Deck {
         }
         let folder = tab.location.folder();
         let address = row()
-            .id(("address", p))
+            .id(("address", p.0))
             .h_full()
             .flex_1()
             .min_w_0()
@@ -70,7 +70,7 @@ impl Deck {
             .when(cfg!(windows), |s| {
                 // Keep the same footprint when This PC changes from the current location to a link.
                 let computer = row()
-                    .id(("computer", p))
+                    .id(("computer", p.0))
                     .flex_shrink_0()
                     .h_full()
                     .gap(px(4.))
@@ -117,10 +117,15 @@ fn name(path: &Path) -> SharedString {
     files::label(path).replace(['\n', '\r'], " ").into()
 }
 
-fn parent_menu(path: &Path, colors: Palette, p: usize, owner: WeakEntity<Deck>) -> Stateful<Div> {
+fn parent_menu(
+    path: &Path,
+    colors: Palette,
+    p: PaneIndex,
+    owner: WeakEntity<Deck>,
+) -> Stateful<Div> {
     let path = path.to_owned();
     let menu = colors
-        .tool(("path-more", p), "ellipsis", t!("folder.ancestors"))
+        .tool(("path-more", p.0), "ellipsis", t!("folder.ancestors"))
         .accessibility_label(t!("folder.ancestors"))
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             let mut menu = menu.min_w(px(156.)).max_w(px(360.)).scrollable(true);
@@ -146,7 +151,7 @@ fn parent_menu(path: &Path, colors: Palette, p: usize, owner: WeakEntity<Deck>) 
             menu
         });
     row()
-        .id(("path-menu", p))
+        .id(("path-menu", p.0))
         .w(MORE_WIDTH)
         .flex_shrink_0()
         .cursor_pointer()
@@ -159,7 +164,7 @@ fn breadcrumbs(
     available: Pixels,
     nav: &TextFont,
     colors: Palette,
-    p: usize,
+    p: PaneIndex,
     owner: WeakEntity<Deck>,
     window: &Window,
 ) -> Div {
@@ -217,7 +222,7 @@ fn breadcrumbs(
     }
     trail.child(
         nav.label(current.clone(), 12., colors.ink)
-            .id(("current-folder", p))
+            .id(("current-folder", p.0))
             .font_weight(FontWeight::MEDIUM)
             .text_ellipsis_middle()
             .min_w_0()

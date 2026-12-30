@@ -58,7 +58,13 @@ impl Deck {
             })
     }
 
-    fn navigation_bar(&self, p: usize, tab: &Tab, right_open: bool, cx: &Context<Self>) -> Div {
+    fn navigation_bar(
+        &self,
+        pane_index: PaneIndex,
+        tab: &Tab,
+        right_open: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let colors = self.appearance.palette;
         row()
             .h(px(34.) + self.appearance.fonts.navigation.extra_height())
@@ -73,7 +79,7 @@ impl Deck {
                         .when(right_open, |s| s.rounded_br(PANEL_RADIUS))
                 },
                 |s| {
-                    s.bg(if p == self.workspace.focused {
+                    s.bg(if pane_index == self.workspace.focused {
                         colors.focused_path
                     } else {
                         colors.strip
@@ -82,30 +88,30 @@ impl Deck {
             )
             .child(
                 colors
-                    .tool(("up", p), "arrow-up", t!("folder.parent"))
+                    .tool(("up", pane_index.0), "arrow-up", t!("folder.parent"))
                     .accessibility_label(t!("folder.parent"))
                     .when(tab.location.parent().is_none(), |s| {
                         s.disabled(true).opacity(0.45)
                     })
-                    .on_click(cx.listener(move |d, _, _, cx| d.go_up(p, cx))),
+                    .on_click(cx.listener(move |deck, _, _, cx| deck.go_up(pane_index, cx))),
             )
-            .child(self.address(p, tab, cx).when(colors.modern, |s| {
+            .child(self.address(pane_index, tab, cx).when(colors.modern, |s| {
                 s.px(px(8.))
                     .rounded(CONTROL_RADIUS)
-                    .bg(if p == self.workspace.focused {
+                    .bg(if pane_index == self.workspace.focused {
                         colors.focused_path
                     } else {
                         colors.frame()
                     })
             }))
             .when(tab.location != Location::Computer, |s| {
-                s.child(self.view_buttons(p, tab.view, cx))
+                s.child(self.view_buttons(pane_index, tab.view, cx))
             })
     }
 
     fn file_area(
         &self,
-        p: usize,
+        pane_index: PaneIndex,
         tab: &Tab,
         window: &Window,
         cx: &Context<Self>,
@@ -121,7 +127,7 @@ impl Deck {
                 s.bg(colors.canvas)
                     .children(self.list_wallpaper(window, cx))
             })
-            .id(("file-list", tab.id))
+            .id(("file-list", tab.id.0))
             .relative()
             .flex_1()
             .min_h(MIN_LIST_HEIGHT)
@@ -132,8 +138,8 @@ impl Deck {
                     .filter(|_| !tab.is_loading() && tab.error.is_none()),
                 |list, path| self.file_drop_target(list, path, colors.accent.opacity(0.08), cx),
             )
-            .child(self.file_list(p, tab, layout, cx))
-            .child(self.file_gestures(p, tab, layout, cx))
+            .child(self.file_list(pane_index, tab, layout, cx))
+            .child(self.file_gestures(pane_index, tab, layout, cx))
             .on_prepaint(move |bounds, window, _| {
                 let measured = bounds.size.width;
                 if measured > px(0.) && measured != width {
@@ -151,7 +157,7 @@ impl Deck {
                 cx.listener(move |deck, event: &MouseDownEvent, window, cx| {
                     deck.focus.focus(window, cx);
                     deck.begin_marquee(
-                        p,
+                        pane_index,
                         event.position,
                         event.modifiers.secondary(cx) || event.modifiers.shift,
                         cx,
@@ -161,20 +167,20 @@ impl Deck {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |deck, _, window, cx| {
-                    deck.workspace.focused = p;
+                    deck.workspace.focused = pane_index;
                     deck.focus.focus(window, cx);
                     cx.notify();
                 }),
             )
             .context_menu(move |menu, window, cx| {
                 let menu = menu.item(Self::refresh_item(&owner, tab_id));
-                let Some(path) = owner.read(cx).workspace.panes[p]
+                let Some(path) = owner.read(cx).workspace[pane_index]
                     .tab()
                     .location
                     .folder()
                     .map(Path::to_owned)
                 else {
-                    return Self::view_menu(&owner, p, menu.separator(), true, cx);
+                    return Self::view_menu(&owner, pane_index, menu.separator(), true, cx);
                 };
                 let picker = owner.clone();
                 let menu = menu
@@ -183,54 +189,55 @@ impl Deck {
                         t!("view.title"),
                         window,
                         cx,
-                        move |menu, _, cx| Self::view_menu(&picker, p, menu, true, cx),
+                        move |menu, _, cx| Self::view_menu(&picker, pane_index, menu, true, cx),
                     )
                     .separator();
-                Self::folder_menu(&owner, p, tab_id, &path, menu, window, cx)
+                Self::folder_menu(&owner, pane_index, tab_id, &path, menu, window, cx)
             })
     }
 
-    fn pane(&self, p: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    fn pane(&self, pane_index: PaneIndex, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.appearance.palette;
-        let tab = self.workspace.panes[p].tab();
-        let right = self.preview_position(p) == PreviewPosition::Right;
-        let right_open =
-            right && self.workspace.panes[p].preview.expanded && tab.location != Location::Computer;
+        let tab = self.workspace[pane_index].tab();
+        let right = self.preview_position(pane_index) == PreviewPosition::Right;
+        let right_open = right
+            && self.workspace[pane_index].preview.expanded
+            && tab.location != Location::Computer;
         let pane = column()
-            .id(("pane", p))
+            .id(("pane", pane_index.0))
             .size_full()
             .when(colors.modern, |s| s.p(PANEL_GAP * 0.5))
             .overflow_hidden()
             .can_drop(move |value, _, _| {
                 value
                     .downcast_ref::<DraggedTab>()
-                    .is_some_and(|drag| drag.pane != p)
+                    .is_some_and(|drag| drag.pane != pane_index)
             })
             .drag_over::<DraggedTab>(move |s, _, _, _| s.border_2().border_color(colors.accent))
             .on_drop(cx.listener(move |deck, drag: &DraggedTab, w, cx| {
-                deck.move_tab(drag.pane, p, drag.id, cx);
+                deck.move_tab(drag.pane, pane_index, drag.id, cx);
                 deck.focus.focus(w, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |d, _, w, cx| {
-                    d.workspace.focused = p;
-                    d.focus.focus(w, cx);
+                cx.listener(move |deck, _, w, cx| {
+                    deck.workspace.focused = pane_index;
+                    deck.focus.focus(w, cx);
                     cx.notify();
                 }),
             )
-            .child(self.tab_strip(p, window, cx))
-            .child(self.navigation_bar(p, tab, right_open, cx));
+            .child(self.tab_strip(pane_index, window, cx))
+            .child(self.navigation_bar(pane_index, tab, right_open, cx));
         if tab.location == Location::Computer {
             #[cfg(windows)]
             let (owner, tab_id) = (cx.entity(), tab.id);
             #[cfg(windows)]
             return pane.child(
-                self.computer_view(p, tab, cx)
+                self.computer_view(pane_index, tab, cx)
                     .when(colors.modern, |s| {
                         s.bg(colors.canvas).rounded_b(PANEL_RADIUS)
                     })
-                    .id(("computer", tab_id))
+                    .id(("computer", tab_id.0))
                     .context_menu(move |menu, _, _| menu.item(Self::refresh_item(&owner, tab_id))),
             );
             #[cfg(not(windows))]
@@ -241,11 +248,12 @@ impl Deck {
             .flex_1()
             .min_h(MIN_LIST_HEIGHT + if colors.modern { STATUS_HEIGHT } else { px(0.) })
             .when(right, |s| {
-                s.min_w(MIN_LIST_WIDTH).child(self.file_headers(p, tab, cx))
+                s.min_w(MIN_LIST_WIDTH)
+                    .child(self.file_headers(pane_index, tab, cx))
             })
-            .child(self.file_area(p, tab, window, cx))
+            .child(self.file_area(pane_index, tab, window, cx))
             .when(colors.modern, |s| s.child(self.file_status(tab)));
-        pane.when(!right, |s| s.child(self.file_headers(p, tab, cx)))
+        pane.when(!right, |s| s.child(self.file_headers(pane_index, tab, cx)))
             .child(
                 column()
                     .relative()
@@ -255,13 +263,18 @@ impl Deck {
                     .child(list)
                     .on_drag_move(cx.listener(
                         move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
-                            if event.drag(cx).0 == p {
-                                deck.resize_preview(p, event.bounds, event.event.position, cx);
+                            if event.drag(cx).0 == pane_index {
+                                deck.resize_preview(
+                                    pane_index,
+                                    event.bounds,
+                                    event.event.position,
+                                    cx,
+                                );
                             }
                         },
                     ))
-                    .when(self.workspace.panes[p].preview.expanded, |s| {
-                        s.child(self.preview(p, tab, area.clone(), cx))
+                    .when(self.workspace[pane_index].preview.expanded, |s| {
+                        s.child(self.preview(pane_index, tab, area.clone(), cx))
                     })
                     .on_prepaint(move |bounds, _, _| area.set(bounds)),
             )
@@ -349,9 +362,12 @@ impl Deck {
     }
 
     pub(super) fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pair = |p| [p, p + 1].map(|i| self.pane(i, window, cx).into_any_element());
+        let pair = |pane_index| {
+            [pane_index, pane_index + 1]
+                .map(|i| self.pane(PaneIndex(i), window, cx).into_any_element())
+        };
         match self.workspace.layout {
-            Layout::Single => self.pane(0, window, cx).into_any_element(),
+            Layout::Single => self.pane(PaneIndex(0), window, cx).into_any_element(),
             Layout::Side => self.split("side", Axis::Horizontal, pair(0), window, cx),
             Layout::Stack => self.split("stack", Axis::Vertical, pair(0), window, cx),
             Layout::Quad => {

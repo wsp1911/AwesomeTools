@@ -1,3 +1,4 @@
+use crate::app::PaneIndex;
 use crate::{
     app::Deck,
     files,
@@ -21,7 +22,7 @@ use std::{cell::Cell, path::PathBuf, time::Duration};
 
 struct SearchDialog {
     deck: WeakEntity<Deck>,
-    pane: usize,
+    pane: PaneIndex,
     colors: Palette,
     font: crate::fonts::TextFont,
     scope: Scope,
@@ -37,7 +38,7 @@ struct SearchDialog {
 impl Deck {
     pub fn open_search(
         &self,
-        pane: usize,
+        pane: PaneIndex,
         folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,

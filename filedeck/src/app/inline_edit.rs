@@ -1,4 +1,4 @@
-use super::{Deck, Location, Tab};
+use super::{Deck, Location, PaneIndex, Tab, TabId};
 use crate::files;
 use gpui_kit::{
     AppContext, Context, Entity, Focusable, Pixels, ScrollStrategy, Subscription, Window,
@@ -14,7 +14,7 @@ pub enum EditTarget {
 }
 
 pub struct InlineEdit {
-    pub tab_id: usize,
+    pub tab_id: TabId,
     pub target: EditTarget,
     pub input: Entity<InputState>,
     location: Location,
@@ -48,24 +48,36 @@ impl InlineEdit {
 }
 
 impl Deck {
-    pub fn edit_address(&mut self, p: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.workspace.panes[p]
+    pub fn edit_address(
+        &mut self,
+        pane_index: PaneIndex,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.workspace[pane_index]
             .tab()
             .location
             .folder()
             .map(|path| path.display().to_string())
             .unwrap_or_default();
-        self.start_edit(p, EditTarget::Address, value.len(), value, window, cx);
+        self.start_edit(
+            pane_index,
+            EditTarget::Address,
+            value.len(),
+            value,
+            window,
+            cx,
+        );
     }
 
     pub fn rename_entry(
         &mut self,
-        p: usize,
+        pane_index: PaneIndex,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.workspace.panes[p].tab();
+        let tab = self.workspace[pane_index].tab();
         let Some(i) = selected_index(tab, &path) else {
             return;
         };
@@ -74,19 +86,19 @@ impl Deck {
             .scroll_to_item(tab.file_layout().row(i), ScrollStrategy::Nearest);
         let end = selection_end(&entry.name, entry.dir);
         let name = entry.name.clone();
-        self.workspace.panes[p].tab_mut().preview.cancel_click();
-        self.start_edit(p, EditTarget::Entry(path), end, name, window, cx);
+        self.workspace[pane_index].tab_mut().preview.cancel_click();
+        self.start_edit(pane_index, EditTarget::Entry(path), end, name, window, cx);
     }
 
     pub fn rename_folder(
         &mut self,
-        p: usize,
-        id: usize,
+        pane_index: PaneIndex,
+        id: TabId,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = &self.workspace.panes[p];
+        let pane = &self.workspace[pane_index];
         let Some(index) = pane.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
@@ -95,13 +107,13 @@ impl Deck {
         }
         let name = files::label(&path);
         pane.tab_scroll.scroll_to_item(index);
-        self.select_tab(p, index, cx);
-        self.start_edit(p, EditTarget::Folder, name.len(), name, window, cx);
+        self.select_tab(pane_index, index, cx);
+        self.start_edit(pane_index, EditTarget::Folder, name.len(), name, window, cx);
     }
 
     fn start_edit(
         &mut self,
-        p: usize,
+        pane_index: PaneIndex,
         target: EditTarget,
         end: usize,
         value: String,
@@ -123,8 +135,8 @@ impl Deck {
             deck.editor = None;
             cx.notify();
         });
-        self.workspace.focused = p;
-        let tab = self.workspace.panes[p].tab();
+        self.workspace.focused = pane_index;
+        let tab = self.workspace[pane_index].tab();
         self.editor = Some(InlineEdit {
             tab_id: tab.id,
             location: tab.location.clone(),
@@ -147,7 +159,7 @@ impl Deck {
 
     pub fn check_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(edit) = &self.editor
-            && !edit.current(self.workspace.panes[self.workspace.focused].tab())
+            && !edit.current(self.workspace.focused_tab())
         {
             self.cancel_edit(window, cx);
         }
@@ -216,7 +228,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let from = root.path().join("a/note.txt");
         let other = root.path().join("b/note.txt");
-        let mut tab = Tab::new(1, root.path().to_owned());
+        let mut tab = Tab::new(crate::app::TabId(1), root.path().to_owned());
         tab.entries = files::tagged(vec![from.clone(), other.clone()], Default::default());
         tab.selected = Rows::single(0);
         assert_eq!(selected_index(&tab, &from), Some(0));

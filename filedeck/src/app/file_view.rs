@@ -1,4 +1,4 @@
-use super::{Deck, Location, Tab};
+use super::{Deck, Location, PaneIndex, Tab, TabId};
 use gpui_kit::{
     Bounds, Context, Pixels, ScrollDelta, ScrollEvent, ScrollStrategy, TouchPhase, point, px, size,
 };
@@ -319,9 +319,9 @@ impl Deck {
         }
     }
 
-    pub fn set_view(&mut self, p: usize, view: FileView, cx: &mut Context<Self>) {
+    pub fn set_view(&mut self, p: PaneIndex, view: FileView, cx: &mut Context<Self>) {
         self.workspace.focused = p;
-        let tab = self.workspace.panes[p].tab_mut();
+        let tab = self.workspace.panes[p.0].tab_mut();
         tab.marquee = None;
         tab.wheel_delta = px(0.);
         tab.reflow(view, tab.list_width);
@@ -333,8 +333,8 @@ impl Deck {
         cx.notify();
     }
 
-    pub fn wheel_zoom(&mut self, p: usize, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let tab = self.workspace.panes[p].tab_mut();
+    pub fn wheel_zoom(&mut self, p: PaneIndex, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let tab = self.workspace[p].tab_mut();
         if tab.view.mode != ViewMode::Icons || tab.marquee.is_some() {
             return;
         }
@@ -348,9 +348,9 @@ impl Deck {
         }
     }
 
-    pub fn toggle_folder_view(&mut self, p: usize, cx: &mut Context<Self>) {
+    pub fn toggle_folder_view(&mut self, p: PaneIndex, cx: &mut Context<Self>) {
         self.workspace.focused = p;
-        let tab = self.workspace.panes[p].tab();
+        let tab = self.workspace.panes[p.0].tab();
         let Some(path) = tab.location.folder() else {
             return;
         };
@@ -366,7 +366,7 @@ impl Deck {
         cx.notify();
     }
 
-    pub fn measure_list(&mut self, id: usize, width: Pixels, cx: &mut Context<Self>) {
+    pub fn measure_list(&mut self, id: TabId, width: Pixels, cx: &mut Context<Self>) {
         if let Some(tab) = self.workspace.tab_by_id(id) {
             let changed = tab.list_width != width;
             tab.reflow(tab.view, width);
@@ -430,7 +430,7 @@ mod tests {
         for i in 0..11 {
             std::fs::write(dir.path().join(format!("{i:02}.txt")), "").unwrap();
         }
-        let mut tab = Tab::new(1, dir.path().to_owned());
+        let mut tab = Tab::new(crate::app::TabId(1), dir.path().to_owned());
         tab.entries = files::list(tab.location.folder().unwrap(), tab.sort).unwrap();
         tab
     }
