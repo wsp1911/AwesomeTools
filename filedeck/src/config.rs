@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeSet,
-    fs, io,
+    fs,
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -33,7 +34,12 @@ pub fn write<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
         .ok_or_else(|| io::Error::other(t!("error.config_dir")))?;
     fs::create_dir_all(parent)?;
     let temp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(temp.as_file(), value)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file());
+        serde_json::to_writer_pretty(&mut writer, value)?;
+        // Surface deferred write errors before replacing the previous file.
+        writer.flush()?;
+    }
     temp.persist(file)?;
     Ok(())
 }
@@ -330,6 +336,20 @@ fn expand(value: &str, home: Option<&Path>) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_writes_publish_only_complete_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.json");
+        let names = vec!["document"; 10_000];
+        write(&file, &names).unwrap();
+        let expected = serde_json::to_vec_pretty(&names).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), expected);
+        let invalid = std::collections::BTreeMap::from([((1, 2), "invalid JSON key")]);
+        assert!(write(&file, &(&names, invalid)).is_err());
+        assert_eq!(fs::read(&file).unwrap(), expected);
+    }
+
     #[test]
     fn font_overrides_round_trip_and_reset_independently_of_theme() {
         let dir = tempfile::tempdir().unwrap();
