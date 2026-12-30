@@ -5,11 +5,15 @@ use crate::{
     theme_editor::ThemeEditor,
     wallpaper::Wallpaper,
 };
-use gpui_kit::component::input::{Enter, InputEvent, NumberInput};
+use gpui_kit::component::{
+    dialog::DialogFooter,
+    input::{Enter, InputEvent, NumberInput},
+};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Category {
+    #[default]
     General,
     Appearance,
     Fonts,
@@ -144,7 +148,27 @@ impl Category {
     }
 }
 
+// Only navigation survives closing the dialog. Editors always start from saved settings.
+#[derive(Default)]
+pub(crate) struct SettingsNavigation {
+    last: Cell<Category>,
+    scroll: [ScrollHandle; Category::ALL.len()],
+}
+
+impl SettingsNavigation {
+    fn active(&self, selected: Category, items: &[Category]) -> Option<Category> {
+        let active = if items.contains(&selected) {
+            selected
+        } else {
+            *items.first()?
+        };
+        self.last.set(active);
+        Some(active)
+    }
+}
+
 struct SettingsDialog {
+    navigation: Rc<SettingsNavigation>,
     colors: Palette,
     filter: Entity<InputState>,
     selected: Category,
@@ -164,24 +188,48 @@ impl Deck {
     pub(super) fn open_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| SettingsDialog::new(self, window, cx));
         let owner = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let changed = !matches!(
+                view.read(cx).changes(&owner.read(cx).settings, cx),
+                Ok(None)
+            );
             let body = view.clone();
             let save = view.clone();
             let deck = owner.clone();
+            let confirm = move |window: &mut Window, cx: &mut App| {
+                save.update(cx, |view, cx| view.save(&deck, window, cx))
+            };
+            let on_ok = confirm.clone();
             dialog
                 .entrance(DialogEntrance::None)
-                .confirm()
+                .close_button(false)
+                .overlay_closable(true)
                 .centered()
                 .width(px(800.))
                 .pt_0()
                 .pb(px(12.))
                 .gap(px(12.))
-                .ok_text(t!("dialog.save"))
-                .cancel_text(t!("dialog.cancel"))
                 .content(move |content, _, _| content.p_0().child(body.clone()))
-                .on_ok(move |_, window, cx| {
-                    save.update(cx, |view, cx| view.save(&deck, window, cx))
-                })
+                .on_ok(move |_, window, cx| on_ok(window, cx))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(t!("dialog.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("save")
+                                .primary()
+                                .label(t!("dialog.save"))
+                                .disabled(!changed)
+                                .on_click(move |_, window, cx| {
+                                    if confirm(window, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
+                        ),
+                )
         });
     }
 }
@@ -229,7 +277,8 @@ impl SettingsDialog {
         Self {
             colors: deck.palette,
             filter,
-            selected: Category::General,
+            navigation: deck.settings_navigation.clone(),
+            selected: deck.settings_navigation.last.get(),
             path,
             threads,
             theme,
@@ -265,32 +314,49 @@ impl SettingsDialog {
         self.error = None;
     }
 
-    fn save(&mut self, owner: &Entity<Deck>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(search_threads) = self
+    // Invalid edits still enable Save so validation can reveal the offending field.
+    fn changes(&self, saved: &Settings, cx: &App) -> Result<Option<Settings>, Category> {
+        let search_threads = self
             .threads
             .read(cx)
             .value()
             .parse()
             .ok()
             .and_then(SearchThreads::new)
-        else {
-            self.reveal_error(Category::Search, window, cx);
-            self.error =
-                Some(t!("settings.threads_invalid", max = SearchThreads::MAX).into_owned());
-            return false;
-        };
-        let Some(appearance) = self.theme.read(cx).appearance(cx) else {
-            self.reveal_error(Category::Appearance, window, cx);
-            return false;
-        };
+            .ok_or(Category::Search)?;
+        let appearance = self
+            .theme
+            .read(cx)
+            .appearance(cx)
+            .ok_or(Category::Appearance)?;
         let draft = Settings {
-            new_tab_path: Some(self.path.read(cx).value().to_string()),
+            new_tab_path: saved.edited_tab_path(&self.path.read(cx).value()),
             disabled: self.disabled.clone(),
             language: self.language,
             preview_position: self.preview_position,
             search_threads,
             appearance,
             fonts: self.fonts.read(cx).settings(cx),
+        };
+        #[cfg(target_os = "macos")]
+        if self.integration.changed() {
+            return Ok(Some(draft));
+        }
+        Ok((draft != *saved).then_some(draft))
+    }
+
+    fn save(&mut self, owner: &Entity<Deck>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let draft = match self.changes(&owner.read(cx).settings, cx) {
+            Ok(Some(draft)) => draft,
+            Ok(None) => return false,
+            Err(category) => {
+                self.reveal_error(category, window, cx);
+                if category == Category::Search {
+                    self.error =
+                        Some(t!("settings.threads_invalid", max = SearchThreads::MAX).into_owned());
+                }
+                return false;
+            }
         };
         if let Err(error) = draft.tab_path() {
             self.reveal_error(Category::General, window, cx);
@@ -554,13 +620,10 @@ impl Render for SettingsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors;
         let items = Category::matching(&self.filter.read(cx).value());
-        let active = items
-            .iter()
-            .copied()
-            .find(|item| *item == self.selected)
-            .or_else(|| items.first().copied());
+        let active = self.navigation.active(self.selected, &items);
         let mut detail = column().flex_1().px(px(20.)).py(px(16.)).gap(px(20.));
         if let Some(category) = active {
+            let scroll = &self.navigation.scroll[category as usize];
             detail = detail
                 .child(
                     row()
@@ -577,8 +640,10 @@ impl Render for SettingsDialog {
                     column()
                         .id(category.title())
                         .flex_1()
-                        .overflow_y_scrollbar()
-                        .child(self.page(category, cx).flex_shrink_0()),
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .child(self.page(category, cx).flex_shrink_0())
+                        .vertical_scrollbar(scroll),
                 );
         } else {
             detail = detail
@@ -639,7 +704,22 @@ pub(super) fn switch_row(label: impl Into<SharedString>, switch: Switch, colors:
 
 #[cfg(test)]
 mod tests {
-    use super::Category;
+    use super::{Category, SettingsNavigation};
+
+    #[test]
+    fn navigation_remembers_the_visible_page_even_when_filtering() {
+        let navigation = SettingsNavigation::default();
+        assert_eq!(navigation.last.get(), Category::General);
+        navigation.active(Category::Appearance, Category::ALL);
+        assert_eq!(navigation.last.get(), Category::Appearance);
+        navigation.active(Category::Appearance, &[Category::Search]);
+        assert_eq!(navigation.active(Category::Appearance, &[]), None);
+        assert_eq!(navigation.last.get(), Category::Search);
+        assert_eq!(
+            navigation.active(navigation.last.get(), Category::ALL),
+            Some(Category::Search)
+        );
+    }
 
     #[test]
     fn filter_matches_titles_options_and_labels_in_both_languages() {

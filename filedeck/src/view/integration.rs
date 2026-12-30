@@ -56,11 +56,12 @@ impl Integration {
         )
     }
 
+    pub fn changed(&self) -> bool {
+        self.disabled.is_none() && self.choices.iter().any(Choice::changed)
+    }
+
     pub fn save(self: &Rc<Self>, deck: &mut Deck, cx: &mut Context<Deck>) {
-        if self.disabled.is_some()
-            || deck.changing_defaults
-            || !self.choices.iter().any(Choice::changed)
-        {
+        if deck.changing_defaults || !self.changed() {
             return;
         }
         deck.changing_defaults = true;

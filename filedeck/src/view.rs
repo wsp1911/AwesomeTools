@@ -16,6 +16,7 @@ mod tagging;
 
 use icons::file_mark;
 pub(crate) use icons::{glyph, path_glyph};
+pub(crate) use settings::SettingsNavigation;
 
 use crate::{
     app::{

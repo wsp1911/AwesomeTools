@@ -258,6 +258,7 @@ pub struct Deck {
     pub volumes: BTreeMap<char, computer::Volume>,
     pub notice: String,
     pub settings: Settings,
+    pub settings_navigation: std::rc::Rc<crate::view::SettingsNavigation>,
     pub fonts: crate::fonts::Fonts,
     pub preview_grab: Point<Pixels>,
     #[cfg(not(windows))]
@@ -350,6 +351,7 @@ impl Deck {
             ),
             preview_grab: Point::default(),
             settings,
+            settings_navigation: Default::default(),
             #[cfg(not(windows))]
             changing_defaults: false,
             palette,

@@ -121,7 +121,7 @@ pub enum PreviewPosition {
     Right,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Settings {
     pub preview_position: PreviewPosition,
     pub language: Language,
@@ -232,14 +232,23 @@ impl Settings {
         expand(self.path_text(), dirs::home_dir().as_deref())
     }
 
+    pub fn edited_tab_path(&self, value: &str) -> Option<String> {
+        if value == self.path_text() {
+            return self.new_tab_path.clone();
+        }
+        // Keep invalid input in the draft for validation when the user saves.
+        match tab_path_override(value, dirs::home_dir().as_deref()) {
+            Ok(path) => path,
+            Err(_) => Some(value.to_owned()),
+        }
+    }
+
     pub fn save(&mut self, draft: Settings) -> io::Result<()> {
         self.save_at(&file("settings.json")?, draft, dirs::home_dir().as_deref())
     }
 
     fn save_at(&mut self, file: &Path, mut draft: Settings, home: Option<&Path>) -> io::Result<()> {
-        if Some(expand(draft.path_text(), home)?.as_path()) == home {
-            draft.new_tab_path = None;
-        }
+        draft.new_tab_path = tab_path_override(draft.path_text(), home)?;
         let stored: Map<String, Value> = read(file)?;
         let mut overrides = stored.clone();
         update_override(&mut overrides, "fonts", &self.fonts, &draft.fonts)?;
@@ -299,6 +308,10 @@ impl Settings {
         *self = updated;
         Ok(())
     }
+}
+
+fn tab_path_override(value: &str, home: Option<&Path>) -> io::Result<Option<String>> {
+    Ok((Some(expand(value, home)?.as_path()) != home).then(|| value.to_owned()))
 }
 
 fn expand(value: &str, home: Option<&Path>) -> io::Result<PathBuf> {
@@ -385,6 +398,31 @@ mod tests {
         assert_eq!(
             Settings::from_overrides(&invalid).unwrap().preview_position,
             PreviewPosition::Bottom
+        );
+    }
+
+    #[test]
+    fn draft_tracks_changes_and_treats_home_as_the_default_path() {
+        let saved = Settings::default();
+        let mut draft = Settings {
+            new_tab_path: saved.edited_tab_path(saved.path_text()),
+            ..Settings::default()
+        };
+        assert!(draft == saved);
+        draft.appearance.choice = crate::theme::ThemeChoice::Paper;
+        assert!(draft != saved);
+        draft.appearance.choice = saved.appearance.choice;
+        assert!(draft == saved);
+
+        draft.new_tab_path = saved.edited_tab_path("relative");
+        assert!(draft != saved);
+        assert!(draft.tab_path().is_err());
+        draft.new_tab_path = saved.edited_tab_path("~/");
+        assert!(draft == saved);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            tab_path_override(dir.path().to_str().unwrap(), Some(dir.path())).unwrap(),
+            None
         );
     }
 

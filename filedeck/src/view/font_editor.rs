@@ -32,6 +32,7 @@ struct Field {
     label: SharedString,
     family: Entity<SelectState<Families>>,
     size: Entity<SelectState<Sizes>>,
+    saved_default_size: Option<u8>,
 }
 
 impl Field {
@@ -93,6 +94,9 @@ impl Field {
             .position(|item| item.value.or(default_size) == choice.size.or(default_size))
             .or_else(|| sizes.iter().position(|item| item.value.is_none()))
             .unwrap_or_default();
+        // The default row represents both an omitted size and an explicit default
+        // (or a value outside the picker range). Opening Fonts must not edit it.
+        let saved_default_size = choice.size.filter(|_| sizes[index].value.is_none());
         let size = cx.new(|cx| SelectState::new(sizes, Some(IndexPath::new(index)), window, cx));
         cx.subscribe(&family, |_, _, _: &SelectEvent<Families>, cx| cx.notify())
             .detach();
@@ -102,13 +106,20 @@ impl Field {
             label: t!(key).into(),
             family,
             size,
+            saved_default_size,
         }
     }
 
     fn choice(&self, cx: &App) -> FontChoice {
         FontChoice {
             family: self.family.read(cx).selected_value().cloned().flatten(),
-            size: self.size.read(cx).selected_value().copied().flatten(),
+            size: self
+                .size
+                .read(cx)
+                .selected_value()
+                .copied()
+                .flatten()
+                .or(self.saved_default_size),
         }
     }
 
