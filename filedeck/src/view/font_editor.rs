@@ -162,7 +162,7 @@ pub(super) struct FontEditor {
 impl FontEditor {
     pub(super) fn new(deck: &Deck) -> Self {
         Self {
-            colors: deck.palette,
+            colors: deck.appearance.palette,
             initial: deck.settings.fonts.clone(),
             names: Vec::new(),
             fields: None,

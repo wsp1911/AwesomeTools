@@ -12,8 +12,8 @@ impl Deck {
         }
         let k = &event.keystroke;
         let primary = k.modifiers.secondary(cx);
-        let p = self.focused;
-        let tab = self.panes[p].tab();
+        let p = self.workspace.focused;
+        let tab = self.workspace.panes[p].tab();
         let entry = tab
             .selected
             .lead()
@@ -23,7 +23,7 @@ impl Deck {
             (false, "escape") if tab.marquee.is_some() => self.end_marquee(p, true, cx),
             (false, "escape") if cx.stop_active_drag(window) => {}
             (true, "t") => self.new_tab(p, cx),
-            (true, "w") => self.close_tabs(p, self.panes[p].active, CloseTabs::One, cx),
+            (true, "w") => self.close_tabs(p, self.workspace.panes[p].active, CloseTabs::One, cx),
             (true, "l") => self.edit_address(p, window, cx),
             (false, "f5") => self.refresh_tab(tab.id, cx),
             #[cfg(windows)]

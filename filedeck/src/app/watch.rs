@@ -64,7 +64,7 @@ impl Deck {
         cx.observe_window_activation(window, move |deck, window, cx| {
             if !window.is_window_active() {
                 was_inactive = true;
-                for p in 0..deck.layout.count() {
+                for p in 0..deck.workspace.layout.count() {
                     deck.end_marquee(p, true, cx);
                 }
             } else if std::mem::take(&mut was_inactive) {
@@ -75,8 +75,8 @@ impl Deck {
     }
 
     pub(super) fn sync_watches(&mut self, cx: &mut Context<Self>) {
-        let visible = &self.panes[..self.layout.count()];
-        self.watches.retain(|path, watch| {
+        let visible = &self.workspace.panes[..self.workspace.layout.count()];
+        self.workspace.watches.retain(|path, watch| {
             !watch.task.is_ready()
                 && visible.iter().any(|pane| {
                     pane.tab().location.folder() == Some(path.as_path())
@@ -87,16 +87,18 @@ impl Deck {
             let tab = pane.tab();
             if let Some(path) = tab.location.folder()
                 && tab.error.is_none()
-                && !self.watches.contains_key(path)
+                && !self.workspace.watches.contains_key(path)
             {
-                self.watches.insert(path.to_owned(), Watch::new(path, cx));
+                self.workspace
+                    .watches
+                    .insert(path.to_owned(), Watch::new(path, cx));
             }
         }
     }
 
     fn refresh_visible(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
-        for p in 0..self.layout.count() {
-            let tab = self.panes[p].tab();
+        for p in 0..self.workspace.layout.count() {
+            let tab = self.workspace.panes[p].tab();
             if path.is_none_or(|path| tab.location.folder() == Some(path)) {
                 self.load(tab.id, Load::Watch, cx);
             }

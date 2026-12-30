@@ -80,7 +80,7 @@ impl ImageKey {
         }
         // The preview header can still show an application after its row
         // scrolls off screen, including while the grid uses a larger icon.
-        if self.grid_size.is_none() && preview_open && tab.preview_index == Some(i) {
+        if self.grid_size.is_none() && preview_open && tab.preview.index() == Some(i) {
             return true;
         }
         if self.grid_size != (tab.view.mode == ViewMode::Icons).then_some(tab.view.icon_size) {
@@ -196,7 +196,7 @@ impl Deck {
             let (key, image) = job.await;
             let _ = this.update(cx, |deck, cx| {
                 deck.images.running.remove(&key);
-                if deck.panes[..deck.layout.count()].iter().any(|pane| {
+                if deck.workspace.visible().iter().any(|pane| {
                     let tab = pane.tab();
                     tab.id == tab_id && key.visible(tab, i, pane.preview.expanded)
                 }) {

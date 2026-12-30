@@ -167,7 +167,7 @@ impl PathMenu<'_> {
         let Some(deck) = self.owner.upgrade() else {
             return menu;
         };
-        let tab = deck.read(cx).panes[pane].tab();
+        let tab = deck.read(cx).workspace.panes[pane].tab();
         let tagged = matches!(tab.location, Location::Tag(_));
         let path = self.path;
         let (paths, can_extract) = if tab.selected.contains(index) {
@@ -217,7 +217,7 @@ impl Deck {
         window: &mut Window,
         cx: &mut App,
     ) -> PopupMenu {
-        let pane = &owner.read(cx).panes[p];
+        let pane = &owner.read(cx).workspace.panes[p];
         let Some(tab) = pane.tabs.get(index) else {
             return menu;
         };
@@ -258,8 +258,10 @@ impl Deck {
                     .disabled(!enabled)
                     .on_click(move |_, _, cx| {
                         owner.update(cx, |deck, cx| {
-                            if let Some(index) =
-                                deck.panes[p].tabs.iter().position(|tab| tab.id == id)
+                            if let Some(index) = deck.workspace.panes[p]
+                                .tabs
+                                .iter()
+                                .position(|tab| tab.id == id)
                             {
                                 deck.close_tabs(p, index, scope, cx);
                             }

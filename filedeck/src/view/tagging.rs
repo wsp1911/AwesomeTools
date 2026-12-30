@@ -26,9 +26,10 @@ impl Tag {
 
 impl Deck {
     pub(super) fn tag_rows(&self, mut side: Div, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
-        for (tag, count) in self.tags.used() {
-            let active = self.panes[self.focused].tab().location == Location::Tag(tag);
+        let colors = self.appearance.palette;
+        for (tag, count) in self.sidebar.tags.used() {
+            let active =
+                self.workspace.panes[self.workspace.focused].tab().location == Location::Tag(tag);
             let owner = cx.weak_entity();
             side = side.child(
                 row()
@@ -43,16 +44,17 @@ impl Deck {
                     .when(!active, |s| s.hover(|s| s.bg(colors.strip)))
                     .child(tag.dot(11.))
                     .child(
-                        self.fonts
+                        self.appearance
+                            .fonts
                             .navigation
                             .label(tag.label(), 13., colors.ink)
                             .flex_1(),
                     )
-                    .child(
-                        self.fonts
-                            .navigation
-                            .label(count.to_string(), 11., colors.muted),
-                    )
+                    .child(self.appearance.fonts.navigation.label(
+                        count.to_string(),
+                        11.,
+                        colors.muted,
+                    ))
                     .on_click(
                         cx.listener(move |deck, _, window, cx| deck.open_tag(tag, window, cx)),
                     )
@@ -87,7 +89,7 @@ impl Deck {
                 let Some(deck) = owner.upgrade() else {
                     return menu;
                 };
-                let tags = &deck.read(cx).tags;
+                let tags = &deck.read(cx).sidebar.tags;
                 for tag in Tag::ALL {
                     let owner = owner.clone();
                     let paths = paths.clone();
@@ -120,7 +122,7 @@ impl Deck {
     }
 
     pub(super) fn tag_dots(&self, path: &Path) -> Option<Div> {
-        let tags: Vec<_> = self.tags.for_path(path).collect();
+        let tags: Vec<_> = self.sidebar.tags.for_path(path).collect();
         if tags.is_empty() {
             return None;
         }
@@ -130,7 +132,7 @@ impl Deck {
             row().children(line.iter().enumerate().map(|(i, tag)| {
                 tag.dot(size)
                     .border_1()
-                    .border_color(self.palette.canvas)
+                    .border_color(self.appearance.palette.canvas)
                     .when(i > 0, |s| s.ml(px(-overlap)))
             }))
         });

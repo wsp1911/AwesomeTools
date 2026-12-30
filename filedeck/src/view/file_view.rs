@@ -133,8 +133,8 @@ fn sort_columns() -> [(Column, SharedString); 4] {
 
 impl Deck {
     fn view_toggle(&self, p: usize, button: Button, selected: bool, cx: &App) -> Button {
-        let colors = self.palette;
-        let (foreground, background) = if self.focused == p {
+        let colors = self.appearance.palette;
+        let (foreground, background) = if self.workspace.focused == p {
             (colors.focus_accent, colors.selection)
         } else {
             (colors.secondary, colors.line)
@@ -154,11 +154,12 @@ impl Deck {
     pub(super) fn view_buttons(&self, p: usize, view: FileView, cx: &Context<Self>) -> Div {
         let owner = cx.entity();
         let switcher = self
+            .appearance
             .palette
             .tool(("view-mode", p), view.mode.icon(), t!("view.title"))
             .accessibility_label(view.mode.label())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let view = owner.read(cx).panes[p].tab().view;
+                let view = owner.read(cx).workspace.panes[p].tab().view;
                 let mut menu = menu.min_w(px(144.)).check_side(Side::Right);
                 for mode in [ViewMode::Icons, ViewMode::List, ViewMode::Compact] {
                     menu = menu.item(
@@ -168,28 +169,29 @@ impl Deck {
                 }
                 menu
             });
-        let expanded = self.panes[p].preview.expanded;
+        let expanded = self.workspace.panes[p].preview.expanded;
         let label = if expanded {
             t!("preview.collapse")
         } else {
             t!("preview.expand")
         };
         let preview = self
+            .appearance
             .palette
             .tool(("toggle-preview", p), "eye", label.clone())
             .accessibility_label(label)
             .toggled(expanded)
-            .when(self.palette.modern && expanded, |b| {
+            .when(self.appearance.palette.modern && expanded, |b| {
                 self.view_toggle(p, b, true, cx)
             });
         row()
             .flex_shrink_0()
             .gap(px(4.))
-            .when(self.palette.modern, |s| {
+            .when(self.appearance.palette.modern, |s| {
                 s.p(px(2.))
                     .gap(px(1.))
                     .rounded(CONTROL_RADIUS)
-                    .bg(self.palette.strip)
+                    .bg(self.appearance.palette.strip)
             })
             .child(switcher)
             .child(preview.on_click(cx.listener(move |deck, _, window, cx| {
@@ -212,7 +214,7 @@ impl Deck {
         next: FileView,
         cx: &App,
     ) -> PopupMenuItem {
-        let checked = owner.read(cx).panes[p].tab().view == next;
+        let checked = owner.read(cx).workspace.panes[p].tab().view == next;
         let owner = owner.downgrade();
         PopupMenuItem::new(label)
             .checked(checked)
@@ -231,7 +233,7 @@ impl Deck {
         include_list: bool,
         cx: &App,
     ) -> PopupMenu {
-        let view = owner.read(cx).panes[p].tab().view;
+        let view = owner.read(cx).workspace.panes[p].tab().view;
         if include_list {
             for mode in [ViewMode::List, ViewMode::Compact] {
                 menu = menu.item(Self::view_choice(
@@ -261,13 +263,19 @@ impl Deck {
                 cx,
             ));
         }
-        if include_list && owner.read(cx).panes[p].tab().location.folder().is_some() {
-            let deck = owner.read(cx);
-            let remembered = deck.panes[p]
+        if include_list
+            && owner.read(cx).workspace.panes[p]
                 .tab()
                 .location
                 .folder()
-                .is_some_and(|path| deck.folder_views.contains_key(path));
+                .is_some()
+        {
+            let deck = owner.read(cx);
+            let remembered = deck.workspace.panes[p]
+                .tab()
+                .location
+                .folder()
+                .is_some_and(|path| deck.workspace.folder_views.contains_key(path));
             let owner = owner.downgrade();
             menu = menu.separator().item(
                 PopupMenuItem::new(t!("view.remember"))
@@ -310,7 +318,7 @@ impl Deck {
                             .checked(col == sort.column)
                             .on_click(move |_, window, cx| {
                                 let _ = owner.update(cx, |deck, cx| {
-                                    if deck.panes[p].tab().sort.column != col {
+                                    if deck.workspace.panes[p].tab().sort.column != col {
                                         deck.sort(p, col, cx);
                                     }
                                     deck.focus.focus(window, cx);
@@ -321,17 +329,17 @@ impl Deck {
                 menu
             });
         let mut bar = row()
-            .h(px(26.) + self.fonts.files.extra_height())
+            .h(px(26.) + self.appearance.fonts.files.extra_height())
             .flex_shrink_0()
             .px(px(6.))
             .gap(px(2.))
             .when_else(
-                self.palette.modern,
-                |s| s.bg(self.palette.canvas),
+                self.appearance.palette.modern,
+                |s| s.bg(self.appearance.palette.canvas),
                 |s| {
-                    s.bg(self.palette.rail)
+                    s.bg(self.appearance.palette.rail)
                         .border_y_1()
-                        .border_color(self.palette.line)
+                        .border_color(self.appearance.palette.line)
                 },
             )
             .child(field)
@@ -345,16 +353,16 @@ impl Deck {
                     },
                     t!("view.reverse"),
                 )
-                .text_color(self.palette.secondary)
+                .text_color(self.appearance.palette.secondary)
                 .on_click(cx.listener(move |deck, _, _, cx| deck.sort(p, sort.column, cx))),
             )
             .child(div().flex_1().min_w_0().when(
-                !self.palette.modern && tab.selected.len() > 1,
+                !self.appearance.palette.modern && tab.selected.len() > 1,
                 |s| {
                     s.child(text(
                         t!("file.selected", count = tab.selected.len()),
                         11.,
-                        self.palette.secondary,
+                        self.appearance.palette.secondary,
                     ))
                 },
             ));
@@ -403,8 +411,8 @@ impl Deck {
     }
 
     fn set_column_splits(&mut self, p: usize, splits: Option<[f32; 3]>, cx: &mut Context<Self>) {
-        if self.panes[p].column_splits != splits {
-            self.panes[p].column_splits = splits;
+        if self.workspace.panes[p].column_splits != splits {
+            self.workspace.panes[p].column_splits = splits;
             cx.notify();
         }
     }
@@ -415,7 +423,7 @@ impl Deck {
             .min_w(COLUMN_MIN[index])
             .overflow_hidden()
             .when(col == Column::Size, |s| s.text_right());
-        if let Some([a, b, c]) = self.panes[p].column_splits {
+        if let Some([a, b, c]) = self.workspace.panes[p].column_splits {
             let share = [a, b - a, c - b, 1. - c][index];
             return base.flex_basis(COLUMN_MIN[index]).flex_grow(share);
         }
@@ -425,8 +433,8 @@ impl Deck {
             // Leave room for the age badge and a timestamp including the year.
             Column::Modified => {
                 let side_preview = self.preview_position(p) == PreviewPosition::Right
-                    && self.panes[p].preview.expanded;
-                base.w(px(150.) + self.fonts.files.extra_height() * 8.)
+                    && self.workspace.panes[p].preview.expanded;
+                base.w(px(150.) + self.appearance.fonts.files.extra_height() * 8.)
                     .max_w(relative(if side_preview { 0.32 } else { 0.44 }))
             }
             Column::Size => base.w(relative(0.14)),
@@ -437,12 +445,12 @@ impl Deck {
         if tab.view.mode != ViewMode::List {
             return self.icon_header(p, tab, cx);
         }
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let cells = Rc::new(std::array::from_fn(|_| Cell::new(Bounds::default())));
         let mut heads = row()
-            .font_family(self.fonts.files.family.clone())
+            .font_family(self.appearance.fonts.files.family.clone())
             .font_weight(FontWeight::MEDIUM)
-            .h(px(26.) + self.fonts.files.extra_height())
+            .h(px(26.) + self.appearance.fonts.files.extra_height())
             .flex_shrink_0()
             .px(LIST_PADDING)
             .on_drag_move(
@@ -466,12 +474,12 @@ impl Deck {
             } else {
                 name
             };
-            let color = if selected && p == self.focused {
+            let color = if selected && p == self.workspace.focused {
                 colors.focus_accent
             } else {
                 colors.secondary
             };
-            let (label, tip) = cell_text(name, self.fonts.files.at(DETAIL_SIZE), color);
+            let (label, tip) = cell_text(name, self.appearance.fonts.files.at(DETAIL_SIZE), color);
             let measured = cells.clone();
             heads = heads.child(
                 self.cell(p, col)
@@ -550,7 +558,11 @@ impl Deck {
         cx: &Context<Self>,
     ) -> AnyElement {
         let entry = &tab.entries[i];
-        let (icon, color) = file_mark(entry.dir, entry.extension.as_deref(), self.palette);
+        let (icon, color) = file_mark(
+            entry.dir,
+            entry.extension.as_deref(),
+            self.appearance.palette,
+        );
         let edge = if view.mode == ViewMode::Icons {
             view.icon_size.edge()
         } else {
@@ -565,7 +577,7 @@ impl Deck {
                 img(image)
                     .size(px(edge))
                     .flex_shrink_0()
-                    .when(self.palette.modern && key.is_thumbnail(), |s| {
+                    .when(self.appearance.palette.modern && key.is_thumbnail(), |s| {
                         s.rounded(px(5.))
                     })
                     .object_fit(ObjectFit::Contain)
@@ -594,7 +606,11 @@ impl Deck {
         } else {
             parent.into_owned()
         };
-        let (label, tip) = cell_text(label, self.fonts.files.at(DETAIL_SIZE), self.palette.muted);
+        let (label, tip) = cell_text(
+            label,
+            self.appearance.fonts.files.at(DETAIL_SIZE),
+            self.appearance.palette.muted,
+        );
         row()
             .id(("tag-origin", i))
             .w_full()
@@ -604,8 +620,8 @@ impl Deck {
             .when(entry.unavailable, |s| {
                 s.gap(px(3.)).child(glyph(
                     "circle-alert",
-                    self.fonts.files.at(12.),
-                    self.palette.secondary,
+                    self.appearance.fonts.files.at(12.),
+                    self.appearance.palette.secondary,
                 ))
             })
             .child(label.text_ellipsis_start())
@@ -620,14 +636,14 @@ impl Deck {
         icon: AnyElement,
         editor: Option<Div>,
     ) -> Div {
-        let colors = self.palette;
-        let focused_selection = selected && p == self.focused;
+        let colors = self.appearance.palette;
+        let focused_selection = selected && p == self.workspace.focused;
         let detail = if focused_selection {
             colors.ink
         } else {
             colors.metadata
         };
-        let font = &self.fonts.files;
+        let font = &self.appearance.fonts.files;
         let cell = |col| {
             self.cell(p, col)
                 .id(("list-cell", col as usize))
@@ -693,7 +709,7 @@ impl Deck {
         };
         row()
             .w_full()
-            .h(self.panes[p].tab().metrics.list)
+            .h(self.workspace.panes[p].tab().metrics.list)
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
@@ -725,8 +741,8 @@ impl Deck {
     ) -> Stateful<Div> {
         let (name, tip) = cell_text(
             entry.name.clone(),
-            self.fonts.files.at(12.),
-            self.palette.ink,
+            self.appearance.fonts.files.at(12.),
+            self.appearance.palette.ink,
         );
         row()
             .id(("entry", i))
@@ -764,7 +780,7 @@ impl Deck {
             .gap(px(4.))
             .child(icon);
         let line_height = tab.metrics.caption_line;
-        let size = px(self.fonts.files.at(12.));
+        let size = px(self.appearance.fonts.files.at(12.));
         if let Some(field) = editor {
             return item.child(
                 row()
@@ -780,7 +796,7 @@ impl Deck {
         // second line in the middle so the extension remains visible.
         let mut wrapper = window
             .text_system()
-            .line_wrapper(font(self.fonts.files.family.clone()), size);
+            .line_wrapper(font(self.appearance.fonts.files.family.clone()), size);
         let split = wrapper
             .wrap_line(
                 &[LineFragment::text(name)],

@@ -81,7 +81,7 @@ impl Deck {
     }
 
     pub fn drive_key(&mut self, p: usize, key: &str, cx: &mut Context<Self>) -> bool {
-        let tab = self.panes[p].tab_mut();
+        let tab = self.workspace.panes[p].tab_mut();
         let index = self
             .volumes
             .keys()

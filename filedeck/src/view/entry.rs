@@ -13,8 +13,8 @@ impl DraggedFiles {
     }
 
     fn start(&self, deck: &Deck, pane: usize, index: usize, offset: Point<Pixels>) -> EntryPreview {
-        let colors = deck.palette;
-        let tab = deck.panes[pane].tab();
+        let colors = deck.appearance.palette;
+        let tab = deck.workspace.panes[pane].tab();
         let paths = self.0.get_or_init(|| {
             if tab.selected.contains(index) {
                 tab.selected_paths()
@@ -22,7 +22,9 @@ impl DraggedFiles {
                 Vec::new()
             }
         });
-        let scrolls = deck.panes[..deck.layout.count()]
+        let scrolls = deck
+            .workspace
+            .visible()
             .iter()
             .map(|pane| pane.tab().scroll.0.borrow().base_handle.clone())
             .collect();
@@ -45,14 +47,6 @@ impl DraggedFiles {
     }
 }
 
-fn highlight_selection<T: Styled>(item: T, colors: Palette, focused: bool) -> T {
-    item.bg(if focused {
-        colors.focused_selection
-    } else {
-        colors.retained_selection
-    })
-}
-
 impl Deck {
     pub(super) fn file_drop_target<E: InteractiveElement>(
         &self,
@@ -63,7 +57,7 @@ impl Deck {
     ) -> E {
         let dest = dir.to_owned();
         let target = dest.clone();
-        let accent = self.palette.accent;
+        let accent = self.appearance.palette.accent;
         element
             .drag_over::<DraggedFiles>(move |s, drag, _, _| {
                 if can_move_to(drag.paths(), &target) {
@@ -89,7 +83,7 @@ impl Deck {
     ) -> AnyElement {
         let e = &tab.entries[i];
         let selected = tab.selected.contains(i);
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let artwork = self.file_image(tab, i, tab.view, window.scale_factor(), cx);
         let path = e.path.clone();
         let dir = e.dir;
@@ -119,10 +113,10 @@ impl Deck {
         };
         let list = tab.view.mode == ViewMode::List;
         let item = item
-            .font_family(self.fonts.files.family.clone())
+            .font_family(self.appearance.fonts.files.family.clone())
             .when(colors.modern && !list, |s| s.rounded(CONTROL_RADIUS))
             .when(selected && !list, |s| {
-                highlight_selection(s, colors, self.focused == p)
+                highlight_selection(s, colors, self.workspace.focused == p)
             });
         // Text selection in the editor must not drag or open the underlying file.
         if editor.is_some() {
@@ -143,7 +137,7 @@ impl Deck {
     ) -> AnyElement {
         let owner = cx.weak_entity();
         let deck = cx.entity();
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         item.on_drag(DraggedFiles::default(), move |drag, offset, _, cx| {
             cx.new(|cx| drag.start(deck.read(cx), p, i, offset))
         })
@@ -201,8 +195,8 @@ impl Deck {
     // Keep the full-width hover target and the marquee gutter independent
     // of the inset selection background.
     fn list_row(&self, p: usize, tab: &Tab, i: usize) -> Stateful<Div> {
-        let colors = self.palette;
-        let focused = p == self.focused;
+        let colors = self.appearance.palette;
+        let focused = p == self.workspace.focused;
         let selected = tab.selected.contains(i);
         let row = div().id(("list-row", i)).w_full().pl(FileLayout::GUTTER);
         if !colors.modern {
@@ -240,7 +234,7 @@ impl Deck {
         layout: FileLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let message = if tab.is_loading() {
             Some(("loader", t!("folder.loading").into()))
         } else if let Some(e) = &tab.error {
@@ -267,7 +261,7 @@ impl Deck {
         let row_height = layout.row_height;
         uniform_list(("files", tab.id), row_count, move |range, window, cx| {
             owner.update(cx, |d, cx| {
-                let tab = d.panes[p].tab();
+                let tab = d.workspace.panes[p].tab();
                 let render_row = |line: usize| {
                     let entries = layout.entries(line, tab.entries.len());
                     if tab.view.mode == ViewMode::List {

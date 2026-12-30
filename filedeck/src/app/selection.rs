@@ -45,7 +45,7 @@ impl Selection {
                 .anchor
                 .filter(|&i| Some(i) != tab.selected.lead)
                 .and_then(name),
-            preview: tab.preview_index.and_then(name),
+            preview: tab.preview.index().and_then(name),
         }
     }
 
@@ -165,12 +165,12 @@ impl Tab {
 
 impl Deck {
     pub fn select(&mut self, p: usize, action: Select, cx: &mut Context<Self>) {
-        self.focused = p;
-        let tab = self.panes[p].tab_mut();
+        self.workspace.focused = p;
+        let tab = self.workspace.panes[p].tab_mut();
         if tab.is_loading() {
             return;
         }
-        tab.pending_click = None;
+        tab.preview.cancel_click();
         tab.marquee = None;
         tab.selected.apply(action, tab.entries.len());
         cx.notify();
@@ -213,12 +213,12 @@ impl Deck {
         additive: bool,
         cx: &mut Context<Self>,
     ) {
-        self.focused = p;
-        let tab = self.panes[p].tab_mut();
+        self.workspace.focused = p;
+        let tab = self.workspace.panes[p].tab_mut();
         if tab.is_loading() || tab.entries.is_empty() {
             return;
         }
-        tab.pending_click = None;
+        tab.preview.cancel_click();
         let scroll = &tab.scroll.0.borrow().base_handle;
         let start = position - scroll.bounds().origin - scroll.offset();
         let before = if additive {
@@ -243,7 +243,7 @@ impl Deck {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.panes[p].tab_mut();
+        let tab = self.workspace.panes[p].tab_mut();
         let Some(drag) = tab.marquee.as_mut() else {
             return;
         };
@@ -266,7 +266,7 @@ impl Deck {
     }
 
     pub fn end_marquee(&mut self, p: usize, cancel: bool, cx: &mut Context<Self>) {
-        let tab = self.panes[p].tab_mut();
+        let tab = self.workspace.panes[p].tab_mut();
         if let Some(drag) = tab.marquee.take() {
             if cancel {
                 tab.selected = drag.before;

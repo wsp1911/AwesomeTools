@@ -159,13 +159,18 @@ impl Session {
 
     fn capture(deck: &Deck) -> Self {
         Self {
-            window_size: deck.window_size,
-            layout: deck.layout,
-            focused: deck.focused,
-            sidebar_width: deck.sidebar_width,
-            splits: deck.splits.clone(),
-            folder_views: deck.folder_views.clone(),
-            panes: deck.panes.iter().map(SavedPane::capture).collect(),
+            window_size: deck.session.window_size,
+            layout: deck.workspace.layout,
+            focused: deck.workspace.focused,
+            sidebar_width: deck.sidebar.width,
+            splits: deck.workspace.splits.clone(),
+            folder_views: deck.workspace.folder_views.clone(),
+            panes: deck
+                .workspace
+                .panes
+                .iter()
+                .map(SavedPane::capture)
+                .collect(),
         }
     }
 
@@ -265,12 +270,36 @@ impl Session {
     }
 }
 
+pub(super) struct SessionStore {
+    window_size: Size<Pixels>,
+    last_session: Option<Session>,
+    save_task: Option<gpui_kit::Task<()>>,
+}
+
+impl SessionStore {
+    pub(super) fn new(window_size: Size<Pixels>) -> Self {
+        Self {
+            window_size,
+            last_session: None,
+            save_task: None,
+        }
+    }
+
+    fn save(&mut self, current: Session) -> io::Result<()> {
+        if self.last_session.as_ref() != Some(&current) {
+            config::write(&config::file("layout.json")?, &current)?;
+            self.last_session = Some(current);
+        }
+        Ok(())
+    }
+}
+
 impl Deck {
     pub(super) fn track_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_bounds(window, |deck, window, cx| {
             let size = window.window_bounds().get_bounds().size;
-            if size != deck.window_size && size.width > px(0.) && size.height > px(0.) {
-                deck.window_size = size;
+            if size != deck.session.window_size && size.width > px(0.) && size.height > px(0.) {
+                deck.session.window_size = size;
                 cx.notify();
             }
         })
@@ -279,7 +308,7 @@ impl Deck {
         let handle = window.window_handle();
         cx.observe_self(move |deck, cx| {
             let delay = cx.background_executor().timer(Duration::from_millis(400));
-            deck.save_task = Some(cx.spawn(async move |this, cx| {
+            deck.session.save_task = Some(cx.spawn(async move |this, cx| {
                 delay.await;
                 let _ = this.update(cx, |deck, cx| {
                     if let Err(e) = deck.save_session() {
@@ -304,12 +333,7 @@ impl Deck {
 
     fn save_session(&mut self) -> io::Result<()> {
         let current = Session::capture(self);
-        if self.last_session.as_ref() == Some(&current) {
-            return Ok(());
-        }
-        config::write(&config::file("layout.json")?, &current)?;
-        self.last_session = Some(current);
-        Ok(())
+        self.session.save(current)
     }
 }
 
@@ -363,7 +387,7 @@ mod tests {
         tab.entries = files::tagged(paths.to_vec(), tab.sort);
         assert_eq!(tab.entries[0].path, paths[0]);
         tab.selected = Rows::single(1);
-        tab.preview_index = Some(0);
+        tab.preview.select(0);
         let saved = SavedPane::capture(&panes[0]);
         let restored: SavedPane =
             serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
@@ -606,7 +630,7 @@ mod tests {
         }
         tab.entries = files::list(cwd, tab.sort).unwrap();
         tab.selected = Rows::single(0);
-        tab.preview_index = Some(1);
+        tab.preview.select(1);
         let saved = Selection::capture(&tab);
         std::fs::write(cwd.join("a"), "sample").unwrap();
         let entries = files::list(cwd, tab.sort).unwrap();

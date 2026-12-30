@@ -114,7 +114,7 @@ impl Deck {
                     if let Ok(time) = metadata.modified() {
                         fields.push((t!("column.modified"), files::full_date(time)));
                     }
-                    let colors = deck.palette;
+                    let colors = deck.appearance.palette;
                     window.open_alert_dialog(cx, move |dialog, _, _| {
                         dialog
                             .entrance(DialogEntrance::None)

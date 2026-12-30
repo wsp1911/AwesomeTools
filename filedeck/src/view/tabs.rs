@@ -20,10 +20,10 @@ impl Render for DraggedTab {
 }
 impl Deck {
     pub(super) fn tab_strip(&self, p: usize, window: &Window, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
-        let font = &self.fonts.navigation;
-        let pane = &self.panes[p];
-        let active = p == self.focused;
+        let colors = self.appearance.palette;
+        let font = &self.appearance.fonts.navigation;
+        let pane = &self.workspace.panes[p];
+        let active = p == self.workspace.focused;
         let current = pane.active;
         // The context menu inherits the tab button's line height. Its 1em default clips descenders.
         let menu_line_height = window.text_style().line_height;
@@ -33,7 +33,7 @@ impl Deck {
             (false, true) => colors.focused_path,
             (false, false) => colors.strip,
         };
-        let top_right = self.layout.columns() - 1;
+        let top_right = self.workspace.layout.columns() - 1;
         let strip = row()
             .id(("tab-scroll", p))
             .h_full()
@@ -124,10 +124,10 @@ impl Deck {
                     })
                     .child(content)
                     .on_click(cx.listener(move |d, _, _, cx| {
-                        d.panes[p].tab_scroll.scroll_to_item(index);
+                        d.workspace.panes[p].tab_scroll.scroll_to_item(index);
                         d.select_tab(p, index, cx);
                     }))
-                    .when(self.layout.count() > 1, |tab| {
+                    .when(self.workspace.layout.count() > 1, |tab| {
                         tab.on_drag(
                             DraggedTab {
                                 pane: p,

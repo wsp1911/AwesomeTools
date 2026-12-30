@@ -78,7 +78,7 @@ impl Deck {
             .map(|app| app.name.clone())
             .unwrap_or_else(|| t!("file_default.none").into_owned());
         let owner = cx.entity();
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let change = selection
                 .read(cx)

@@ -2,7 +2,7 @@ use super::*;
 
 impl Deck {
     pub(super) fn computer_view(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         if self.volumes.is_empty() {
             return column()
                 .flex_1()
@@ -14,7 +14,7 @@ impl Deck {
         let count = self.volumes.len();
         let list = uniform_list(("computer-drives", tab.id), count, move |range, _, cx| {
             owner.update(cx, |deck, cx| {
-                let selected = deck.panes[p].tab().selected_drive;
+                let selected = deck.workspace.panes[p].tab().selected_drive;
                 deck.volumes
                     .iter()
                     .skip(range.start)
@@ -37,7 +37,8 @@ impl Deck {
                             .flex_1()
                             .gap(px(5.))
                             .child(
-                                deck.fonts
+                                deck.appearance
+                                    .fonts
                                     .files
                                     .label(title.clone(), 14., colors.ink)
                                     .font_weight(FontWeight::MEDIUM),
@@ -59,17 +60,17 @@ impl Deck {
                                         )),
                                 )
                             })
-                            .child(
-                                deck.fonts
-                                    .files
-                                    .label(capacity.clone(), 12., colors.secondary),
-                            );
+                            .child(deck.appearance.fonts.files.label(
+                                capacity.clone(),
+                                12.,
+                                colors.secondary,
+                            ));
                         row()
                             .id(("drive-root", letter as usize))
                             .role(Role::Link)
                             .aria_label(format!("{title}, {capacity}"))
                             .w_full()
-                            .h(px(82.) + deck.fonts.files.extra_height() * 2.)
+                            .h(px(82.) + deck.appearance.fonts.files.extra_height() * 2.)
                             .px(px(18.))
                             .gap(px(14.))
                             .border_b_1()
@@ -79,7 +80,7 @@ impl Deck {
                                 s.hover(|s| s.bg(colors.strip))
                             })
                             .when(selected == Some(letter), |s| {
-                                highlight_selection(s, colors, deck.focused == p)
+                                highlight_selection(s, colors, deck.workspace.focused == p)
                             })
                             .child(glyph("hard-drive", 27., colors.accent))
                             .child(info)

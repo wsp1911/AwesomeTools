@@ -268,14 +268,17 @@ impl SettingsDialog {
         let theme = cx.new(|cx| {
             ThemeEditor::new(
                 deck.settings.appearance.clone(),
-                deck.wallpaper.clone(),
-                deck.panes[deck.focused].tab().location.label(),
+                deck.appearance.wallpaper.clone(),
+                deck.workspace.panes[deck.workspace.focused]
+                    .tab()
+                    .location
+                    .label(),
                 window,
                 cx,
             )
         });
         Self {
-            colors: deck.palette,
+            colors: deck.appearance.palette,
             filter,
             navigation: deck.settings_navigation.clone(),
             selected: deck.settings_navigation.last.get(),
@@ -370,11 +373,11 @@ impl SettingsDialog {
             let previous_position = deck.settings.preview_position;
             deck.settings.save(draft)?;
             if previous_position != deck.settings.preview_position {
-                for pane in &mut deck.panes {
+                for pane in &mut deck.workspace.panes {
                     pane.preview_position = None;
                 }
             }
-            deck.wallpaper = Wallpaper::for_settings(
+            deck.appearance.wallpaper = Wallpaper::for_settings(
                 deck.settings.appearance.background_image.as_ref(),
                 self.theme.read(cx).wallpaper.clone(),
                 cx,
@@ -383,8 +386,8 @@ impl SettingsDialog {
                 || previous.choice != deck.settings.appearance.choice
                 || previous.custom != deck.settings.appearance.custom;
             if theme_changed {
-                deck.palette = deck.settings.appearance.palette();
-                deck.palette.apply(window, cx);
+                deck.appearance.palette = deck.settings.appearance.palette();
+                deck.appearance.palette.apply(window, cx);
             }
             if theme_changed || previous_fonts != deck.settings.fonts {
                 deck.apply_fonts(cx);

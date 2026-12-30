@@ -163,6 +163,14 @@ impl Render for EntryPreview {
     }
 }
 
+fn highlight_selection<T: Styled>(item: T, colors: Palette, focused: bool) -> T {
+    item.bg(if focused {
+        colors.focused_selection
+    } else {
+        colors.retained_selection
+    })
+}
+
 pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
@@ -300,15 +308,26 @@ impl Layout {
 impl Deck {
     fn edit_field(&self, editor: &InlineEdit, cx: &Context<Self>) -> Div {
         let (label, height, size, font) = match editor.target {
-            EditTarget::Address => (t!("dialog.go_to"), 25., 13., &self.fonts.navigation),
-            EditTarget::Folder => (t!("menu.rename_folder"), 25., 13., &self.fonts.navigation),
+            EditTarget::Address => (
+                t!("dialog.go_to"),
+                25.,
+                13.,
+                &self.appearance.fonts.navigation,
+            ),
+            EditTarget::Folder => (
+                t!("menu.rename_folder"),
+                25.,
+                13.,
+                &self.appearance.fonts.navigation,
+            ),
             EditTarget::Entry(_) => {
-                let list = self.panes[self.focused].tab().view.mode == ViewMode::List;
+                let list =
+                    self.workspace.panes[self.workspace.focused].tab().view.mode == ViewMode::List;
                 (
                     t!("dialog.rename"),
                     22.,
                     if list { 13. } else { 12. },
-                    &self.fonts.files,
+                    &self.appearance.fonts.files,
                 )
             }
         };
@@ -334,7 +353,7 @@ impl Deck {
 }
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         self.check_edit(window, cx);
         if !self.notice.is_empty() {
             let notice = std::mem::take(&mut self.notice);
@@ -356,7 +375,8 @@ impl Render for Deck {
                     .min_w_0()
                     .when(!colors.modern, |s| {
                         s.children(
-                            self.wallpaper
+                            self.appearance
+                                .wallpaper
                                 .as_ref()
                                 .zip(self.settings.appearance.background_image.as_ref())
                                 .and_then(|(wallpaper, settings)| {

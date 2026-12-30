@@ -27,8 +27,8 @@ fn visible_parents(available: Pixels, widths: impl Iterator<Item = Pixels>) -> u
 
 impl Deck {
     pub(super) fn address(&self, p: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.palette;
-        let font = &self.fonts.navigation;
+        let colors = self.appearance.palette;
+        let font = &self.appearance.fonts.navigation;
         if let Some(editor) = &self.editor
             && editor.tab_id == tab.id
             && !matches!(editor.target, EditTarget::Entry(_))

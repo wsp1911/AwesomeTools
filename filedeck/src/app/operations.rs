@@ -24,7 +24,13 @@ pub enum ClipboardAction {
 }
 
 #[derive(Default)]
-pub(super) struct FileClipboard {
+pub(super) struct FileOperations {
+    clipboard: FileClipboard,
+    next_operation_id: usize,
+}
+
+#[derive(Default)]
+struct FileClipboard {
     system: Option<arboard::Clipboard>,
     cut: Option<Cut>,
     cut_id: u64,
@@ -46,7 +52,7 @@ impl FileClipboard {
         Ok(self.system.as_mut().unwrap())
     }
 
-    pub(super) fn cancel_cut(&mut self) {
+    fn cancel_cut(&mut self) {
         self.cut = None;
     }
 
@@ -275,12 +281,12 @@ impl Changes {
         if self.directories.is_empty() {
             return;
         }
-        deck.clipboard.update_cut(&self);
+        deck.operations.clipboard.update_cut(&self);
         if !self.moved.is_empty() || !self.deleted.is_empty() {
-            let mut tags = deck.tags.clone();
+            let mut tags = deck.sidebar.tags.clone();
             tags.update_paths(|path| self.update_saved_path(path));
             deck.replace_tags(tags, cx);
-            deck.folder_views = std::mem::take(&mut deck.folder_views)
+            deck.workspace.folder_views = std::mem::take(&mut deck.workspace.folder_views)
                 .into_iter()
                 .filter_map(|(mut path, view)| {
                     (self.update_saved_path(&mut path) && path.to_str().is_some())
@@ -289,20 +295,21 @@ impl Changes {
                 .collect();
         }
         let reload: Vec<_> = deck
+            .workspace
             .panes
             .iter_mut()
             .flat_map(|pane| &mut pane.tabs)
             .filter_map(|tab| {
                 let mode = self.reload(tab)?;
                 if matches!(mode, Load::Read)
-                    && let Some(view) = deck.folder_views.get(tab.location.folder()?)
+                    && let Some(view) = deck.workspace.folder_views.get(tab.location.folder()?)
                 {
                     tab.view = *view;
                 }
                 Some((tab.id, mode))
             })
             .collect();
-        if !self.moved.is_empty() && deck.can_save_places {
+        if !self.moved.is_empty() && deck.sidebar.can_save_places {
             deck.update_places(cx, |places| {
                 for path in places.paths_mut() {
                     if let PathChange::Moved(to) = self.path_change(path) {
@@ -348,6 +355,13 @@ impl Deck {
         });
     }
 
+    pub fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.operations.clipboard.cancel_cut();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+            path.display().to_string(),
+        ));
+    }
+
     pub fn put_files(
         &mut self,
         paths: &[PathBuf],
@@ -357,7 +371,7 @@ impl Deck {
         if paths.is_empty() {
             return;
         }
-        self.notice = match self.clipboard.write(paths, action) {
+        self.notice = match self.operations.clipboard.write(paths, action) {
             Ok(()) if action == ClipboardAction::Cut => {
                 t!("notice.cut", count = paths.len()).into()
             }
@@ -368,24 +382,30 @@ impl Deck {
     }
 
     pub fn paste(&mut self, p: usize, cx: &mut Context<Self>) {
-        self.focused = p;
-        if let Some(path) = self.panes[p].tab().location.folder() {
+        self.workspace.focused = p;
+        if let Some(path) = self.workspace.panes[p].tab().location.folder() {
             self.paste_into(path.to_owned(), cx);
         }
     }
 
     pub fn paste_into(&mut self, dest: PathBuf, cx: &mut Context<Self>) {
-        match self.clipboard.system().and_then(|c| c.get().file_list()) {
+        match self
+            .operations
+            .clipboard
+            .system()
+            .and_then(|c| c.get().file_list())
+        {
             Ok(paths) if !paths.is_empty() => {
                 if let Some((paths, batch)) =
-                    self.clipboard
+                    self.operations
+                        .clipboard
                         .resolve(paths, platform::clipboard_sequence(), dest)
                 {
                     self.batch(paths, batch, cx);
                 }
             }
             _ => {
-                self.clipboard.cancel_cut();
+                self.operations.clipboard.cancel_cut();
                 self.notice = t!("notice.clipboard_empty").into();
             }
         }
@@ -442,8 +462,8 @@ impl Deck {
         cx: &mut Context<Self>,
     ) {
         let handle = self.window;
-        let id = self.next_operation_id;
-        self.next_operation_id += 1;
+        let id = self.operations.next_operation_id;
+        self.operations.next_operation_id += 1;
         // Replace this job's progress without dismissing notices from concurrent jobs.
         let notify = move |message: String, cx: &mut AsyncApp| {
             let _ = handle.update(cx, |_, window, cx| {

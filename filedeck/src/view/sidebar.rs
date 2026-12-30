@@ -16,11 +16,15 @@ fn group_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> But
 }
 impl Deck {
     pub(super) fn sidebar_row_height(&self) -> Pixels {
-        px(if self.palette.modern { 30. } else { 28. }) + self.fonts.navigation.extra_height()
+        px(if self.appearance.palette.modern {
+            30.
+        } else {
+            28.
+        }) + self.appearance.fonts.navigation.extra_height()
     }
 
     fn section(&self, title: impl Into<SharedString>) -> Div {
-        let font = &self.fonts.navigation;
+        let font = &self.appearance.fonts.navigation;
         row()
             .justify_between()
             .mb(px(2.))
@@ -28,7 +32,7 @@ impl Deck {
             .flex_shrink_0()
             .px(px(6.))
             .child(
-                font.label(title, DETAIL_SIZE, self.palette.muted)
+                font.label(title, DETAIL_SIZE, self.appearance.palette.muted)
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD),
             )
@@ -40,9 +44,13 @@ impl Deck {
         icon: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let colors = self.palette;
-        let active =
-            colors.modern && self.panes[self.focused].tab().location.folder() == Some(&path);
+        let colors = self.appearance.palette;
+        let active = colors.modern
+            && self.workspace.panes[self.workspace.focused]
+                .tab()
+                .location
+                .folder()
+                == Some(&path);
         row()
             .id(id)
             .h(self.sidebar_row_height())
@@ -63,11 +71,14 @@ impl Deck {
                 },
             ))
             .child(
-                self.fonts
+                self.appearance
+                    .fonts
                     .navigation
                     .label(files::label(&path), 13., colors.ink),
             )
-            .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
+            .on_click(
+                cx.listener(move |d, _, _, cx| d.navigate(d.workspace.focused, path.clone(), cx)),
+            )
     }
 
     fn section_heading(
@@ -77,7 +88,7 @@ impl Deck {
         group: Option<usize>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let section = &self.places.section_order[visible[index]];
+        let section = &self.sidebar.places.section_order[visible[index]];
         let title: SharedString = match section {
             Section::Drives => t!("sidebar.drives").into(),
             Section::Frequent => t!("sidebar.frequent").into(),
@@ -97,7 +108,7 @@ impl Deck {
                     cx.stop_propagation();
                     if let Some((to, target)) = target {
                         deck.update_places(cx, |places| places.section_order.swap(current, target));
-                        deck.sidebar_scroll.scroll_to_item(to);
+                        deck.sidebar.scroll.scroll_to_item(to);
                     }
                 }))
         };
@@ -132,7 +143,13 @@ impl Deck {
             };
             actions = actions.child(
                 group_button("pin", label)
-                    .disabled(self.panes[self.focused].tab().location.folder().is_none())
+                    .disabled(
+                        self.workspace.panes[self.workspace.focused]
+                            .tab()
+                            .location
+                            .folder()
+                            .is_none(),
+                    )
                     .ghost()
                     .on_click(cx.listener(move |deck, _, _, cx| deck.pin(group, cx))),
             );
@@ -145,7 +162,8 @@ impl Deck {
             .child(actions)
             .when(*section == Section::Drives, |s| {
                 s.child(
-                    self.palette
+                    self.appearance
+                        .palette
                         .tool("rescan", "refresh-cw", t!("sidebar.refresh_drives"))
                         .on_click(cx.listener(|d, _, _, cx| d.refresh_drives(cx))),
                 )
@@ -158,9 +176,14 @@ impl Deck {
     }
 
     fn sidebar_section(&self, visible: &[usize], index: usize, cx: &Context<Self>) -> Div {
-        let section = &self.places.section_order[visible[index]];
+        let section = &self.sidebar.places.section_order[visible[index]];
         let group = match section {
-            Section::Group(name) => self.places.groups.iter().position(|g| &g.name == name),
+            Section::Group(name) => self
+                .sidebar
+                .places
+                .groups
+                .iter()
+                .position(|g| &g.name == name),
             _ => None,
         };
         let block = column()
@@ -170,11 +193,12 @@ impl Deck {
             Section::Drives => {
                 let volumes = column()
                     .id("volumes")
-                    .h(self.drive_row_height() * self.drives.len().min(4))
+                    .h(self.drive_row_height() * self.sidebar.drives.len().min(4))
                     .flex_shrink_0()
                     .overflow_y_scroll()
                     .children(
-                        self.drives
+                        self.sidebar
+                            .drives
                             .iter()
                             .enumerate()
                             .map(|(i, drive)| self.drive_row(i, drive, cx)),
@@ -182,7 +206,7 @@ impl Deck {
                 block.child(volumes.overflow_y_scrollbar())
             }
             Section::Frequent => {
-                let mut frequent = self.places.visits.iter().collect::<Vec<_>>();
+                let mut frequent = self.sidebar.places.visits.iter().collect::<Vec<_>>();
                 frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
                 block.children(
                     frequent.into_iter().take(5).enumerate().map(|(i, v)| {
@@ -190,25 +214,32 @@ impl Deck {
                     }),
                 )
             }
-            Section::Recent => {
-                block.children(
-                    self.places.visits.iter().take(5).enumerate().map(|(i, v)| {
-                        self.location(("recent", i).into(), v.path.clone(), "clock", cx)
-                    }),
-                )
-            }
+            Section::Recent => block.children(
+                self.sidebar
+                    .places
+                    .visits
+                    .iter()
+                    .take(5)
+                    .enumerate()
+                    .map(|(i, v)| self.location(("recent", i).into(), v.path.clone(), "clock", cx)),
+            ),
             Section::Tags => self.tag_rows(block, cx),
             Section::Favorites | Section::Group(_) => {
                 let paths = match group {
-                    Some(g) => &self.places.groups[g].paths,
-                    None => &self.places.favorites,
+                    Some(g) => &self.sidebar.places.groups[g].paths,
+                    None => &self.sidebar.places.favorites,
                 };
                 block
                     .when(group.is_none() && paths.is_empty(), |s| {
                         s.child(
-                            self.fonts
+                            self.appearance
+                                .fonts
                                 .navigation
-                                .label(t!("sidebar.no_favorites"), 12., self.palette.muted)
+                                .label(
+                                    t!("sidebar.no_favorites"),
+                                    12.,
+                                    self.appearance.palette.muted,
+                                )
                                 .flex_shrink_0()
                                 .px(px(10.)),
                         )
@@ -223,26 +254,26 @@ impl Deck {
             None => (
                 ElementId::from(("star", index)),
                 "star",
-                &self.places.favorites,
+                &self.sidebar.places.favorites,
             ),
             Some(g) => (
                 format!("group-{g}-{index}").into(),
                 "folder",
-                &self.places.groups[g].paths,
+                &self.sidebar.places.groups[g].paths,
             ),
         };
         let path = &paths[index];
         let place = match group {
             None => SidebarPlace::Favorite(path.clone()),
             Some(g) => SidebarPlace::GroupEntry {
-                group: self.places.groups[g].name.clone(),
+                group: self.sidebar.places.groups[g].name.clone(),
                 path: path.clone(),
             },
         };
         let mut item = self.location(id, path.clone(), icon, cx);
         if paths.len() > 1 {
-            let colors = self.palette;
-            let scroll = self.sidebar_scroll.clone();
+            let colors = self.appearance.palette;
+            let scroll = self.sidebar.scroll.clone();
             let name = SharedString::from(files::label(path));
             let grip = row()
                 .id("entry-grip")
@@ -308,7 +339,7 @@ impl Deck {
                     s
                 }
             })
-            .child(div().w_full().h(px(2.)).bg(self.palette.accent))
+            .child(div().w_full().h(px(2.)).bg(self.appearance.palette.accent))
             .on_drop(cx.listener(move |deck, drag: &DraggedEntry, _, cx| {
                 if let Some(to) = drag.destination(&target, slot) {
                     deck.update_places(cx, |places| {
@@ -350,18 +381,19 @@ impl Deck {
     }
 
     pub(super) fn max_sidebar_width(&self, window: &Window) -> Pixels {
-        let workspace_min =
-            self.palette.pane_min_width() * self.layout.columns() as f32 + self.palette.panel_gap();
+        let workspace_min = self.appearance.palette.pane_min_width()
+            * self.workspace.layout.columns() as f32
+            + self.appearance.palette.panel_gap();
         (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH)
     }
 
     fn drive_row_height(&self) -> Pixels {
-        px(46.) + self.fonts.navigation.extra_height() * 2.
+        px(46.) + self.appearance.fonts.navigation.extra_height() * 2.
     }
 
     fn drive_row(&self, i: usize, drive: &Drive, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.palette;
-        let font = &self.fonts.navigation;
+        let colors = self.appearance.palette;
+        let font = &self.appearance.fonts.navigation;
         let path = drive.path.clone();
         let name: SharedString = drive
             .name
@@ -373,7 +405,7 @@ impl Deck {
             let free = files::size(drive.free);
             // At large navigation sizes, keep the number and unit together
             // even when there isn't room for the "free" suffix.
-            let summary = if self.sidebar_width < px(65. + font.at(11.) * 7.5) {
+            let summary = if self.sidebar.width < px(65. + font.at(11.) * 7.5) {
                 free.clone().into()
             } else {
                 t!("sidebar.free", size = &free)
@@ -429,28 +461,31 @@ impl Deck {
                     )),
             )
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(420.)).build(window, cx))
-            .on_click(cx.listener(move |d, _, _, cx| d.navigate(d.focused, path.clone(), cx)))
+            .on_click(
+                cx.listener(move |d, _, _, cx| d.navigate(d.workspace.focused, path.clone(), cx)),
+            )
     }
 
     pub(super) fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let max_width = self.max_sidebar_width(window);
         // GPUI starts the drag on the first move. A quick drag can end before
         // on_drag_move receives a second event, so apply the initial position too.
         let owner = cx.entity();
         let resize = move |deck: &mut Deck, width: Pixels, cx: &mut Context<Self>| {
-            deck.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, max_width);
+            deck.sidebar.width = width.clamp(MIN_SIDEBAR_WIDTH, max_width);
             cx.notify();
         };
         let mut side = column()
             .id("locations")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.sidebar_scroll)
+            .track_scroll(&self.sidebar.scroll)
             .px(px(10.))
             .pb(px(16.));
         // Keep indices into the saved order so hidden sections stay in place.
         let visible: Vec<_> = self
+            .sidebar
             .places
             .section_order
             .iter()
@@ -460,7 +495,7 @@ impl Deck {
                 Section::Frequent => self.settings.enabled(Toggle::Frequent),
                 Section::Recent => self.settings.enabled(Toggle::Recent),
                 Section::Tags => {
-                    self.settings.enabled(Toggle::Tags) && self.tags.used().next().is_some()
+                    self.settings.enabled(Toggle::Tags) && self.sidebar.tags.used().next().is_some()
                 }
                 Section::Favorites | Section::Group(_) => true,
             })
@@ -471,7 +506,13 @@ impl Deck {
         }
         side = side.child(
             group_button("group", t!("sidebar.new_group"))
-                .disabled(self.panes[self.focused].tab().location.folder().is_none())
+                .disabled(
+                    self.workspace.panes[self.workspace.focused]
+                        .tab()
+                        .location
+                        .folder()
+                        .is_none(),
+                )
                 .outline()
                 .invisible()
                 .group_hover("sidebar-content", |s| s.visible())
@@ -479,7 +520,11 @@ impl Deck {
                 .w_full()
                 .h(self.sidebar_row_height())
                 .on_click(cx.listener(|d, _, w, cx| {
-                    if let Some(path) = d.panes[d.focused].tab().location.folder() {
+                    if let Some(path) = d.workspace.panes[d.workspace.focused]
+                        .tab()
+                        .location
+                        .folder()
+                    {
                         d.prompt_create(Create::Group, path.to_owned(), w, cx);
                     }
                 })),
@@ -495,7 +540,8 @@ impl Deck {
                 };
                 side.child(
                     window_header(false, colors).pl(inset).child(
-                        self.fonts
+                        self.appearance
+                            .fonts
                             .navigation
                             .label("FileDeck", 13., colors.ink)
                             .font_weight(FontWeight::SEMIBOLD),
@@ -508,11 +554,11 @@ impl Deck {
                     .flex_1()
                     .min_h_0()
                     .child(side)
-                    .vertical_scrollbar(&self.sidebar_scroll),
+                    .vertical_scrollbar(&self.sidebar.scroll),
             );
         column()
             .relative()
-            .w(self.sidebar_width.min(max_width))
+            .w(self.sidebar.width.min(max_width))
             .flex_shrink_0()
             .when(colors.modern, |s| s.p(PANEL_GAP * 0.5))
             .on_drag_move(
@@ -536,7 +582,7 @@ impl Deck {
                     .with_appearance(colors.divider())
                     .inside(HandleEdge::Trailing)
                     .on_double_click(cx.listener(|deck, _, _, cx| {
-                        deck.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
+                        deck.sidebar.width = DEFAULT_SIDEBAR_WIDTH;
                         cx.notify();
                     }))
                     .on_drag(ResizeSidebar, move |_, _, window, cx| {
@@ -547,8 +593,8 @@ impl Deck {
     }
 
     fn sidebar_tools(&self, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
-        let current = self.layout;
+        let colors = self.appearance.palette;
+        let current = self.workspace.layout;
         let deck = cx.entity();
         let picker = Popover::new("layout-picker")
             .anchor(Anchor::BottomLeft)
@@ -591,7 +637,9 @@ impl Deck {
                 colors
                     .tool("search", "search", t!("search.global"))
                     .accessibility_label(t!("search.global"))
-                    .on_click(cx.listener(|d, _, w, cx| d.open_search(d.focused, None, w, cx))),
+                    .on_click(
+                        cx.listener(|d, _, w, cx| d.open_search(d.workspace.focused, None, w, cx)),
+                    ),
             )
     }
 }

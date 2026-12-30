@@ -299,29 +299,34 @@ fn zoom_step(total: &mut Pixels, event: &ScrollEvent) -> Option<isize> {
 
 impl Deck {
     pub(super) fn file_metrics(&self) -> FileMetrics {
-        let mut metrics = FileMetrics::new(self.fonts.files.extra_height());
-        if self.palette.modern {
+        let mut metrics = FileMetrics::new(self.appearance.fonts.files.extra_height());
+        if self.appearance.palette.modern {
             metrics.list += px(2.);
         }
         metrics
     }
 
     pub fn apply_fonts(&mut self, cx: &mut Context<Self>) {
-        self.fonts = self.settings.fonts.apply(cx);
+        self.appearance.fonts = self.settings.fonts.apply(cx);
         let metrics = self.file_metrics();
-        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+        for tab in self
+            .workspace
+            .panes
+            .iter_mut()
+            .flat_map(|pane| &mut pane.tabs)
+        {
             tab.set_metrics(metrics);
         }
     }
 
     pub fn set_view(&mut self, p: usize, view: FileView, cx: &mut Context<Self>) {
-        self.focused = p;
-        let tab = self.panes[p].tab_mut();
+        self.workspace.focused = p;
+        let tab = self.workspace.panes[p].tab_mut();
         tab.marquee = None;
         tab.wheel_delta = px(0.);
         tab.reflow(view, tab.list_width);
         if let Some(path) = tab.location.folder()
-            && let Some(saved) = self.folder_views.get_mut(path)
+            && let Some(saved) = self.workspace.folder_views.get_mut(path)
         {
             *saved = view;
         }
@@ -329,7 +334,7 @@ impl Deck {
     }
 
     pub fn wheel_zoom(&mut self, p: usize, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let tab = self.panes[p].tab_mut();
+        let tab = self.workspace.panes[p].tab_mut();
         if tab.view.mode != ViewMode::Icons || tab.marquee.is_some() {
             return;
         }
@@ -344,14 +349,16 @@ impl Deck {
     }
 
     pub fn toggle_folder_view(&mut self, p: usize, cx: &mut Context<Self>) {
-        self.focused = p;
-        let tab = self.panes[p].tab();
+        self.workspace.focused = p;
+        let tab = self.workspace.panes[p].tab();
         let Some(path) = tab.location.folder() else {
             return;
         };
-        if self.folder_views.remove(path).is_none() {
+        if self.workspace.folder_views.remove(path).is_none() {
             if path.to_str().is_some() {
-                self.folder_views.insert(path.to_owned(), tab.view);
+                self.workspace
+                    .folder_views
+                    .insert(path.to_owned(), tab.view);
             } else {
                 self.notice = rust_i18n::t!("view.invalid_path").into_owned();
             }
@@ -360,7 +367,7 @@ impl Deck {
     }
 
     pub fn measure_list(&mut self, id: usize, width: Pixels, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tab_by_id(id) {
+        if let Some(tab) = self.workspace.tab_by_id(id) {
             let changed = tab.list_width != width;
             tab.reflow(tab.view, width);
             if changed && tab.view.mode != ViewMode::List {
@@ -602,7 +609,7 @@ mod tests {
     fn reflow_tracks_the_first_visible_file_when_selection_is_offscreen() {
         let mut tab = populated_tab();
         tab.selected = Rows::single(0);
-        tab.preview_index = Some(0);
+        tab.preview.select(0);
         tab.scroll
             .0
             .borrow()
@@ -615,6 +622,6 @@ mod tests {
         assert_eq!(pending.item_index, 2);
         assert_eq!(pending.strategy, ScrollStrategy::Top);
         assert_eq!(tab.selected.lead(), Some(0));
-        assert_eq!(tab.preview_index, Some(0));
+        assert_eq!(tab.preview.index(), Some(0));
     }
 }

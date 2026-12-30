@@ -2,9 +2,9 @@ use super::*;
 
 impl Deck {
     fn preview_contents(&self, tab: &Tab) -> impl IntoElement {
-        let colors = self.palette;
-        let body = match &tab.preview {
-            None if tab.preview_index.is_none() => {
+        let colors = self.appearance.palette;
+        let body = match tab.preview.result() {
+            None if tab.preview.index().is_none() => {
                 text(t!("preview.select_item"), 12., colors.muted)
             }
             None => text(t!("preview.loading"), 12., colors.muted),
@@ -28,8 +28,8 @@ impl Deck {
                     text(t!("preview.empty_file"), 12., colors.muted)
                 } else {
                     div()
-                        .font_family(self.fonts.preview.family.clone())
-                        .text_size(px(f32::from(self.fonts.preview.size)))
+                        .font_family(self.appearance.fonts.preview.family.clone())
+                        .text_size(px(f32::from(self.appearance.fonts.preview.size)))
                         .text_color(colors.secondary)
                         .child(s.clone())
                 })
@@ -46,7 +46,11 @@ impl Deck {
                         row()
                             .gap(px(8.))
                             .child(path_glyph(Path::new(name), *dir, 15., colors))
-                            .child(self.fonts.files.label(name.clone(), 12., colors.secondary)),
+                            .child(self.appearance.fonts.files.label(
+                                name.clone(),
+                                12.,
+                                colors.secondary,
+                            )),
                     );
                 }
                 contents.when(*more, |s| {
@@ -59,7 +63,7 @@ impl Deck {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .map(|s| match tab.preview {
+            .map(|s| match tab.preview.result() {
                 Some(Ok(Preview::Image(_))) => s.flex().overflow_hidden(),
                 _ => s.overflow_y_scroll(),
             })
@@ -76,12 +80,12 @@ impl Deck {
         mouse: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.panes[p].preview.resized(
+        let preview = self.workspace.panes[p].preview.resized(
             self.preview_position(p),
             bounds,
             mouse,
-            self.preview_grab,
-            self.palette.modern,
+            self.workspace.preview_grab,
+            self.appearance.palette.modern,
         );
         self.set_preview(p, preview, cx);
     }
@@ -104,7 +108,7 @@ impl Deck {
                 MouseButton::Left,
                 cx.listener(move |deck, event: &MouseDownEvent, _, _| {
                     // Keep the divider under the original grab point as the pane redraws.
-                    deck.preview_grab = event.position - origin.get();
+                    deck.workspace.preview_grab = event.position - origin.get();
                 }),
             )
             .role(Role::Button)
@@ -129,7 +133,7 @@ impl Deck {
     }
 
     fn preview_summary(&self, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let summary = row()
             .id(("preview-name", tab.id))
             .overflow_hidden()
@@ -138,14 +142,15 @@ impl Deck {
             .gap(px(7.))
             .pl(px(12.));
         let Some((i, entry)) = tab
-            .preview_index
+            .preview
+            .index()
             .and_then(|i| tab.entries.get(i).map(|entry| (i, entry)))
         else {
             return summary
                 .child(glyph("eye", 15., colors.secondary))
                 .child(text(t!("settings.preview"), 12., colors.secondary));
         };
-        let detail = match &tab.preview {
+        let detail = match tab.preview.result() {
             Some(Ok(Preview::Folder(children, more))) => {
                 let count = children.len();
                 Some(
@@ -188,8 +193,8 @@ impl Deck {
         area: Rc<Cell<Bounds<Pixels>>>,
         cx: &Context<Self>,
     ) -> Div {
-        let colors = self.palette;
-        let preview = self.panes[p].preview;
+        let colors = self.appearance.palette;
+        let preview = self.workspace.panes[p].preview;
         let right = self.preview_position(p) == PreviewPosition::Right;
         let (next, icon, label, arrow) = if right {
             (
@@ -215,7 +220,7 @@ impl Deck {
                     .tool(("preview-position", p), icon, label.clone())
                     .accessibility_label(label)
                     .on_click(cx.listener(move |deck, _, _, cx| {
-                        deck.panes[p].preview_position =
+                        deck.workspace.panes[p].preview_position =
                             (deck.settings.preview_position != next).then_some(next);
                         cx.notify();
                     })),

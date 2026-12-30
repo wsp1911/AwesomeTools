@@ -165,7 +165,8 @@ impl Tab {
         }
         self.error = None;
         self.restore = None;
-        self.update_preview(&listing.entries, listing.preview);
+        self.preview
+            .reconcile(&self.entries, &listing.entries, listing.preview);
         self.marquee = None;
         self.selected = listing.selected;
         self.entries = listing.entries;
@@ -179,31 +180,14 @@ impl Tab {
         if std::mem::take(&mut self.record_visit) {
             effects.visit = self.location.folder().map(PathBuf::from);
         }
-        effects.preview = self.preview_index.is_some() && visible;
+        effects.preview = self.preview.index().is_some() && visible;
         Some(effects)
     }
 
     fn clear_selection(&mut self) {
         self.marquee = None;
         self.selected = Rows::default();
-        self.pending_click = None;
-        self.preview_index = None;
-        self.preview = None;
-        self.preview_task = None;
-    }
-
-    fn update_preview(&mut self, entries: &[Entry], preview: Option<usize>) {
-        // Avoid re-decoding a large image on every write to an unrelated file.
-        let previous = self.preview_index.and_then(|i| self.entries.get(i));
-        let current = preview.and_then(|i| entries.get(i));
-        if !matches!((previous, current), (Some(a), Some(b))
-            if a.path == b.path && a.dir == b.dir && a.modified.is_some()
-                && a.modified == b.modified && a.size == b.size)
-        {
-            self.preview_task = None;
-            self.preview = None;
-        }
-        self.preview_index = preview;
+        self.preview = Default::default();
     }
 }
 
@@ -250,7 +234,7 @@ impl Scan {
 impl Deck {
     pub(super) fn load(&mut self, id: usize, mode: Load, cx: &mut Context<Self>) {
         let metrics = self.file_metrics();
-        let Some(tab) = self.tab_by_id(id) else {
+        let Some(tab) = self.workspace.tab_by_id(id) else {
             return;
         };
         tab.set_metrics(metrics);
@@ -270,10 +254,10 @@ impl Deck {
         let ready = scan
             .location
             .folder()
-            .and_then(|path| self.watches.get(path))
+            .and_then(|path| self.workspace.watches.get(path))
             .map(|watch| watch.ready.clone());
         let tagged = match scan.location {
-            Location::Tag(tag) if scan.resort.is_none() => self.tags.paths(tag),
+            Location::Tag(tag) if scan.resort.is_none() => self.sidebar.tags.paths(tag),
             _ => Vec::new(),
         };
         let revision = scan.revision;
@@ -290,18 +274,20 @@ impl Deck {
                 let resolved_view = result
                     .as_ref()
                     .ok()
-                    .and_then(|listing| deck.folder_views.get(listing.location.folder()?))
+                    .and_then(|listing| deck.workspace.folder_views.get(listing.location.folder()?))
                     .copied();
-                let pane = deck.panes[..deck.layout.count()]
+                let pane = deck
+                    .workspace
+                    .visible()
                     .iter()
                     .position(|p| p.tab().id == id);
-                let Some(effects) = deck.tab_by_id(id).and_then(|tab| {
+                let Some(effects) = deck.workspace.tab_by_id(id).and_then(|tab| {
                     tab.finish_load(revision, result, resolved_view, pane.is_some())
                 }) else {
                     return;
                 };
                 if let Some(path) = effects.visit
-                    && deck.can_save_places
+                    && deck.sidebar.can_save_places
                 {
                     deck.update_places(cx, |places| places.visit(path));
                 }
@@ -398,16 +384,16 @@ mod tests {
         let scan = start(&mut tab, Load::Watch);
         fs::write(dir.path().join("a"), "").unwrap();
         tab.selected = Rows::single(1);
-        tab.preview_index = Some(1);
-        tab.preview = Some(Ok(Preview::Text("text".into(), false)));
+        tab.preview.select(1);
+        tab.preview.finish(Ok(Preview::Text("text".into(), false)));
         assert!(complete(&mut tab, scan, true).preview);
         assert_eq!(tab.selected.lead(), Some(2));
-        assert_eq!(tab.preview_index, Some(2));
-        assert!(tab.preview.is_some());
+        assert_eq!(tab.preview.index(), Some(2));
+        assert!(tab.preview.result().is_some());
         fs::write(path, "changed").unwrap();
         let scan = start(&mut tab, Load::Watch);
         assert!(complete(&mut tab, scan, true).preview);
-        assert!(tab.preview.is_none());
+        assert!(tab.preview.result().is_none());
     }
 
     #[test]
@@ -450,12 +436,12 @@ mod tests {
             .position(|entry| entry.path == path)
             .unwrap();
         tab.selected = Rows::single(index);
-        tab.preview_index = Some(index);
+        tab.preview.select(index);
         tab.sort.reverse = true;
         let scan = start(&mut tab, Load::Resort);
         complete(&mut tab, scan, true);
         assert_eq!(tab.selected_paths(), [path]);
-        assert_eq!(tab.preview_index, Some(1 - index));
+        assert_eq!(tab.preview.index(), Some(1 - index));
     }
 
     #[test]

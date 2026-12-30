@@ -6,7 +6,7 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 impl Deck {
     fn list_wallpaper(&self, window: &Window, cx: &App) -> Option<Div> {
         let settings = self.settings.appearance.background_image.as_ref()?;
-        let sidebar = self.sidebar_width.min(self.max_sidebar_width(window));
+        let sidebar = self.sidebar.width.min(self.max_sidebar_width(window));
         let viewport = window.viewport_size();
         let workspace = Bounds::new(
             point(sidebar + PANEL_GAP * 0.5, PANEL_GAP * 0.5),
@@ -15,14 +15,15 @@ impl Deck {
                 viewport.height - PANEL_GAP,
             ),
         );
-        self.wallpaper
+        self.appearance
+            .wallpaper
             .as_ref()?
             .read(cx)
             .list_layer(workspace, settings.opacity)
     }
 
     fn file_status(&self, tab: &Tab) -> Div {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let count = tab.entries.len();
         let selected = tab.selected.len();
         let mut summary = if tab.is_loading() || tab.error.is_some() {
@@ -58,9 +59,9 @@ impl Deck {
     }
 
     fn navigation_bar(&self, p: usize, tab: &Tab, right_open: bool, cx: &Context<Self>) -> Div {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         row()
-            .h(px(34.) + self.fonts.navigation.extra_height())
+            .h(px(34.) + self.appearance.fonts.navigation.extra_height())
             .flex_shrink_0()
             .px(px(8.))
             .gap(px(4.))
@@ -72,7 +73,7 @@ impl Deck {
                         .when(right_open, |s| s.rounded_br(PANEL_RADIUS))
                 },
                 |s| {
-                    s.bg(if p == self.focused {
+                    s.bg(if p == self.workspace.focused {
                         colors.focused_path
                     } else {
                         colors.strip
@@ -91,7 +92,7 @@ impl Deck {
             .child(self.address(p, tab, cx).when(colors.modern, |s| {
                 s.px(px(8.))
                     .rounded(CONTROL_RADIUS)
-                    .bg(if p == self.focused {
+                    .bg(if p == self.workspace.focused {
                         colors.focused_path
                     } else {
                         colors.frame()
@@ -109,7 +110,7 @@ impl Deck {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let colors = self.palette;
+        let colors = self.appearance.palette;
         let owner = cx.entity();
         let tab_id = tab.id;
         let measure = cx.weak_entity();
@@ -160,14 +161,14 @@ impl Deck {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |deck, _, window, cx| {
-                    deck.focused = p;
+                    deck.workspace.focused = p;
                     deck.focus.focus(window, cx);
                     cx.notify();
                 }),
             )
             .context_menu(move |menu, window, cx| {
                 let menu = menu.item(Self::refresh_item(&owner, tab_id));
-                let Some(path) = owner.read(cx).panes[p]
+                let Some(path) = owner.read(cx).workspace.panes[p]
                     .tab()
                     .location
                     .folder()
@@ -190,11 +191,11 @@ impl Deck {
     }
 
     fn pane(&self, p: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let colors = self.palette;
-        let tab = self.panes[p].tab();
+        let colors = self.appearance.palette;
+        let tab = self.workspace.panes[p].tab();
         let right = self.preview_position(p) == PreviewPosition::Right;
         let right_open =
-            right && self.panes[p].preview.expanded && tab.location != Location::Computer;
+            right && self.workspace.panes[p].preview.expanded && tab.location != Location::Computer;
         let pane = column()
             .id(("pane", p))
             .size_full()
@@ -213,7 +214,7 @@ impl Deck {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |d, _, w, cx| {
-                    d.focused = p;
+                    d.workspace.focused = p;
                     d.focus.focus(w, cx);
                     cx.notify();
                 }),
@@ -259,7 +260,7 @@ impl Deck {
                             }
                         },
                     ))
-                    .when(self.panes[p].preview.expanded, |s| {
+                    .when(self.workspace.panes[p].preview.expanded, |s| {
                         s.child(self.preview(p, tab, area.clone(), cx))
                     })
                     .on_prepaint(move |bounds, _, _| area.set(bounds)),
@@ -275,30 +276,34 @@ impl Deck {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        let gap = self.palette.panel_gap();
+        let gap = self.appearance.palette.panel_gap();
         let (group, available, min) = match axis {
             Axis::Horizontal => {
-                let width = viewport.width - self.sidebar_width.min(self.max_sidebar_width(window));
-                (h_resizable(id), width - gap, self.palette.pane_min_width())
+                let width = viewport.width - self.sidebar.width.min(self.max_sidebar_width(window));
+                (
+                    h_resizable(id),
+                    width - gap,
+                    self.appearance.palette.pane_min_width(),
+                )
             }
             Axis::Vertical => (
                 v_resizable(id),
                 viewport.height - gap,
-                if self.palette.modern {
+                if self.appearance.palette.modern {
                     px(250.)
-                        + self.fonts.files.extra_height()
-                        + self.fonts.navigation.extra_height()
+                        + self.appearance.fonts.files.extra_height()
+                        + self.appearance.fonts.navigation.extra_height()
                 } else {
                     px(215.)
                 },
             ),
         };
         let panel = |child| resizable_panel().size_range(min..px(10000.)).child(child);
-        let first = panel(first).when_some(self.splits.get(id), |panel, ratio| {
+        let first = panel(first).when_some(self.workspace.splits.get(id), |panel, ratio| {
             panel.size((available * *ratio).clamp(min, (available - min).max(min)))
         });
         let state = window.use_keyed_state((id, 0usize), cx, |_, _| ResizableState::default());
-        let appearance = self.palette.divider();
+        let appearance = self.appearance.palette.divider();
         let owner = cx.entity();
         group
             .with_state(&state)
@@ -320,7 +325,7 @@ impl Deck {
                                 s.resize_panel(0, s.container_size() * 0.5, window, cx);
                             });
                             owner.update(cx, |deck, cx| {
-                                deck.splits.insert(id.to_owned(), 0.5);
+                                deck.workspace.splits.insert(id.to_owned(), 0.5);
                                 cx.notify();
                             });
                         })
@@ -335,7 +340,7 @@ impl Deck {
                         && a > px(0.)
                         && b > px(0.)
                     {
-                        deck.splits.insert(id.to_owned(), a / (a + b));
+                        deck.workspace.splits.insert(id.to_owned(), a / (a + b));
                         cx.notify();
                     }
                 }),
@@ -345,7 +350,7 @@ impl Deck {
 
     pub(super) fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pair = |p| [p, p + 1].map(|i| self.pane(i, window, cx).into_any_element());
-        match self.layout {
+        match self.workspace.layout {
             Layout::Single => self.pane(0, window, cx).into_any_element(),
             Layout::Side => self.split("side", Axis::Horizontal, pair(0), window, cx),
             Layout::Stack => self.split("stack", Axis::Vertical, pair(0), window, cx),

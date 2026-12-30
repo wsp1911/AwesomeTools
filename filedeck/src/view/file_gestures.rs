@@ -15,7 +15,7 @@ impl Deck {
             .as_ref()
             .filter(|drag| drag.dragging)
             .map(|drag| drag.rect());
-        let accent = self.palette.accent;
+        let accent = self.appearance.palette.accent;
         let scroll = tab.scroll.0.borrow().base_handle.clone();
         let id = tab.id;
         canvas(
@@ -37,9 +37,9 @@ impl Deck {
                 let moving = owner.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture()
-                        && moving
-                            .upgrade()
-                            .is_some_and(|deck| deck.read(cx).panes[p].tab().marquee.is_some())
+                        && moving.upgrade().is_some_and(|deck| {
+                            deck.read(cx).workspace.panes[p].tab().marquee.is_some()
+                        })
                     {
                         let _ = moving.update(cx, |deck, cx| {
                             if event.dragging() {
@@ -71,7 +71,7 @@ impl Deck {
                 if y != scroll.offset().y {
                     window.on_next_frame(move |window, cx| {
                         let _ = owner.update(cx, |deck, cx| {
-                            let tab = deck.panes[p].tab();
+                            let tab = deck.workspace.panes[p].tab();
                             if tab.id == id && tab.marquee.is_some() && window.is_window_active() {
                                 let mouse = window.mouse_position();
                                 scroll.set_offset(point(px(0.), edge_scroll(&scroll, mouse.y)));

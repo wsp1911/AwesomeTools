@@ -5,10 +5,15 @@ mod file_view;
 mod inline_edit;
 mod loading;
 mod operations;
+mod preview;
 mod selection;
 pub mod session;
+mod sidebar;
 mod tagging;
 mod watch;
+mod workspace;
+use sidebar::SidebarState;
+use workspace::Workspace;
 
 pub use file_images::ImageKey;
 pub use file_view::{FileLayout, FileView, IconSize, ViewMode};
@@ -18,8 +23,8 @@ pub use selection::{Rows, Select};
 
 use crate::{
     config::{PreviewPosition, Settings, Toggle},
-    files::{self, Column, Entry, Preview, Sort},
-    places::{self, Drive, Places},
+    files::{self, Entry, Sort},
+    places::Places,
     tags::{Tag, Tags},
     wallpaper::Wallpaper,
 };
@@ -36,10 +41,11 @@ use rust_i18n::t;
 use selection::Selection;
 use serde::{Deserialize, Serialize};
 use session::Session;
+#[cfg(windows)]
+use std::collections::BTreeMap;
 use std::{
     cell::Cell,
-    collections::BTreeMap,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -140,11 +146,8 @@ pub struct Tab {
     pub selected: Rows,
     pub marquee: Option<selection::Marquee>,
     wheel_delta: Pixels,
-    pub preview_index: Option<usize>,
-    pending_click: Option<Task<()>>,
-    pub preview: Option<Result<Preview, String>>,
+    pub preview: preview::TabPreview,
     pub scroll: UniformListScrollHandle,
-    preview_task: Option<Task<()>>,
     record_visit: bool,
     restore: Option<Selection>,
 }
@@ -170,11 +173,8 @@ impl Tab {
             selected: Rows::default(),
             marquee: None,
             wheel_delta: px(0.),
-            preview_index: None,
-            pending_click: None,
-            preview: None,
+            preview: Default::default(),
             scroll: UniformListScrollHandle::new(),
-            preview_task: None,
             record_visit: true,
             restore: None,
         }
@@ -237,41 +237,45 @@ pub enum CloseTabs {
     Right,
 }
 
+pub struct AppearanceState {
+    pub fonts: crate::fonts::Fonts,
+    pub wallpaper: Option<Entity<Wallpaper>>,
+    pub palette: crate::theme::Palette,
+}
+
+impl AppearanceState {
+    fn new(settings: &Settings, window: &mut Window, cx: &mut App) -> Self {
+        let palette = settings.appearance.palette();
+        palette.apply(window, cx);
+        Self {
+            palette,
+            fonts: settings.fonts.apply(cx),
+            wallpaper: Wallpaper::for_settings(
+                settings.appearance.background_image.as_ref(),
+                None,
+                cx,
+            ),
+        }
+    }
+}
+
 pub struct Deck {
-    pub panes: Vec<Pane>,
+    pub workspace: Workspace,
+    pub sidebar: SidebarState,
+    pub appearance: AppearanceState,
     pub images: file_images::FileImages,
-    pub folder_views: BTreeMap<PathBuf, FileView>,
-    pub sidebar_width: Pixels,
-    pub sidebar_scroll: ScrollHandle,
-    pub layout: Layout,
-    pub splits: BTreeMap<String, f32>,
     window: AnyWindowHandle,
-    window_size: Size<Pixels>,
-    watches: BTreeMap<PathBuf, watch::Watch>,
-    last_session: Option<Session>,
-    save_task: Option<Task<()>>,
-    pub focused: usize,
-    pub places: Places,
-    pub tags: Tags,
-    can_save_tags: bool,
-    pub drives: Vec<Drive>,
+    session: session::SessionStore,
+    operations: operations::FileOperations,
     #[cfg(windows)]
     pub volumes: BTreeMap<char, computer::Volume>,
     pub notice: String,
     pub settings: Settings,
     pub settings_navigation: std::rc::Rc<crate::view::SettingsNavigation>,
-    pub fonts: crate::fonts::Fonts,
-    pub preview_grab: Point<Pixels>,
     #[cfg(not(windows))]
     pub changing_defaults: bool,
-    pub wallpaper: Option<Entity<Wallpaper>>,
-    pub palette: crate::theme::Palette,
     pub focus: FocusHandle,
     pub editor: Option<InlineEdit>,
-    next_id: usize,
-    next_operation_id: usize,
-    clipboard: operations::FileClipboard,
-    can_save_places: bool,
 }
 
 impl Deck {
@@ -314,9 +318,7 @@ impl Deck {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let settings = settings.unwrap_or_default();
-        let palette = settings.appearance.palette();
-        palette.apply(window, cx);
-        let fonts = settings.fonts.apply(cx);
+        let appearance = AppearanceState::new(&settings, window, cx);
         let can_save_layout = session.as_ref().err().is_none_or(|e| {
             matches!(
                 e.kind(),
@@ -330,381 +332,46 @@ impl Deck {
         });
         let (panes, next_id, reveal) = session.restore_panes(cwd, start, &new_tab);
         let mut deck = Self {
-            panes,
-            fonts,
-            images: Default::default(),
-            folder_views: session.folder_views,
-            sidebar_width: session.sidebar_width,
-            sidebar_scroll: ScrollHandle::new(),
-            layout: session.layout,
-            focused: session.focused,
-            splits: session.splits,
-            window: window.window_handle(),
-            window_size: window.window_bounds().get_bounds().size,
-            watches: BTreeMap::new(),
-            last_session: None,
-            save_task: None,
-            notice,
-            wallpaper: Wallpaper::for_settings(
-                settings.appearance.background_image.as_ref(),
-                None,
-                cx,
+            workspace: Workspace::new(
+                panes,
+                next_id,
+                session.layout,
+                session.focused,
+                session.splits,
+                session.folder_views,
             ),
-            preview_grab: Point::default(),
+            sidebar: SidebarState::new(session.sidebar_width, saved, tags),
+            appearance,
+            images: Default::default(),
+            operations: Default::default(),
+            window: window.window_handle(),
+            session: session::SessionStore::new(window.window_bounds().get_bounds().size),
+            notice,
             settings,
             settings_navigation: Default::default(),
             #[cfg(not(windows))]
             changing_defaults: false,
-            palette,
-            can_save_tags: tags.is_ok(),
-            tags: tags.unwrap_or_default(),
-            can_save_places: saved.is_ok(),
-            places: saved.unwrap_or_default(),
-            drives: vec![],
             #[cfg(windows)]
             volumes: BTreeMap::new(),
             focus,
             editor: None,
-            next_id,
-            next_operation_id: 0,
-            clipboard: Default::default(),
         };
         deck.track_activation(window, cx);
         if can_save_layout {
             deck.track_session(window, cx);
         }
         let mut reveal = reveal;
-        for p in 0..deck.layout.count() {
+        for p in 0..deck.workspace.layout.count() {
             let mode = reveal.take().map_or(Load::Restore, Load::Reveal);
-            deck.load(deck.panes[p].tab().id, mode, cx);
+            deck.load(deck.workspace.panes[p].tab().id, mode, cx);
         }
         if deck.settings.enabled(Toggle::Drives) {
             deck.refresh_drives(cx);
         }
         deck
     }
-    fn fresh(&mut self, path: PathBuf, fallback: FileView) -> Tab {
-        self.next_id += 1;
-        let view = self.folder_views.get(&path).copied().unwrap_or(fallback);
-        let mut tab = Tab::new(self.next_id, path);
-        tab.view = view;
-        tab
-    }
-    fn add_pane(&mut self, path: PathBuf, mode: Load, cx: &mut Context<Self>) {
-        let tab = self.fresh(path, FileView::default());
-        let id = tab.id;
-        self.panes.push(Pane {
-            tabs: vec![tab],
-            active: 0,
-            tab_scroll: ScrollHandle::new(),
-            column_splits: None,
-            preview: PreviewState::default(),
-            preview_position: None,
-        });
-        self.load(id, mode, cx);
-    }
-    fn tab_by_id(&mut self, id: usize) -> Option<&mut Tab> {
-        self.panes
-            .iter_mut()
-            .flat_map(|p| &mut p.tabs)
-            .find(|t| t.id == id)
-    }
-    pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        while self.panes.len() < layout.count() {
-            let path = self.new_tab_path();
-            self.add_pane(path, Load::Read, cx);
-        }
-        self.focused = self.focused.min(layout.count() - 1);
-        let previous_count = self.layout.count();
-        self.layout = layout;
-        for p in previous_count.min(layout.count())..previous_count.max(layout.count()) {
-            self.activate_pane(p, cx);
-        }
-        cx.notify();
-    }
-    fn new_tab_path(&mut self) -> PathBuf {
-        self.settings.tab_path().unwrap_or_else(|e| {
-            self.notice = t!("notice.tab_path", error = e).into_owned();
-            dirs::home_dir()
-                .or_else(|| {
-                    self.panes[self.focused]
-                        .tab()
-                        .location
-                        .folder()
-                        .map(Path::to_owned)
-                })
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_default()
-        })
-    }
-    pub fn new_tab(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let path = self.new_tab_path();
-        self.open_tab(pane, path, None, cx);
-    }
-    pub fn open_tab(
-        &mut self,
-        pane: usize,
-        path: PathBuf,
-        reveal: Option<&OsStr>,
-        cx: &mut Context<Self>,
-    ) {
-        let tab = self.fresh(path, self.panes[pane].tab().view);
-        let id = tab.id;
-        self.insert_tab(pane, self.panes[pane].tabs.len(), tab, cx);
-        self.load(
-            id,
-            reveal.map_or(Load::Read, |name| Load::Reveal(name.to_owned())),
-            cx,
-        );
-    }
-    #[cfg(target_os = "macos")]
-    pub fn open_external(
-        &mut self,
-        path: PathBuf,
-        reveal: Option<OsString>,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self.focused;
-        let visible = &self.panes[..self.layout.count()];
-        let found = std::iter::once(current)
-            .chain((0..visible.len()).filter(|p| *p != current))
-            .find_map(|p| visible[p].find_tab(&path).map(|index| (p, index)));
-        if let Some((p, index)) = found {
-            // The explicit refresh below replaces any pending session load.
-            self.panes[p].tabs[index].restore = None;
-            self.select_tab(p, index, cx);
-            self.panes[p].tab_scroll.scroll_to_item(index);
-            // Refresh so a just-downloaded file is present even in an existing tab.
-            self.load(
-                self.panes[p].tab().id,
-                reveal.map_or(Load::Read, Load::Reveal),
-                cx,
-            );
-        } else {
-            self.open_tab(current, path, reveal.as_deref(), cx);
-        }
-    }
-    pub fn duplicate_tab(&mut self, pane: usize, id: usize, cx: &mut Context<Self>) {
-        let Some(index) = self.panes[pane].tabs.iter().position(|tab| tab.id == id) else {
-            return;
-        };
-        let original = &self.panes[pane].tabs[index];
-        let (sort, view) = (original.sort, original.view);
-        self.next_id += 1;
-        let mut tab = Tab::at(self.next_id, original.location.clone());
-        tab.sort = sort;
-        tab.view = view;
-        let id = tab.id;
-        self.insert_tab(pane, index + 1, tab, cx);
-        self.load(id, Load::Read, cx);
-    }
-    fn insert_tab(&mut self, pane: usize, index: usize, tab: Tab, cx: &mut Context<Self>) {
-        let p = &mut self.panes[pane];
-        if index <= p.active {
-            p.active += 1;
-        }
-        p.tabs.insert(index, tab);
-        p.tab_scroll.scroll_to_item(index);
-        self.select_tab(pane, index, cx);
-    }
-    pub fn move_tab(&mut self, from: usize, to: usize, id: usize, cx: &mut Context<Self>) {
-        if from == to || from >= self.layout.count() || to >= self.layout.count() {
-            return;
-        }
-        let Some(index) = self.panes[from].tabs.iter().position(|tab| tab.id == id) else {
-            return;
-        };
-        if self.panes[from].tabs.len() == 1 {
-            let path = self.new_tab_path();
-            let replacement = self.fresh(path, self.panes[from].tab().view);
-            let replacement_id = replacement.id;
-            self.panes[from].tabs.push(replacement);
-            self.load(replacement_id, Load::Read, cx);
-        }
-        let source = &mut self.panes[from];
-        let tab = source.remove_tab(index);
-        source.tab_scroll.scroll_to_item(source.active);
-        self.activate_pane(from, cx);
-        self.insert_tab(to, self.panes[to].tabs.len(), tab, cx);
-    }
-    pub fn select_tab(&mut self, p: usize, index: usize, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[p];
-        if pane.active != index {
-            let previous = pane.tab_mut();
-            previous.marquee = None;
-            previous.pending_click = None;
-            previous.preview_task = None;
-            pane.active = index;
-            self.activate_pane(p, cx);
-        }
-        self.focused = p;
-        cx.notify();
-    }
-    pub fn close_tabs(
-        &mut self,
-        pane: usize,
-        index: usize,
-        scope: CloseTabs,
-        cx: &mut Context<Self>,
-    ) {
-        let p = &mut self.panes[pane];
-        if p.tabs.len() == 1 || index >= p.tabs.len() {
-            return;
-        }
-        match scope {
-            CloseTabs::One => {
-                p.remove_tab(index);
-            }
-            CloseTabs::Others => {
-                let keep = p.tabs[index].id;
-                p.tabs.retain(|tab| tab.id == keep);
-            }
-            CloseTabs::Right => p.tabs.truncate(index + 1),
-        }
-        p.active = p.active.min(p.tabs.len() - 1);
-        p.tab_scroll.scroll_to_item(p.active);
-        self.focused = pane;
-        self.activate_pane(pane, cx);
-        cx.notify();
-    }
-    pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
-        self.go_to(pane, Location::Path(path), cx);
-    }
-
-    pub fn go_up(&mut self, pane: usize, cx: &mut Context<Self>) {
-        if let Some(parent) = self.panes[pane].tab().location.parent() {
-            self.go_to(pane, parent, cx);
-        }
-    }
-
-    pub fn go_to(&mut self, pane: usize, location: Location, cx: &mut Context<Self>) {
-        self.focused = pane;
-        let tab = self.panes[pane].tab_mut();
-        if tab.location != location
-            && let Some(view) = location
-                .folder()
-                .and_then(|path| self.folder_views.get(path))
-        {
-            tab.view = *view;
-        }
-        #[cfg(windows)]
-        {
-            tab.selected_drive = None;
-        }
-        tab.record_visit = tab.location != location || tab.record_visit;
-        tab.location = location;
-        tab.scroll = UniformListScrollHandle::new();
-        tab.entries = Vec::new();
-        let id = tab.id;
-        self.load(id, Load::Read, cx);
-    }
-    pub fn sort(&mut self, p: usize, col: Column, cx: &mut Context<Self>) {
-        self.focused = p;
-        let tab = self.panes[p].tab_mut();
-        tab.sort.choose(col);
-        let id = tab.id;
-        self.load(id, Load::Resort, cx);
-    }
-    pub fn refresh_drives(&mut self, cx: &mut Context<Self>) {
-        let work = cx.background_spawn(async { places::drives() });
-        cx.spawn(async move |this, cx| {
-            let drives = work.await;
-            let _ = this.update(cx, |deck, cx| {
-                deck.drives = drives;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    pub fn refresh_tab(&mut self, tab_id: usize, cx: &mut Context<Self>) {
-        self.load(tab_id, Load::Restore, cx);
-    }
-    pub fn preview_after_click(&mut self, p: usize, i: usize, cx: &mut Context<Self>) {
-        let tab = self.panes[p].tab_mut();
-        if tab.preview_index == Some(i) {
-            return;
-        }
-        let id = tab.id;
-        let delay = cx
-            .background_executor()
-            .timer(crate::platform::double_click_interval());
-        tab.pending_click = Some(cx.spawn(async move |this, cx| {
-            delay.await;
-            let _ = this.update(cx, |deck, cx| {
-                if let Some(p) = deck.panes.iter().position(|pane| pane.tab().id == id) {
-                    let tab = deck.panes[p].tab_mut();
-                    // A watch refresh may have moved the clicked row during the delay.
-                    let Some(i) = tab.selected.lead() else { return };
-                    tab.preview_task = None;
-                    tab.preview_index = Some(i);
-                    tab.preview = None;
-                    deck.sync_preview(p, cx);
-                    cx.notify();
-                }
-            });
-        }));
-    }
-    pub fn preview_position(&self, p: usize) -> PreviewPosition {
-        self.panes[p]
-            .preview_position
-            .unwrap_or(self.settings.preview_position)
-    }
-
-    pub fn set_preview(&mut self, p: usize, preview: PreviewState, cx: &mut Context<Self>) {
-        let previous = self.panes[p].preview;
-        if previous == preview {
-            return;
-        }
-        self.panes[p].preview = preview;
-        if previous.expanded != preview.expanded {
-            self.sync_preview(p, cx);
-        }
-        cx.notify();
-    }
-
-    fn activate_pane(&mut self, p: usize, cx: &mut Context<Self>) {
-        let tab = self.panes[p].tab();
-        if p < self.layout.count()
-            && let Some(mode) = tab.activation_load()
-        {
-            self.load(tab.id, mode, cx);
-        } else {
-            self.sync_watches(cx);
-            self.sync_preview(p, cx);
-        }
-    }
-
-    fn sync_preview(&mut self, p: usize, cx: &mut Context<Self>) {
-        let pane = &mut self.panes[p];
-        let visible = p < self.layout.count() && pane.preview.expanded;
-        let tab = pane.tab_mut();
-        if !visible {
-            tab.preview_task = None;
-            return;
-        }
-        if tab.preview.is_some() || tab.preview_task.is_some() {
-            return;
-        }
-        let Some(entry) = tab.preview_index.and_then(|i| tab.entries.get(i)) else {
-            return;
-        };
-        let path = entry.path.clone();
-        let id = tab.id;
-        // Keeping the task on the tab cancels its pending update when the target changes.
-        tab.preview_task = Some(cx.spawn(async move |this, cx| {
-            let preview = cx
-                .background_spawn(async move { files::preview(&path).map_err(|e| e.to_string()) })
-                .await;
-            let _ = this.update(cx, |deck, cx| {
-                if let Some(tab) = deck.tab_by_id(id) {
-                    tab.preview = Some(preview);
-                    cx.notify();
-                }
-            });
-        }));
-    }
     pub fn activate(&mut self, p: usize, path: PathBuf, dir: bool, cx: &mut Context<Self>) {
-        self.focused = p;
+        self.workspace.focused = p;
         if dir {
             self.navigate(p, path, cx);
         } else {
@@ -726,30 +393,6 @@ impl Deck {
 
     pub fn open_in_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.operation(None, move |_| crate::platform::open_in_terminal(&path), cx);
-    }
-    pub fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.clipboard.cancel_cut();
-        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-    }
-    pub fn update_places(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Places)) {
-        if !self.can_save_places {
-            self.notice = t!("notice.cannot_save_sidebar").into();
-        } else if let Err(error) = self.places.try_update(edit, Places::save) {
-            self.notice = t!("notice.sidebar_save", error = error).into_owned();
-        }
-        cx.notify();
-    }
-
-    pub fn pin(&mut self, group: Option<usize>, cx: &mut Context<Self>) {
-        let Some(path) = self.panes[self.focused]
-            .tab()
-            .location
-            .folder()
-            .map(Path::to_owned)
-        else {
-            return;
-        };
-        self.update_places(cx, |places| places.pin(group, path));
     }
     pub fn prompt_create(
         &mut self,

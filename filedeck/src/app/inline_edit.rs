@@ -49,7 +49,7 @@ impl InlineEdit {
 
 impl Deck {
     pub fn edit_address(&mut self, p: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.panes[p]
+        let value = self.workspace.panes[p]
             .tab()
             .location
             .folder()
@@ -65,7 +65,7 @@ impl Deck {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = self.panes[p].tab();
+        let tab = self.workspace.panes[p].tab();
         let Some(i) = selected_index(tab, &path) else {
             return;
         };
@@ -74,7 +74,7 @@ impl Deck {
             .scroll_to_item(tab.file_layout().row(i), ScrollStrategy::Nearest);
         let end = selection_end(&entry.name, entry.dir);
         let name = entry.name.clone();
-        self.panes[p].tab_mut().pending_click = None;
+        self.workspace.panes[p].tab_mut().preview.cancel_click();
         self.start_edit(p, EditTarget::Entry(path), end, name, window, cx);
     }
 
@@ -86,7 +86,7 @@ impl Deck {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = &self.panes[p];
+        let pane = &self.workspace.panes[p];
         let Some(index) = pane.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
@@ -123,8 +123,8 @@ impl Deck {
             deck.editor = None;
             cx.notify();
         });
-        self.focused = p;
-        let tab = self.panes[p].tab();
+        self.workspace.focused = p;
+        let tab = self.workspace.panes[p].tab();
         self.editor = Some(InlineEdit {
             tab_id: tab.id,
             location: tab.location.clone(),
@@ -147,7 +147,7 @@ impl Deck {
 
     pub fn check_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(edit) = &self.editor
-            && !edit.current(self.panes[self.focused].tab())
+            && !edit.current(self.workspace.panes[self.workspace.focused].tab())
         {
             self.cancel_edit(window, cx);
         }
@@ -168,7 +168,7 @@ impl Deck {
                     return;
                 };
                 self.cancel_edit(window, cx);
-                self.navigate(self.focused, path, cx);
+                self.navigate(self.workspace.focused, path, cx);
                 return;
             }
             EditTarget::Folder => edit.location.folder(),

@@ -67,8 +67,8 @@ impl Deck {
             SearchDialog {
                 deck,
                 pane,
-                colors: self.palette,
-                font: self.fonts.files.clone(),
+                colors: self.appearance.palette,
+                font: self.appearance.fonts.files.clone(),
                 scope,
                 threads: self.settings.search_threads,
                 input: input.clone(),
