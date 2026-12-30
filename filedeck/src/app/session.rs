@@ -1,13 +1,10 @@
-use super::{Deck, FileView, Layout, Location, Pane, PreviewState, Rows, Tab};
-use crate::{
-    config,
-    files::{Entry, Sort},
-};
+use super::{Deck, FileView, Layout, Location, Pane, PreviewState, Selection, Tab};
+use crate::{config, files::Sort};
 use gpui_kit::{Context, Pixels, ScrollHandle, Size, Window, component::WindowExt, px};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     ffi::OsString,
     io,
     path::{Path, PathBuf},
@@ -82,12 +79,12 @@ struct SavedTab {
     #[serde(default)]
     view: FileView,
     #[serde(flatten)]
-    selection: Selection,
+    selection: SavedSelection,
 }
 
 // Folder tabs store names. Tag tabs need full paths to distinguish equal names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct Selection {
+struct SavedSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,65 +95,28 @@ pub(super) struct Selection {
     preview: Option<String>,
 }
 
-impl Selection {
-    fn key<'a>(entry: &'a Entry, location: &Location) -> Option<&'a str> {
-        match location {
-            Location::Tag(_) => entry.path.to_str(),
-            _ => entry.path.file_name()?.to_str(),
-        }
-    }
-
-    pub(super) fn capture(tab: &Tab) -> Self {
-        if let Some(pending) = &tab.restore {
-            return pending.clone();
-        }
-        let name = |i: usize| Self::key(tab.entries.get(i)?, &tab.location).map(str::to_owned);
+impl From<Selection> for SavedSelection {
+    fn from(selection: Selection) -> Self {
+        // JSON cannot represent every native name. Omit only those keys,
+        // avoiding lossy conversion that could select another entry.
+        let utf8 = |name: OsString| name.into_string().ok();
         Self {
-            selected: tab.selected.lead.and_then(name),
-            additional: tab
-                .selected
-                .indices
-                .iter()
-                .copied()
-                .filter(|&i| Some(i) != tab.selected.lead)
-                .filter_map(name)
-                .collect(),
-            anchor: tab
-                .selected
-                .anchor
-                .filter(|&i| Some(i) != tab.selected.lead)
-                .and_then(name),
-            preview: tab.preview_index.and_then(name),
+            selected: selection.selected.and_then(utf8),
+            additional: selection.additional.into_iter().filter_map(utf8).collect(),
+            anchor: selection.anchor.and_then(utf8),
+            preview: selection.preview.and_then(utf8),
         }
     }
+}
 
-    pub(super) fn resolve(&self, entries: &[Entry], location: &Location) -> (Rows, Option<usize>) {
-        let mut rows = Rows::default();
-        let mut preview = None;
-        if self == &Self::default() {
-            return (rows, preview);
+impl From<SavedSelection> for Selection {
+    fn from(saved: SavedSelection) -> Self {
+        Self {
+            selected: saved.selected.map(Into::into),
+            additional: saved.additional.into_iter().map(Into::into).collect(),
+            anchor: saved.anchor.map(Into::into),
+            preview: saved.preview.map(Into::into),
         }
-        let additional: HashSet<_> = self.additional.iter().map(String::as_str).collect();
-        for (i, entry) in entries.iter().enumerate() {
-            let Some(name) = Self::key(entry, location) else {
-                continue;
-            };
-            if Some(name) == self.selected.as_deref() || additional.contains(name) {
-                rows.indices.insert(i);
-                if Some(name) == self.selected.as_deref() {
-                    rows.lead = Some(i);
-                }
-                if Some(name) == self.anchor.as_deref() {
-                    rows.anchor = Some(i);
-                }
-            }
-            if Some(name) == self.preview.as_deref() {
-                preview = Some(i);
-            }
-        }
-        rows.lead = rows.lead.or_else(|| rows.indices.first().copied());
-        rows.anchor = rows.anchor.or(rows.lead);
-        (rows, preview)
     }
 }
 
@@ -185,7 +145,7 @@ impl SavedPane {
                 location: tab.location.clone(),
                 sort: tab.sort,
                 view: tab.view,
-                selection: Selection::capture(tab),
+                selection: Selection::capture(tab).into(),
             });
         }
         saved
@@ -245,7 +205,7 @@ impl Session {
                 restored.sort = tab.sort;
                 restored.view = tab.view;
                 restored.record_visit = false;
-                restored.restore = Some(tab.selection);
+                restored.restore = Some(tab.selection.into());
                 tabs.push(restored);
             }
             if tabs.is_empty() {
@@ -356,7 +316,7 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{IconSize, ViewMode};
+    use crate::app::{IconSize, Rows, ViewMode};
     use crate::files::{self, Column};
     use serde_json::json;
 
@@ -410,7 +370,7 @@ mod tests {
         assert_eq!(saved, restored);
         let tab = panes[0].tab_mut();
         tab.entries.reverse();
-        let selection = &restored.tabs[0].selection;
+        let selection = Selection::from(restored.tabs[0].selection.clone());
         assert_eq!(
             selection.resolve(&tab.entries, &tab.location),
             (Rows::single(0), Some(1))
@@ -452,7 +412,7 @@ mod tests {
                 location: Location::Path(dir.path().into()),
                 view: FileView::default(),
                 sort: Sort::default(),
-                selection: Selection::default(),
+                selection: SavedSelection::default(),
             }],
             ..Default::default()
         });
@@ -587,6 +547,21 @@ mod tests {
         assert!(session.splits.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saving_omits_only_non_utf8_names_without_selecting_lossy_matches() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = OsString::from_vec(vec![0xff]);
+        let selection = Selection {
+            selected: Some(invalid.clone()),
+            additional: vec![invalid.clone(), "valid".into()],
+            preview: Some(invalid),
+            anchor: Some("valid".into()),
+        };
+        let saved = serde_json::to_value(SavedSelection::from(selection)).unwrap();
+        assert_eq!(saved, json!({"additional":["valid"],"anchor":"valid"}));
+    }
+
     #[test]
     fn multiple_rows_restore_by_name_with_the_range_anchor_and_lead() {
         let dir = tempfile::tempdir().unwrap();
@@ -603,9 +578,8 @@ mod tests {
             },
             4,
         );
-        let saved: Selection =
-            serde_json::from_value(serde_json::to_value(Selection::capture(&tab)).unwrap())
-                .unwrap();
+        let encoded = serde_json::to_value(SavedSelection::from(Selection::capture(&tab))).unwrap();
+        let saved = Selection::from(serde_json::from_value::<SavedSelection>(encoded).unwrap());
         tab.entries.reverse();
         let (rows, _) = saved.resolve(&tab.entries, &tab.location);
         assert_eq!(rows.indices, [1, 2, 3].into());
@@ -614,7 +588,8 @@ mod tests {
         let (remaining, _) = saved.resolve(&tab.entries[2..3], &tab.location);
         assert_eq!(remaining, Rows::single(0));
 
-        let legacy: Selection = serde_json::from_value(json!({"selected":"d"})).unwrap();
+        let legacy: SavedSelection = serde_json::from_value(json!({"selected":"d"})).unwrap();
+        let legacy = Selection::from(legacy);
         assert_eq!(
             legacy.resolve(&tab.entries, &tab.location).0,
             Rows::single(0)

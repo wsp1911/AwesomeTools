@@ -33,8 +33,9 @@ use gpui_kit::{
 };
 use loading::{Load, LoadState};
 use rust_i18n::t;
+use selection::Selection;
 use serde::{Deserialize, Serialize};
-use session::{Selection, Session};
+use session::Session;
 use std::{
     cell::Cell,
     collections::BTreeMap,

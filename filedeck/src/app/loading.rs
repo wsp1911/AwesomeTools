@@ -434,6 +434,30 @@ mod tests {
         assert_eq!(tab.selected.lead(), Some(0));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sorting_preserves_non_utf8_selection_and_preview() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = Tab::new(1, dir.path().into());
+        let path = dir.path().join(OsString::from_vec(vec![0xff]));
+        let other = dir.path().join("�");
+        tab.entries = files::tagged(vec![other, path.clone()], tab.sort);
+        tab.load_state.revision = 1;
+        let index = tab
+            .entries
+            .iter()
+            .position(|entry| entry.path == path)
+            .unwrap();
+        tab.selected = Rows::single(index);
+        tab.preview_index = Some(index);
+        tab.sort.reverse = true;
+        let scan = start(&mut tab, Load::Resort);
+        complete(&mut tab, scan, true);
+        assert_eq!(tab.selected_paths(), [path]);
+        assert_eq!(tab.preview_index, Some(1 - index));
+    }
+
     #[test]
     fn sorting_reuses_idle_entries_but_supersedes_an_active_scan() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,83 @@
-use super::{Deck, FileLayout, Tab};
+use super::{Deck, FileLayout, Location, Tab};
+use crate::files::Entry;
 use gpui_kit::{Bounds, Context, Pixels, Point, px};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+};
+
+// Keep native names across reloads. Tag tabs use full paths because the
+// same filename may occur in several directories.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Selection {
+    pub(super) selected: Option<OsString>,
+    pub(super) additional: Vec<OsString>,
+    pub(super) anchor: Option<OsString>,
+    pub(super) preview: Option<OsString>,
+}
+
+impl Selection {
+    fn key<'a>(entry: &'a Entry, location: &Location) -> Option<&'a OsStr> {
+        match location {
+            Location::Tag(_) => Some(entry.path.as_os_str()),
+            _ => entry.path.file_name(),
+        }
+    }
+
+    pub(super) fn capture(tab: &Tab) -> Self {
+        if let Some(pending) = &tab.restore {
+            return pending.clone();
+        }
+        let name = |i: usize| Self::key(tab.entries.get(i)?, &tab.location).map(OsStr::to_owned);
+        Self {
+            selected: tab.selected.lead.and_then(name),
+            additional: tab
+                .selected
+                .indices
+                .iter()
+                .copied()
+                .filter(|&i| Some(i) != tab.selected.lead)
+                .filter_map(name)
+                .collect(),
+            anchor: tab
+                .selected
+                .anchor
+                .filter(|&i| Some(i) != tab.selected.lead)
+                .and_then(name),
+            preview: tab.preview_index.and_then(name),
+        }
+    }
+
+    pub(super) fn resolve(&self, entries: &[Entry], location: &Location) -> (Rows, Option<usize>) {
+        let mut rows = Rows::default();
+        let mut preview = None;
+        if self == &Self::default() {
+            return (rows, preview);
+        }
+        let additional: HashSet<_> = self.additional.iter().map(OsString::as_os_str).collect();
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(name) = Self::key(entry, location) else {
+                continue;
+            };
+            if Some(name) == self.selected.as_deref() || additional.contains(name) {
+                rows.indices.insert(i);
+                if Some(name) == self.selected.as_deref() {
+                    rows.lead = Some(i);
+                }
+                if Some(name) == self.anchor.as_deref() {
+                    rows.anchor = Some(i);
+                }
+            }
+            if Some(name) == self.preview.as_deref() {
+                preview = Some(i);
+            }
+        }
+        rows.lead = rows.lead.or_else(|| rows.indices.first().copied());
+        rows.anchor = rows.anchor.or(rows.lead);
+        (rows, preview)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
