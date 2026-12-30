@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Anchor, App, Hsla, Rgba, WindowAppearance,
+    Anchor, App, Hsla, Rgba, Window, WindowAppearance,
     component::{Theme, ThemeMode},
     rgb,
 };
@@ -294,7 +294,10 @@ impl Palette {
         self.canvas.blend(Hsla::black().opacity(shade))
     }
 
-    pub fn apply(self, cx: &mut App) {
+    pub fn apply(self, _window: &Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        _window.set_traffic_light_position(self.traffic_light_position());
+
         cx.set_window_appearance(Some(if self.mode.is_dark() {
             WindowAppearance::Dark
         } else {

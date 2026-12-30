@@ -314,7 +314,7 @@ impl Deck {
         focus.focus(window, cx);
         let settings = settings.unwrap_or_default();
         let palette = settings.appearance.palette();
-        palette.apply(cx);
+        palette.apply(window, cx);
         let fonts = settings.fonts.apply(cx);
         let can_save_layout = session.as_ref().err().is_none_or(|e| {
             matches!(

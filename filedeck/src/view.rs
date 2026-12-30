@@ -222,6 +222,13 @@ impl Palette {
         if self.modern { px(40.) } else { px(36.) }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn traffic_light_position(self) -> Point<Pixels> {
+        // AppKit positions the 14 pt buttons from the window origin, outside both half gutters.
+        let inset = self.panel_gap();
+        point(inset + px(9.), inset + (self.tab_height() - px(14.)) * 0.5)
+    }
+
     fn pane_min_width(self) -> Pixels {
         // Allow for the two half gutters and an open side preview.
         px(MIN_PANE_WIDTH) + self.panel_gap() * 2.
@@ -588,7 +595,6 @@ impl Deck {
             .flex_shrink_0()
             .absolute()
             .right(px(right))
-            .bg(self.palette.rail)
             .invisible()
             .group_hover("sidebar-heading", |s| s.relative().right_0().visible())
             .child(move_button(

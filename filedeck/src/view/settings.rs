@@ -384,7 +384,7 @@ impl SettingsDialog {
                 || previous.custom != deck.settings.appearance.custom;
             if theme_changed {
                 deck.palette = deck.settings.appearance.palette();
-                deck.palette.apply(cx);
+                deck.palette.apply(window, cx);
             }
             if theme_changed || previous_fonts != deck.settings.fonts {
                 deck.apply_fonts(cx);
