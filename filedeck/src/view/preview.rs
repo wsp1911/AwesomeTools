@@ -17,6 +17,7 @@ impl Deck {
                 .items_center()
                 .child(
                     img(image.clone())
+                        .when(colors.modern, |s| s.rounded(CONTROL_RADIUS))
                         .size_full()
                         .min_h_0()
                         .max_h_full()
@@ -80,6 +81,7 @@ impl Deck {
             bounds,
             mouse,
             self.preview_grab,
+            self.palette.modern,
         );
         self.set_preview(p, preview, cx);
     }
@@ -228,15 +230,19 @@ impl Deck {
             );
         let grip = div()
             .rounded_full()
-            .bg(colors.muted.opacity(0.55))
+            .bg(colors
+                .muted
+                .opacity(if colors.modern { 0.20 } else { 0.55 }))
             .group_hover("preview-resize", |s| s.bg(colors.focus_accent));
 
         let title = row()
             .h(px(30.))
             .flex_shrink_0()
-            .bg(colors.rail)
-            .border_b_1()
-            .border_color(colors.line)
+            .when_else(
+                colors.modern,
+                |s| s.h(px(34.)),
+                |s| s.bg(colors.rail).border_b_1().border_color(colors.line),
+            )
             .child(
                 self.preview_edge("preview-title", p, area.clone(), cx)
                     .focus_visible(|s| s.bg(colors.selection))
@@ -251,16 +257,20 @@ impl Deck {
             row()
                 .relative()
                 .min_w(px(MIN_PANE_WIDTH) - MIN_LIST_WIDTH)
+                .when(colors.modern, |s| s.pt(PANEL_GAP).bg(colors.frame()))
                 .overflow_hidden()
                 .map(|s| match preview.width {
                     Some(w) => s.w(w),
                     None => s.w(relative(0.38)).max_w(px(420.)),
                 })
                 .child(
-                    body.border_l_1()
-                        .border_color(colors.line)
-                        .child(title)
-                        .child(self.preview_contents(tab)),
+                    body.when_else(
+                        colors.modern,
+                        |s| s.rounded(PANEL_RADIUS),
+                        |s| s.border_l_1().border_color(colors.line),
+                    )
+                    .child(title)
+                    .child(self.preview_contents(tab)),
                 )
                 .child(
                     self.preview_edge("preview-edge", p, area, cx)
@@ -277,6 +287,7 @@ impl Deck {
         } else {
             column()
                 .min_h(px(68.))
+                .when(colors.modern, |s| s.rounded(PANEL_RADIUS))
                 .overflow_hidden()
                 .bg(colors.canvas)
                 .map(|s| match preview.height {
@@ -290,8 +301,7 @@ impl Deck {
                             .top_0()
                             .left_0()
                             .w_full()
-                            .border_t_1()
-                            .border_color(colors.line)
+                            .when(!colors.modern, |s| s.border_t_1().border_color(colors.line))
                             .flex()
                             .justify_center()
                             .child(grip.w(px(32.)).h(px(3.))),

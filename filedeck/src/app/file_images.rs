@@ -52,6 +52,10 @@ impl ImageKey {
         })
     }
 
+    pub fn is_thumbnail(&self) -> bool {
+        self.thumbnail
+    }
+
     fn load(&self) -> Option<Image> {
         if self.thumbnail
             && let Some(bytes) = self.bytes

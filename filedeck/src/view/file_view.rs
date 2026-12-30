@@ -178,10 +178,19 @@ impl Deck {
             .palette
             .tool(("toggle-preview", p), "eye", label.clone())
             .accessibility_label(label)
-            .toggled(expanded);
+            .toggled(expanded)
+            .when(self.palette.modern && expanded, |b| {
+                self.view_toggle(p, b, true, cx)
+            });
         row()
             .flex_shrink_0()
             .gap(px(4.))
+            .when(self.palette.modern, |s| {
+                s.p(px(2.))
+                    .gap(px(1.))
+                    .rounded(CONTROL_RADIUS)
+                    .bg(self.palette.strip)
+            })
             .child(switcher)
             .child(preview.on_click(cx.listener(move |deck, _, window, cx| {
                 deck.set_preview(
@@ -316,9 +325,15 @@ impl Deck {
             .flex_shrink_0()
             .px(px(6.))
             .gap(px(2.))
-            .bg(self.palette.rail)
-            .border_y_1()
-            .border_color(self.palette.line)
+            .when_else(
+                self.palette.modern,
+                |s| s.bg(self.palette.canvas),
+                |s| {
+                    s.bg(self.palette.rail)
+                        .border_y_1()
+                        .border_color(self.palette.line)
+                },
+            )
             .child(field)
             .child(
                 small_tool(
@@ -333,13 +348,16 @@ impl Deck {
                 .text_color(self.palette.secondary)
                 .on_click(cx.listener(move |deck, _, _, cx| deck.sort(p, sort.column, cx))),
             )
-            .child(div().flex_1().min_w_0().when(tab.selected.len() > 1, |s| {
-                s.child(text(
-                    t!("file.selected", count = tab.selected.len()),
-                    11.,
-                    self.palette.secondary,
-                ))
-            }));
+            .child(div().flex_1().min_w_0().when(
+                !self.palette.modern && tab.selected.len() > 1,
+                |s| {
+                    s.child(text(
+                        t!("file.selected", count = tab.selected.len()),
+                        11.,
+                        self.palette.secondary,
+                    ))
+                },
+            ));
         if view.mode == ViewMode::Compact {
             return bar;
         }
@@ -435,12 +453,15 @@ impl Deck {
                     }
                 }),
             )
-            .bg(colors.rail)
             .border_b_1()
-            .border_color(colors.line);
+            .when_else(
+                colors.modern,
+                |s| s.bg(colors.canvas).border_color(colors.strip),
+                |s| s.bg(colors.rail).border_color(colors.line),
+            );
         for (index, (col, name)) in sort_columns().into_iter().enumerate() {
             let selected = col == tab.sort.column;
-            let name = if col == Column::Name && tab.selected.len() > 1 {
+            let name = if !colors.modern && col == Column::Name && tab.selected.len() > 1 {
                 t!("file.selected", count = tab.selected.len()).into()
             } else {
                 name
@@ -544,6 +565,9 @@ impl Deck {
                 img(image)
                     .size(px(edge))
                     .flex_shrink_0()
+                    .when(self.palette.modern && key.is_thumbnail(), |s| {
+                        s.rounded(px(5.))
+                    })
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
             });

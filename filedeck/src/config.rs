@@ -189,6 +189,10 @@ impl Settings {
             }
         }
         let appearance = Appearance {
+            style: overrides
+                .get("uiStyle")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             background_image: overrides
                 .get("backgroundImage")
                 .and_then(|v| serde_json::from_value::<BackgroundImage>(v.clone()).ok())
@@ -247,6 +251,7 @@ impl Settings {
             &before.background_image,
             &after.background_image,
         )?;
+        update_override(&mut overrides, "uiStyle", &before.style, &after.style)?;
         update_override(&mut overrides, "theme", &before.choice, &after.choice)?;
         update_override(&mut overrides, "customTheme", &before.custom, &after.custom)?;
         update_override(
@@ -440,6 +445,35 @@ mod tests {
     }
 
     #[test]
+    fn ui_style_defaults_to_modern_and_round_trips_independently() {
+        use crate::theme::{ThemeChoice, UiStyle};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let defaults = Settings::from_overrides(&Map::new()).unwrap();
+        assert_eq!(defaults.appearance.style, UiStyle::Modern);
+        assert_eq!(defaults.appearance.choice, ThemeChoice::Mist);
+        let mut stored = Map::from_iter([("theme".to_owned(), Value::from("mint"))]);
+        let mut settings = Settings::from_overrides(&stored).unwrap();
+        assert_eq!(settings.appearance.style, UiStyle::Modern);
+        stored.insert("uiStyle".into(), Value::from("unknown"));
+        assert_eq!(
+            Settings::from_overrides(&stored).unwrap().appearance.style,
+            UiStyle::Modern
+        );
+        write(&file, &stored).unwrap();
+        for style in [UiStyle::Classic, UiStyle::Modern] {
+            let mut draft = Settings::from_overrides(&stored).unwrap();
+            draft.appearance.style = style;
+            settings.save_at(&file, draft, Some(dir.path())).unwrap();
+            stored = read(&file).unwrap();
+            assert_eq!(stored.contains_key("uiStyle"), style == UiStyle::Classic);
+            let restored = Settings::from_overrides(&stored).unwrap();
+            assert_eq!(restored.appearance.style, style);
+            assert_eq!(restored.appearance.choice, ThemeChoice::Mint);
+        }
+    }
+
+    #[test]
     fn switching_presets_preserves_custom_colors_and_other_settings() {
         use crate::theme::{Colors, ThemeChoice};
         let dir = tempfile::tempdir().unwrap();
@@ -447,6 +481,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut appearance = Appearance {
             choice: ThemeChoice::Custom,
+            style: crate::theme::UiStyle::Classic,
             background_image: None,
             custom: Colors {
                 accent: "#AD87F0".parse().unwrap(),
@@ -454,7 +489,12 @@ mod tests {
             },
         };
         write(&file, &serde_json::json!({"language": "en", "other": 1})).unwrap();
-        for choice in [ThemeChoice::Custom, ThemeChoice::Paper, ThemeChoice::Mint] {
+        for choice in [
+            ThemeChoice::Custom,
+            ThemeChoice::Paper,
+            ThemeChoice::Mint,
+            ThemeChoice::Mist,
+        ] {
             appearance.choice = choice;
             settings
                 .save_at(
@@ -475,7 +515,7 @@ mod tests {
             assert_eq!(stored["customTheme"]["accent"], "#AD87F0");
             assert_eq!(stored["language"], "en");
             assert_eq!(stored["other"], 1);
-            assert_eq!(stored.contains_key("theme"), choice != ThemeChoice::Mint);
+            assert_eq!(stored.contains_key("theme"), choice != ThemeChoice::Mist);
         }
     }
 

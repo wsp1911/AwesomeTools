@@ -11,6 +11,7 @@ use std::{borrow::Cow, path::PathBuf};
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     #[default]
+    Mist,
     Mint,
     Midnight,
     Paper,
@@ -19,7 +20,8 @@ pub enum ThemeChoice {
 }
 
 impl ThemeChoice {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Mist,
         Self::Mint,
         Self::Midnight,
         Self::Paper,
@@ -30,6 +32,7 @@ impl ThemeChoice {
     pub fn label(self) -> Cow<'static, str> {
         match self {
             Self::Mint => t!("theme.mint"),
+            Self::Mist => t!("theme.mist"),
             Self::Midnight => t!("theme.midnight"),
             Self::Paper => t!("theme.paper"),
             Self::Glacier => t!("theme.glacier"),
@@ -40,6 +43,7 @@ impl ThemeChoice {
     pub fn colors(self, custom: Colors) -> Colors {
         match self {
             Self::Mint => Colors::default(),
+            Self::Mist => Colors::new(0x1c1f24, 0xd9dce2, 0x8fbaff, 0x9cb7d5),
             Self::Midnight => Colors::new(0x191e29, 0xe7ebff, 0xafb4ff, 0xefb58e),
             Self::Paper => Colors::new(0xf9f6ef, 0x392f26, 0x944623, 0x946522),
             Self::Glacier => Colors::new(0xfcfdfe, 0x233541, 0x086681, 0x357294),
@@ -133,8 +137,28 @@ impl BackgroundImage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiStyle {
+    #[default]
+    Modern,
+    Classic,
+}
+
+impl UiStyle {
+    pub const ALL: [Self; 2] = [Self::Modern, Self::Classic];
+
+    pub fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Classic => t!("theme.classic"),
+            Self::Modern => t!("theme.modern"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Appearance {
+    pub style: UiStyle,
     pub choice: ThemeChoice,
     pub custom: Colors,
     pub background_image: Option<BackgroundImage>,
@@ -142,12 +166,16 @@ pub struct Appearance {
 
 impl Appearance {
     pub fn palette(&self) -> Palette {
-        Palette::from(self.choice.colors(self.custom))
+        Palette {
+            modern: self.style == UiStyle::Modern,
+            ..Palette::from(self.choice.colors(self.custom))
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub modern: bool,
     pub canvas: Hsla,
     pub rail: Hsla,
     pub strip: Hsla,
@@ -220,6 +248,7 @@ impl From<Colors> for Palette {
         let age = [0xdb7659, 0xc49b38, 0x77ae64, 0x4aa799, 0x5b97cd, 0x9a7abd]
             .map(|color| tint(rgb(color), if dark { 0.40 } else { 0.26 }));
         Self {
+            modern: false,
             canvas: background.into(),
             rail: tint(text, 0.03),
             strip: tint(text, 0.065),
@@ -253,6 +282,18 @@ impl From<Colors> for Palette {
 }
 
 impl Palette {
+    pub fn frame(self) -> Hsla {
+        if !self.modern {
+            return self.canvas;
+        }
+        // On near-black custom backgrounds use a lighter seam instead.
+        if self.canvas.l < 0.06 {
+            return self.strip;
+        }
+        let shade = if self.mode.is_dark() { 0.32 } else { 0.075 };
+        self.canvas.blend(Hsla::black().opacity(shade))
+    }
+
     pub fn apply(self, cx: &mut App) {
         cx.set_window_appearance(Some(if self.mode.is_dark() {
             WindowAppearance::Dark
@@ -315,6 +356,25 @@ mod tests {
             for fill in [p.focused_selection, p.retained_selection] {
                 assert!(contrast(p.ink.into(), fill.into()) >= 4.5);
             }
+        }
+    }
+
+    #[test]
+    fn style_changes_seams_without_replacing_theme_colors() {
+        for choice in ThemeChoice::ALL {
+            let mut appearance = Appearance {
+                style: UiStyle::Classic,
+                choice,
+                ..Default::default()
+            };
+            let classic = appearance.palette();
+            assert_eq!(classic.frame(), classic.canvas);
+            appearance.style = UiStyle::Modern;
+            let modern = appearance.palette();
+            assert_ne!(modern.frame(), modern.canvas);
+            assert_eq!(modern.canvas, classic.canvas);
+            assert_eq!(modern.accent, classic.accent);
+            assert!(contrast(modern.ink.into(), modern.frame().into()) >= 4.5);
         }
     }
 

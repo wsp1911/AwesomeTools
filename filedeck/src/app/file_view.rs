@@ -229,7 +229,9 @@ impl Tab {
             let before = self.file_layout();
             self.metrics = metrics;
             self.marquee = None;
-            self.remap_scroll(before);
+            if before.row_height != self.file_layout().row_height {
+                self.remap_scroll(before);
+            }
         }
     }
 
@@ -296,9 +298,17 @@ fn zoom_step(total: &mut Pixels, event: &ScrollEvent) -> Option<isize> {
 }
 
 impl Deck {
+    pub(super) fn file_metrics(&self) -> FileMetrics {
+        let mut metrics = FileMetrics::new(self.fonts.files.extra_height());
+        if self.palette.modern {
+            metrics.list += px(2.);
+        }
+        metrics
+    }
+
     pub fn apply_fonts(&mut self, cx: &mut Context<Self>) {
         self.fonts = self.settings.fonts.apply(cx);
-        let metrics = FileMetrics::new(self.fonts.files.extra_height());
+        let metrics = self.file_metrics();
         for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
             tab.set_metrics(metrics);
         }
@@ -542,6 +552,20 @@ mod tests {
             }
             assert_eq!(hit(stride + inset), Some(frame.columns));
         }
+    }
+
+    #[test]
+    fn list_density_change_keeps_grid_scroll_and_selection() {
+        let mut tab = populated_tab();
+        tab.view = grid(IconSize::Medium);
+        tab.selected = Rows::single(2);
+        let mut metrics = tab.metrics;
+        metrics.list += px(2.);
+        tab.set_metrics(metrics);
+        assert_eq!(tab.selected.lead(), Some(2));
+        assert!(tab.scroll.0.borrow().deferred_scroll_to_item.is_none());
+        tab.view.mode = ViewMode::List;
+        assert_eq!(tab.file_layout().row_height, metrics.list);
     }
 
     #[test]

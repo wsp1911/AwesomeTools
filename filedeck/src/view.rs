@@ -60,7 +60,10 @@ use std::{
     rc::Rc,
 };
 
-const TAB_ROW_HEIGHT: Pixels = px(36.);
+pub(crate) const PANEL_GAP: Pixels = px(6.);
+pub(crate) const PANEL_RADIUS: Pixels = px(11.);
+const CONTROL_RADIUS: Pixels = px(7.);
+const STATUS_HEIGHT: Pixels = px(28.);
 const DETAIL_SIZE: f32 = 11.5;
 static TABULAR_DIGITS: std::sync::LazyLock<FontFeatures> =
     std::sync::LazyLock::new(|| FontFeatures(vec![("tnum".into(), 1)].into()));
@@ -74,18 +77,21 @@ impl PreviewState {
         bounds: Bounds<Pixels>,
         mouse: Point<Pixels>,
         grab: Point<Pixels>,
+        modern: bool,
     ) -> Self {
+        let gap = if modern { PANEL_GAP } else { px(0.) };
+        let footer = if modern { STATUS_HEIGHT } else { px(0.) };
         let (distance, offset, limit, dimension) = match position {
             PreviewPosition::Bottom => (
                 bounds.bottom() - mouse.y,
                 grab.y,
-                bounds.size.height - MIN_LIST_HEIGHT,
+                bounds.size.height - MIN_LIST_HEIGHT - footer - gap,
                 &mut self.height,
             ),
             PreviewPosition::Right => (
                 bounds.right() - mouse.x,
                 grab.x,
-                bounds.size.width - MIN_LIST_WIDTH,
+                bounds.size.width - MIN_LIST_WIDTH - gap,
                 &mut self.width,
             ),
         };
@@ -190,9 +196,13 @@ pub(crate) fn row() -> Div {
 fn window_header(controls: bool, colors: Palette) -> TitleBar {
     TitleBar::new()
         .window_controls(controls)
-        .h(TAB_ROW_HEIGHT)
+        .h(colors.tab_height())
         .pl_0()
-        .bg(colors.rail)
+        .bg(if colors.modern {
+            transparent_black()
+        } else {
+            colors.rail
+        })
         .border_0()
 }
 
@@ -203,6 +213,33 @@ fn kit_icon(name: &'static str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
 }
 impl Palette {
+    fn panel_gap(self) -> Pixels {
+        if self.modern { PANEL_GAP } else { px(0.) }
+    }
+
+    fn tab_height(self) -> Pixels {
+        if self.modern { px(40.) } else { px(36.) }
+    }
+
+    fn pane_min_width(self) -> Pixels {
+        // Allow for the two half gutters and an open side preview.
+        px(MIN_PANE_WIDTH) + self.panel_gap() * 2.
+    }
+
+    fn divider(self) -> gpui_kit::base::ResizeHandleRenderer {
+        let standard = resize_handle_appearance();
+        if !self.modern {
+            return standard;
+        }
+        Rc::new(move |handle, window, cx| {
+            if handle.state() == gpui_kit::base::ResizeHandleState::Idle {
+                Some(div().into_any_element())
+            } else {
+                standard(handle, window, cx)
+            }
+        })
+    }
+
     fn tool(
         self,
         id: impl Into<ElementId>,
@@ -273,7 +310,7 @@ impl TextFont {
 
 impl Deck {
     fn sidebar_row_height(&self) -> Pixels {
-        px(28.) + self.fonts.navigation.extra_height()
+        px(if self.palette.modern { 30. } else { 28. }) + self.fonts.navigation.extra_height()
     }
 
     fn section(&self, title: impl Into<SharedString>) -> Div {
@@ -481,6 +518,8 @@ impl Deck {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let colors = self.palette;
+        let active =
+            colors.modern && self.panes[self.focused].tab().location.folder() == Some(&path);
         row()
             .id(id)
             .h(self.sidebar_row_height())
@@ -490,7 +529,16 @@ impl Deck {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(colors.strip))
-            .child(glyph(icon, 15., colors.muted))
+            .when(active, |s| s.bg(colors.focused_path))
+            .child(glyph(
+                icon,
+                15.,
+                if active {
+                    colors.focus_accent
+                } else {
+                    colors.muted
+                },
+            ))
             .child(
                 self.fonts
                     .navigation
@@ -780,7 +828,8 @@ impl Deck {
     }
 
     fn max_sidebar_width(&self, window: &Window) -> Pixels {
-        let workspace_min = px(self.layout.columns() as f32 * MIN_PANE_WIDTH);
+        let workspace_min =
+            self.palette.pane_min_width() * self.layout.columns() as f32 + self.palette.panel_gap();
         (window.viewport_size().width - workspace_min).max(MIN_SIDEBAR_WIDTH)
     }
 
@@ -943,16 +992,26 @@ impl Deck {
             .relative()
             .w(self.sidebar_width.min(max_width))
             .flex_shrink_0()
-            .bg(colors.rail)
+            .when(colors.modern, |s| s.p(PANEL_GAP * 0.5))
             .on_drag_move(
                 cx.listener(move |deck, event: &DragMoveEvent<ResizeSidebar>, _, cx| {
                     resize(deck, event.event.position.x - event.bounds.left(), cx);
                 }),
             )
-            .child(content)
-            .child(self.sidebar_tools(cx))
+            .child(
+                column()
+                    .flex_1()
+                    .when_else(
+                        colors.modern,
+                        |s| s.rounded(PANEL_RADIUS).bg(colors.canvas),
+                        |s| s.bg(colors.rail),
+                    )
+                    .child(content)
+                    .child(self.sidebar_tools(cx)),
+            )
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)
+                    .with_appearance(colors.divider())
                     .inside(HandleEdge::Trailing)
                     .on_double_click(cx.listener(|deck, _, _, cx| {
                         deck.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
@@ -998,12 +1057,14 @@ impl Deck {
             .flex_shrink_0()
             .px(px(12.))
             .gap(px(4.))
+            .when(colors.modern, |s| s.border_t_1().border_color(colors.strip))
             .child(
                 colors
                     .tool("settings", "settings", t!("settings.title"))
                     .on_click(cx.listener(|d, _, w, cx| d.open_settings(w, cx))),
             )
             .child(picker)
+            .when(colors.modern, |s| s.child(div().flex_1()))
             .child(
                 colors
                     .tool("search", "search", t!("search.global"))
@@ -1218,6 +1279,7 @@ impl Deck {
         let list = tab.view.mode == ViewMode::List;
         let item = item
             .font_family(self.fonts.files.family.clone())
+            .when(colors.modern && !list, |s| s.rounded(CONTROL_RADIUS))
             .when(selected && !list, |s| {
                 highlight_selection(s, colors, self.focused == p)
             });
@@ -1502,10 +1564,11 @@ impl Deck {
         let current = pane.active;
         // The context menu inherits the tab button's line height. Its 1em default clips descenders.
         let menu_line_height = window.text_style().line_height;
-        let current_bg = if active {
-            colors.focused_path
-        } else {
-            colors.strip
+        let current_bg = match (colors.modern, active) {
+            (true, true) => colors.focused_selection,
+            (true, false) => colors.retained_selection,
+            (false, true) => colors.focused_path,
+            (false, false) => colors.strip,
         };
         let top_right = self.layout.columns() - 1;
         let strip = row()
@@ -1561,8 +1624,9 @@ impl Deck {
                                 .right_0()
                                 .rounded_sm()
                                 .bg(if selected { current_bg } else { colors.rail })
-                                .invisible()
-                                .group_hover("file-tab", |s| s.visible())
+                                .when(!colors.modern || !selected, |s| {
+                                    s.invisible().group_hover("file-tab", |s| s.visible())
+                                })
                                 .child(close),
                         )
                     });
@@ -1576,7 +1640,11 @@ impl Deck {
                     .h_full()
                     .flex_shrink_0()
                     .max_w(px(180.))
-                    .rounded_t(px(6.))
+                    .when_else(
+                        colors.modern,
+                        |s| s.rounded(CONTROL_RADIUS),
+                        |s| s.rounded_t(px(6.)),
+                    )
                     .when(selected, |s| s.bg(current_bg))
                     .cursor_pointer()
                     .focus_visible(|s| s.border_1().border_color(colors.muted))
@@ -1585,7 +1653,12 @@ impl Deck {
                     } else {
                         colors.secondary
                     })
-                    .when(!selected, |s| s.hover(|s| s.text_color(colors.ink)))
+                    .when(!selected, |s| {
+                        s.hover(|s| {
+                            let s = s.text_color(colors.ink);
+                            if colors.modern { s.bg(colors.strip) } else { s }
+                        })
+                    })
                     .child(content)
                     .on_click(cx.listener(move |d, _, _, cx| {
                         d.panes[p].tab_scroll.scroll_to_item(index);
@@ -1608,9 +1681,9 @@ impl Deck {
             }));
         let tabs = Tabs::new(("tabs", p))
             .relative()
-            .self_end()
+            .when(!colors.modern, |s| s.self_end())
             .min_w_0()
-            .h(px(30.))
+            .h(px(if colors.modern { 28. } else { 30. }))
             .overflow_hidden()
             .child(strip)
             .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
@@ -1618,10 +1691,14 @@ impl Deck {
             .tool(("new-tab", p), "plus", t!("tabs.new"))
             .on_click(cx.listener(move |d, _, _, cx| d.new_tab(p, cx)));
         row()
-            .h(TAB_ROW_HEIGHT)
+            .h(colors.tab_height())
             .flex_shrink_0()
             .min_w_0()
-            .bg(colors.rail)
+            .when_else(
+                colors.modern,
+                |s| s.rounded_t(PANEL_RADIUS).bg(colors.canvas),
+                |s| s.bg(colors.rail),
+            )
             .pl(px(8.))
             .child(tabs)
             .child(div().flex_shrink_0().px(px(2.)).child(plus))
@@ -1642,6 +1719,41 @@ impl Deck {
                     )
                 },
             )
+    }
+
+    // Keep the full-width hover target and the marquee gutter independent
+    // of the inset selection background.
+    fn list_row(&self, p: usize, tab: &Tab, i: usize) -> Stateful<Div> {
+        let colors = self.palette;
+        let focused = p == self.focused;
+        let selected = tab.selected.contains(i);
+        let row = div().id(("list-row", i)).w_full().pl(FileLayout::GUTTER);
+        if !colors.modern {
+            return row.when_else(
+                selected,
+                |s| highlight_selection(s, colors, focused),
+                |s| s.hover(|s| s.bg(colors.strip)),
+            );
+        }
+
+        let background = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(PANEL_GAP)
+            .right(PANEL_GAP)
+            .when(!selected || i == 0 || !tab.selected.contains(i - 1), |s| {
+                s.rounded_t(CONTROL_RADIUS)
+            })
+            .when(!selected || !tab.selected.contains(i + 1), |s| {
+                s.rounded_b(CONTROL_RADIUS)
+            })
+            .when_else(
+                selected,
+                |s| highlight_selection(s, colors, focused),
+                |s| s.group_hover("file-row", |s| s.bg(colors.strip)),
+            );
+        row.relative().group("file-row").child(background)
     }
 
     fn file_list(&self, p: usize, tab: &Tab, layout: FileLayout, cx: &Context<Self>) -> AnyElement {
@@ -1676,18 +1788,8 @@ impl Deck {
                 let render_row = |line: usize| {
                     let entries = layout.entries(line, tab.entries.len());
                     if tab.view.mode == ViewMode::List {
-                        // GPUI needs an ID on the full-width row to repaint on hover.
-                        // Keep file gestures on the child so the gutter still starts a marquee.
-                        let focused = p == d.focused;
-                        return div()
-                            .id(("list-row", line))
-                            .w_full()
-                            .pl(FileLayout::GUTTER)
-                            .when_else(
-                                tab.selected.contains(entries.start),
-                                |row| highlight_selection(row, colors, focused),
-                                |row| row.hover(|s| s.bg(colors.strip)),
-                            )
+                        return d
+                            .list_row(p, tab, entries.start)
                             .child(d.item(p, entries.start, tab, layout, window, cx))
                             .into_any_element();
                     }
@@ -1731,12 +1833,69 @@ impl Deck {
         .into_any_element()
     }
 
+    fn list_wallpaper(&self, window: &Window, cx: &App) -> Option<Div> {
+        let settings = self.settings.appearance.background_image.as_ref()?;
+        let sidebar = self.sidebar_width.min(self.max_sidebar_width(window));
+        let viewport = window.viewport_size();
+        let workspace = Bounds::new(
+            point(sidebar + PANEL_GAP * 0.5, PANEL_GAP * 0.5),
+            size(
+                viewport.width - sidebar - PANEL_GAP,
+                viewport.height - PANEL_GAP,
+            ),
+        );
+        self.wallpaper
+            .as_ref()?
+            .read(cx)
+            .list_layer(workspace, settings.opacity)
+    }
+
+    fn file_status(&self, tab: &Tab) -> Div {
+        let colors = self.palette;
+        let count = tab.entries.len();
+        let selected = tab.selected.len();
+        let mut summary = if tab.is_loading() || tab.error.is_some() {
+            String::new()
+        } else if count == 1 {
+            t!("preview.one_item").into_owned()
+        } else {
+            t!("preview.items", count = count).into_owned()
+        };
+        if selected > 0 && !summary.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&t!("file.selected", count = selected));
+        }
+        let size = if selected == 1 && !summary.is_empty() {
+            tab.selected_entries().next().and_then(|entry| entry.size)
+        } else {
+            None
+        };
+        row()
+            .h(STATUS_HEIGHT)
+            .flex_shrink_0()
+            .px(px(14.))
+            .gap(px(6.))
+            .bg(colors.canvas)
+            .rounded_b(PANEL_RADIUS)
+            .border_t_1()
+            .border_color(colors.strip)
+            .font_features(TABULAR_DIGITS.clone())
+            .child(text(summary, DETAIL_SIZE, colors.muted).min_w_0().flex_1())
+            .when_some(size, |s, bytes| {
+                s.child(text(files::size(bytes), DETAIL_SIZE, colors.muted))
+            })
+    }
+
     fn pane(&self, p: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.palette;
         let tab = self.panes[p].tab();
+        let right = self.preview_position(p) == PreviewPosition::Right;
+        let right_open =
+            right && self.panes[p].preview.expanded && tab.location != Location::Computer;
         let pane = column()
             .id(("pane", p))
             .size_full()
+            .when(colors.modern, |s| s.p(PANEL_GAP * 0.5))
             .overflow_hidden()
             .can_drop(move |value, _, _| {
                 value
@@ -1763,11 +1922,21 @@ impl Deck {
                     .flex_shrink_0()
                     .px(px(8.))
                     .gap(px(4.))
-                    .bg(if p == self.focused {
-                        colors.focused_path
-                    } else {
-                        colors.strip
-                    })
+                    .when_else(
+                        colors.modern,
+                        |s| {
+                            s.bg(colors.canvas)
+                                .pb(px(4.))
+                                .when(right_open, |s| s.rounded_br(PANEL_RADIUS))
+                        },
+                        |s| {
+                            s.bg(if p == self.focused {
+                                colors.focused_path
+                            } else {
+                                colors.strip
+                            })
+                        },
+                    )
                     .child(
                         colors
                             .tool(("up", p), "arrow-up", t!("folder.parent"))
@@ -1777,7 +1946,15 @@ impl Deck {
                             })
                             .on_click(cx.listener(move |d, _, _, cx| d.go_up(p, cx))),
                     )
-                    .child(self.address(p, tab, cx))
+                    .child(self.address(p, tab, cx).when(colors.modern, |s| {
+                        s.px(px(8.))
+                            .rounded(CONTROL_RADIUS)
+                            .bg(if p == self.focused {
+                                colors.focused_path
+                            } else {
+                                colors.frame()
+                            })
+                    }))
                     .when(tab.location != Location::Computer, |s| {
                         s.child(self.view_buttons(p, tab.view, cx))
                     }),
@@ -1788,6 +1965,9 @@ impl Deck {
             #[cfg(windows)]
             return pane.child(
                 self.computer_view(p, tab, cx)
+                    .when(colors.modern, |s| {
+                        s.bg(colors.canvas).rounded_b(PANEL_RADIUS)
+                    })
                     .id(("computer", tab_id))
                     .context_menu(move |menu, _, _| menu.item(Self::refresh_item(&owner, tab_id))),
             );
@@ -1795,11 +1975,14 @@ impl Deck {
             return pane;
         };
         let area = Rc::new(Cell::new(Bounds::default()));
-        let right = self.preview_position(p) == PreviewPosition::Right;
         let measure = cx.weak_entity();
         let width = tab.list_width;
         let layout = tab.file_layout();
         let list = div()
+            .when(colors.modern, |s| {
+                s.bg(colors.canvas)
+                    .children(self.list_wallpaper(window, cx))
+            })
             .id(("file-list", tab.id))
             .relative()
             .flex_1()
@@ -1869,17 +2052,19 @@ impl Deck {
             });
         let list = column()
             .flex_1()
-            .min_h(MIN_LIST_HEIGHT)
+            .min_h(MIN_LIST_HEIGHT + if colors.modern { STATUS_HEIGHT } else { px(0.) })
             .when(right, |s| {
                 s.min_w(MIN_LIST_WIDTH).child(self.file_headers(p, tab, cx))
             })
-            .child(list);
+            .child(list)
+            .when(colors.modern, |s| s.child(self.file_status(tab)));
         pane.when(!right, |s| s.child(self.file_headers(p, tab, cx)))
             .child(
                 column()
                     .relative()
                     .flex_1()
                     .when(right, |s| s.flex_row())
+                    .gap(colors.panel_gap())
                     .child(list)
                     .on_drag_move(cx.listener(
                         move |deck, event: &DragMoveEvent<ResizePreview>, _, cx| {
@@ -1904,19 +2089,30 @@ impl Deck {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
+        let gap = self.palette.panel_gap();
         let (group, available, min) = match axis {
             Axis::Horizontal => {
                 let width = viewport.width - self.sidebar_width.min(self.max_sidebar_width(window));
-                (h_resizable(id), width, px(MIN_PANE_WIDTH))
+                (h_resizable(id), width - gap, self.palette.pane_min_width())
             }
-            Axis::Vertical => (v_resizable(id), viewport.height, px(215.)),
+            Axis::Vertical => (
+                v_resizable(id),
+                viewport.height - gap,
+                if self.palette.modern {
+                    px(250.)
+                        + self.fonts.files.extra_height()
+                        + self.fonts.navigation.extra_height()
+                } else {
+                    px(215.)
+                },
+            ),
         };
         let panel = |child| resizable_panel().size_range(min..px(10000.)).child(child);
         let first = panel(first).when_some(self.splits.get(id), |panel, ratio| {
             panel.size((available * *ratio).clamp(min, (available - min).max(min)))
         });
         let state = window.use_keyed_state((id, 0usize), cx, |_, _| ResizableState::default());
-        let appearance = resize_handle_appearance();
+        let appearance = self.palette.divider();
         let owner = cx.entity();
         group
             .with_state(&state)
@@ -2089,7 +2285,8 @@ impl Render for Deck {
         row()
             .items_stretch()
             .size_full()
-            .bg(colors.canvas)
+            .bg(colors.frame())
+            .when(colors.modern, |s| s.p(PANEL_GAP * 0.5))
             .text_color(colors.ink)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -2099,14 +2296,16 @@ impl Render for Deck {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(
-                        self.wallpaper
-                            .as_ref()
-                            .zip(self.settings.appearance.background_image.as_ref())
-                            .and_then(|(wallpaper, settings)| {
-                                wallpaper.read(cx).layer(settings.opacity)
-                            }),
-                    )
+                    .when(!colors.modern, |s| {
+                        s.children(
+                            self.wallpaper
+                                .as_ref()
+                                .zip(self.settings.appearance.background_image.as_ref())
+                                .and_then(|(wallpaper, settings)| {
+                                    wallpaper.read(cx).layer(settings.opacity)
+                                }),
+                        )
+                    })
                     .child(self.workspace(window, cx)),
             )
     }
@@ -2114,7 +2313,9 @@ impl Render for Deck {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_LIST_WIDTH, PreviewPosition, PreviewState};
+    use super::{
+        MIN_LIST_HEIGHT, MIN_LIST_WIDTH, PANEL_GAP, PreviewPosition, PreviewState, STATUS_HEIGHT,
+    };
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]
@@ -2125,6 +2326,7 @@ mod tests {
             bounds,
             point(px(790.), px(352.)),
             point(px(10.), px(2.)),
+            false,
         );
         assert!(bottom.expanded);
         assert_eq!(bottom.height, Some(px(150.)));
@@ -2135,6 +2337,7 @@ mod tests {
             bounds,
             point(px(630.), px(498.)),
             point(px(80.), px(3.)),
+            false,
         );
         assert_eq!(right.width, Some(px(250.)));
         assert_eq!(right.height, bottom.height);
@@ -2144,6 +2347,7 @@ mod tests {
             bounds,
             bounds.origin,
             Default::default(),
+            false,
         );
         assert_eq!(max.width, Some(bounds.size.width - MIN_LIST_WIDTH));
         for position in [PreviewPosition::Bottom, PreviewPosition::Right] {
@@ -2152,10 +2356,33 @@ mod tests {
                     position,
                     bounds,
                     bounds.bottom_right(),
-                    point(px(80.), px(15.))
+                    point(px(80.), px(15.)),
+                    false,
                 )
                 .expanded
             );
         }
+    }
+
+    #[test]
+    fn modern_preview_reserves_the_gutter_and_file_status() {
+        let bounds = Bounds::new(point(px(72.), px(110.)), size(px(420.), px(220.)));
+        let expand = |position| {
+            PreviewState::default().resized(
+                position,
+                bounds,
+                bounds.origin,
+                Default::default(),
+                true,
+            )
+        };
+        assert_eq!(
+            expand(PreviewPosition::Right).width,
+            Some(bounds.size.width - MIN_LIST_WIDTH - PANEL_GAP)
+        );
+        assert_eq!(
+            expand(PreviewPosition::Bottom).height,
+            Some(bounds.size.height - MIN_LIST_HEIGHT - STATUS_HEIGHT - PANEL_GAP)
+        );
     }
 }

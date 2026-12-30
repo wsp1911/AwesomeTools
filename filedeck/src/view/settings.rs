@@ -67,6 +67,10 @@ impl Category {
                 "settings.path_hint",
             ],
             Self::Appearance => &[
+                "theme.style",
+                "theme.classic",
+                "theme.modern",
+                "theme.mist",
                 "theme.title",
                 "theme.mint",
                 "theme.midnight",
@@ -309,7 +313,8 @@ impl SettingsDialog {
                 self.theme.read(cx).wallpaper.clone(),
                 cx,
             );
-            let theme_changed = previous.choice != deck.settings.appearance.choice
+            let theme_changed = previous.style != deck.settings.appearance.style
+                || previous.choice != deck.settings.appearance.choice
                 || previous.custom != deck.settings.appearance.custom;
             if theme_changed {
                 deck.palette = deck.settings.appearance.palette();
@@ -643,6 +648,17 @@ mod tests {
         assert_eq!(Category::matching("字号"), [Category::Fonts]);
         assert_eq!(Category::matching("monospace"), [Category::Fonts]);
         assert_eq!(Category::matching("最近访问"), [Category::Sidebar]);
+        for term in [
+            "现代",
+            "经典",
+            "雾蓝",
+            "modern",
+            "classic",
+            "interface style",
+            "mist",
+        ] {
+            assert_eq!(Category::matching(term), [Category::Appearance]);
+        }
         assert_eq!(Category::matching("MiDNight"), [Category::Appearance]);
         assert_eq!(Category::matching("预览位置"), [Category::Preview]);
         assert_eq!(Category::matching("扫描线程"), [Category::Search]);

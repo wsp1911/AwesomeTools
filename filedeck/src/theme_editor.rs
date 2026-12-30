@@ -1,7 +1,7 @@
 use crate::{
     files,
-    theme::{Appearance, BackgroundImage, Colors, ThemeChoice},
-    view::{column, glyph, row, text},
+    theme::{Appearance, BackgroundImage, Colors, ThemeChoice, UiStyle},
+    view::{PANEL_GAP, PANEL_RADIUS, column, glyph, row, text},
     wallpaper::Wallpaper,
 };
 use gpui_kit::{
@@ -143,6 +143,7 @@ impl ThemeEditor {
             None
         };
         Some(Appearance {
+            style: self.draft.style,
             choice: self.draft.choice,
             custom: self.validated_colors(cx)?,
             background_image,
@@ -174,6 +175,25 @@ impl Render for ThemeEditor {
         let muted = cx.theme().muted_foreground;
         let mut editor = column()
             .gap(px(12.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(text(t!("theme.style"), 13., ink).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        RadioGroup::horizontal("ui-style")
+                            .flex_none()
+                            .children(UiStyle::ALL.map(|style| SharedString::from(style.label())))
+                            .selected_index(
+                                UiStyle::ALL
+                                    .iter()
+                                    .position(|style| *style == self.draft.style),
+                            )
+                            .on_change(cx.listener(|editor, index, _, cx| {
+                                editor.draft.style = UiStyle::ALL[*index];
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(text(t!("theme.title"), 13., ink).font_weight(FontWeight::MEDIUM))
             .child(
                 RadioGroup::horizontal("theme")
@@ -275,28 +295,39 @@ impl Render for ThemeEditor {
         }
         match self.validated_colors(cx) {
             Some(colors) => {
-                let p = crate::theme::Palette::from(self.draft.choice.colors(colors));
-                editor.child(
+                let p = Appearance {
+                    custom: colors,
+                    ..self.draft.clone()
+                }
+                .palette();
+                let sample = row()
+                    .w_full()
+                    .relative()
+                    .h(px(if image.is_some() { 64. } else { 32. }))
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .when_else(
+                        p.modern,
+                        |s| s.rounded(PANEL_RADIUS),
+                        |s| s.rounded_md().border_1().border_color(p.line),
+                    )
+                    .bg(p.canvas)
+                    .children(image.and_then(|i| i.layer(opacity)).map(|layer| {
+                        layer.when_else(p.modern, |s| s.rounded(PANEL_RADIUS), |s| s.rounded_md())
+                    }))
+                    .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(p.accent))
+                    .child(glyph("folder", 16., p.folder))
+                    .child(text(self.folder_name.clone(), 13., p.ink).flex_1())
+                    .child(text(t!("file.folder"), 11., p.secondary));
+                editor.child(if p.modern {
                     row()
-                        .w_full()
-                        .relative()
-                        .h(px(if image.is_some() { 64. } else { 32. }))
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.canvas)
-                        .children(
-                            image
-                                .and_then(|i| i.layer(opacity))
-                                .map(|layer| layer.rounded_md()),
-                        )
-                        .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(p.accent))
-                        .child(glyph("folder", 16., p.folder))
-                        .child(text(self.folder_name.clone(), 13., p.ink).flex_1())
-                        .child(text(t!("file.folder"), 11., p.secondary)),
-                )
+                        .bg(p.frame())
+                        .rounded(PANEL_RADIUS + PANEL_GAP)
+                        .p(PANEL_GAP)
+                        .child(sample)
+                } else {
+                    sample
+                })
             }
             None => editor.child(text(t!("theme.invalid"), 12., cx.theme().danger)),
         }

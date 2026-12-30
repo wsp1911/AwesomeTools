@@ -204,6 +204,18 @@ fonts:
     zh-CN: "Hello 你好 0123456789"
     en: "Hello 你好 0123456789"
 theme:
+  style:
+    zh-CN: "界面风格"
+    en: "Interface style"
+  classic:
+    zh-CN: "经典"
+    en: "Classic"
+  modern:
+    zh-CN: "现代"
+    en: "Modern"
+  mist:
+    zh-CN: "雾蓝"
+    en: "Mist"
   title:
     zh-CN: "界面主题"
     en: "Theme"

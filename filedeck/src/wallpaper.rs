@@ -49,6 +49,26 @@ impl Wallpaper {
         )
     }
 
+    // Rounded panels expose the frame at the corners. Paint only the slice
+    // behind the file list while keeping one crop across the whole workspace.
+    pub fn list_layer(&self, workspace: Bounds<Pixels>, opacity: u8) -> Option<Div> {
+        let image = self.result.as_ref()?.as_ref().ok()?.clone();
+        let cover = ObjectFit::Cover.get_bounds(workspace, image.size(0));
+        let slice = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let _ = window.paint_image(bounds, cover, Corners::default(), image, 0, false);
+            },
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(f32::from(opacity) / 100.)
+                .child(slice.size_full()),
+        )
+    }
+
     pub fn layer(&self, opacity: u8) -> Option<Img> {
         let image = self.result.as_ref()?.as_ref().ok()?;
         Some(
