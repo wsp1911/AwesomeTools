@@ -44,6 +44,6 @@ cargo test --manifest-path ../shared/disksniffer-desktop/Cargo.toml
 
 ## 代码结构
 
-- `src/main.rs` 处理窗口、输入、任务和确认对话框，与 GPUI 共用的 `../shared/disksniffer-desktop/src/model.rs` 管理扫描任务、目录缓存和回收站操作。
+- `src/main.rs` 处理窗口、输入、任务和确认对话框，与 GPUI、NSH 共用的 `../shared/disksniffer-desktop/src/model.rs` 管理扫描任务、目录缓存和回收站操作。
 - `src/view.rs` 绘制侧栏、导航和虚拟列表，`src/map.rs` 绘制树图并处理鼠标命中。
-- 四个版本通过相对路径依赖 `../shared/disksniffer-core`，共用扫描、索引和查询。egui、CPUI 和 GPUI 还共用 `../shared/disksniffer-desktop` 的树图布局、格式化及文件管理器操作。
+- 五个版本通过相对路径依赖 `../shared/disksniffer-core`，共用扫描、索引和查询。egui、CPUI、GPUI 和 NSH 还共用 `../shared/disksniffer-desktop` 的树图布局、格式化及文件管理器操作。

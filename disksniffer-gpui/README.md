@@ -50,5 +50,5 @@ GPUI 窗口测试覆盖视图切换、目录进退、搜索结果跳转和路径
 ## 代码结构
 
 - `src/main.rs` 管理 GPUI 窗口、输入、后台任务和确认对话框。`src/view.rs` 绘制树图、虚拟列表、侧栏和导航。
-- 四个版本通过相对路径依赖 `../shared/disksniffer-core`，共用扫描、索引和查询。
-- egui、CPUI 和 GPUI 共用 `../shared/disksniffer-desktop` 的树图布局、格式化及文件管理器操作。CPUI 和 GPUI 还共用其中的 `src/model.rs`，负责目录缓存、扫描任务和回收站操作。
+- 五个版本通过相对路径依赖 `../shared/disksniffer-core`，共用扫描、索引和查询。
+- egui、CPUI、GPUI 和 NSH 共用 `../shared/disksniffer-desktop` 的树图布局、格式化及文件管理器操作。CPUI、GPUI 和 NSH 还共用其中的 `src/model.rs`，负责目录缓存、扫描任务和回收站操作。

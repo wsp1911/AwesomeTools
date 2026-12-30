@@ -48,7 +48,7 @@ DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界�
     cargo test --locked
     cargo test --manifest-path ../shared/disksniffer-desktop/Cargo.toml
 
-第二条命令运行与 [CPUI 版](../disksniffer-cpui/README.md) 和 [GPUI 版](../disksniffer-gpui/README.md) 共用的单元测试，覆盖布局与格式化：面积守恒、边界、嵌套不越界、标题条不被覆盖、缝隙吸附、绘制顺序无关性、退化输入等。
+第二条命令运行与 [CPUI 版](../disksniffer-cpui/README.md)、[GPUI 版](../disksniffer-gpui/README.md) 和 [NSH 版](../disksniffer-nsh/README.md) 共用的单元测试，覆盖布局与格式化：面积守恒、边界、嵌套不越界、标题条不被覆盖、缝隙吸附、绘制顺序无关性、退化输入等。
 
 ## 架构
 
