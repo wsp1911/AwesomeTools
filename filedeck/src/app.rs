@@ -19,7 +19,7 @@ pub use selection::{Rows, Select};
 use crate::{
     config::{PreviewPosition, Settings, Toggle},
     files::{self, Column, Entry, Preview, Sort},
-    places::{self, Drive, Group, Places},
+    places::{self, Drive, Places},
     tags::{Tag, Tags},
     wallpaper::Wallpaper,
 };
@@ -270,7 +270,7 @@ pub struct Deck {
     next_id: usize,
     next_operation_id: usize,
     clipboard: operations::FileClipboard,
-    can_save: bool,
+    can_save_places: bool,
 }
 
 impl Deck {
@@ -357,7 +357,7 @@ impl Deck {
             palette,
             can_save_tags: tags.is_ok(),
             tags: tags.unwrap_or_default(),
-            can_save: saved.is_ok(),
+            can_save_places: saved.is_ok(),
             places: saved.unwrap_or_default(),
             drives: vec![],
             #[cfg(windows)]
@@ -566,13 +566,6 @@ impl Deck {
         self.activate_pane(pane, cx);
         cx.notify();
     }
-    fn persist(&mut self) {
-        if self.can_save
-            && let Err(e) = self.places.save()
-        {
-            self.notice = t!("notice.sidebar_save", error = e).into_owned();
-        }
-    }
     pub fn navigate(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         self.go_to(pane, Location::Path(path), cx);
     }
@@ -738,15 +731,10 @@ impl Deck {
         cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
     }
     pub fn update_places(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Places)) {
-        if self.can_save {
-            let mut updated = self.places.clone();
-            edit(&mut updated);
-            match updated.save() {
-                Ok(()) => self.places = updated,
-                Err(e) => self.notice = t!("notice.sidebar_save", error = e).into_owned(),
-            }
-        } else {
+        if !self.can_save_places {
             self.notice = t!("notice.cannot_save_sidebar").into();
+        } else if let Err(error) = self.places.try_update(edit, Places::save) {
+            self.notice = t!("notice.sidebar_save", error = error).into_owned();
         }
         cx.notify();
     }
@@ -760,15 +748,7 @@ impl Deck {
         else {
             return;
         };
-        let paths = match group {
-            None => &mut self.places.favorites,
-            Some(i) => &mut self.places.groups[i].paths,
-        };
-        if !paths.contains(&path) {
-            paths.push(path);
-            self.persist();
-        }
-        cx.notify();
+        self.update_places(cx, |places| places.pin(group, path));
     }
     pub fn prompt_create(
         &mut self,
@@ -811,15 +791,8 @@ impl Deck {
     fn create(&mut self, kind: Create, parent: PathBuf, name: String, cx: &mut Context<Self>) {
         match kind {
             Create::Group => {
-                if let Some(i) = self.places.groups.iter().position(|g| g.name == name) {
-                    self.pin(Some(i), cx);
-                } else {
-                    self.places.add_group(Group {
-                        name,
-                        paths: vec![parent],
-                    });
-                    self.persist();
-                }
+                self.update_places(cx, |places| places.pin_in_group(name, parent));
+                return;
             }
             Create::File | Create::Folder => {
                 let to = match files::child_path(&parent, &name) {

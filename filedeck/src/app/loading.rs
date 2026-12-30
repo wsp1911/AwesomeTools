@@ -300,9 +300,10 @@ impl Deck {
                 }) else {
                     return;
                 };
-                if let Some(path) = effects.visit {
-                    deck.places.visit(path);
-                    deck.persist();
+                if let Some(path) = effects.visit
+                    && deck.can_save_places
+                {
+                    deck.update_places(cx, |places| places.visit(path));
                 }
                 if effects.preview
                     && let Some(p) = pane

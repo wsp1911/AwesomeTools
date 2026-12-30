@@ -15,12 +15,13 @@ pub enum Section {
     Group(String),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Places {
     pub favorites: Vec<PathBuf>,
     pub groups: Vec<Group>,
     pub visits: Vec<Visit>,
+    #[serde(default)]
     pub section_order: Vec<Section>,
 }
 
@@ -41,13 +42,13 @@ impl Default for Places {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
     pub paths: Vec<PathBuf>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Visit {
     pub path: PathBuf,
     pub count: u64,
@@ -105,7 +106,66 @@ impl PlaceAction {
 
 impl Places {
     pub fn load() -> io::Result<Self> {
-        config::read(&config::file("places.json")?)
+        Self::read(&config::file("places.json")?)
+    }
+
+    fn read(file: &std::path::Path) -> io::Result<Self> {
+        let mut places: Self = config::read(file)?;
+        // Older versions stored only the group order. Keep valid user ordering
+        // and append missing sections, including groups from the old format.
+        let mut missing = Self::default().section_order;
+        missing.extend(places.groups.iter().map(|g| Section::Group(g.name.clone())));
+        places.section_order.retain(|section| {
+            let Some(index) = missing.iter().position(|item| item == section) else {
+                return false;
+            };
+            missing.remove(index);
+            true
+        });
+        places.section_order.extend(missing);
+        Ok(places)
+    }
+
+    pub fn try_update(
+        &mut self,
+        edit: impl FnOnce(&mut Self),
+        save: impl FnOnce(&Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut next = self.clone();
+        edit(&mut next);
+        if next != *self {
+            save(&next)?;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    pub fn pin(&mut self, group: Option<usize>, path: PathBuf) {
+        let paths = match group {
+            None => &mut self.favorites,
+            Some(index) => &mut self.groups[index].paths,
+        };
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+
+    pub fn pin_in_group(&mut self, name: String, path: PathBuf) {
+        if let Some(index) = self.groups.iter().position(|g| g.name == name) {
+            self.pin(Some(index), path);
+        } else {
+            self.add_group(Group {
+                name,
+                paths: vec![path],
+            });
+        }
+    }
+
+    pub fn paths_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.favorites
+            .iter_mut()
+            .chain(self.groups.iter_mut().flat_map(|group| &mut group.paths))
+            .chain(self.visits.iter_mut().map(|visit| &mut visit.path))
     }
     pub fn save(&self) -> io::Result<()> {
         config::write(&config::file("places.json")?, self)
@@ -135,6 +195,10 @@ impl Places {
     }
 
     pub fn visit(&mut self, path: PathBuf) {
+        // A path that cannot be stored in JSON must not block later edits.
+        if path.to_str().is_none() {
+            return;
+        }
         let count = self
             .visits
             .iter()
@@ -226,6 +290,79 @@ pub fn drives() -> Vec<Drive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_places_keep_group_order_and_repair_partial_section_lists() {
+        use Section::{Drives, Favorites, Frequent, Recent, Tags};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("places.json");
+        let mut legacy = serde_json::json!({
+            "favorites":["fav"], "visits":[{"path":"old","count":3}],
+            "groups":[{"name":"Work","paths":["docs"]},{"name":"Other","paths":[]}]
+        });
+        config::write(&file, &legacy).unwrap();
+        let places = Places::read(&file).unwrap();
+        let work = Section::Group("Work".into());
+        let other = Section::Group("Other".into());
+        assert_eq!(places.favorites, [PathBuf::from("fav")]);
+        assert_eq!(places.visits[0].count, 3);
+        assert_eq!(places.groups[0].paths, [PathBuf::from("docs")]);
+        assert_eq!(
+            places.section_order,
+            [
+                Drives,
+                Frequent,
+                Recent,
+                Tags,
+                Favorites,
+                work.clone(),
+                other.clone()
+            ]
+        );
+        legacy["sectionOrder"] =
+            serde_json::json!(["favorites","favorites",{"group":"Other"},{"group":"Gone"}]);
+        config::write(&file, &legacy).unwrap();
+        let repaired = Places::read(&file).unwrap();
+        assert_eq!(
+            repaired.section_order,
+            [Favorites, other, Drives, Frequent, Recent, Tags, work]
+        );
+    }
+
+    #[test]
+    fn failed_sidebar_edits_leave_no_unsaved_changes() {
+        let mut places = Places::default();
+        let result = places.try_update(
+            |p| {
+                p.pin(None, "fav".into());
+                p.pin_in_group("Work".into(), "docs".into());
+            },
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+        );
+        assert!(result.is_err());
+        assert!(places == Places::default());
+        places
+            .try_update(|p| p.pin_in_group("Work".into(), "docs".into()), |_| Ok(()))
+            .unwrap();
+        places
+            .try_update(
+                |p| p.pin_in_group("Work".into(), "docs".into()),
+                |_| panic!("duplicate write"),
+            )
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_visits_do_not_block_saving_favorites() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut places = Places::default();
+        places.visit(std::ffi::OsString::from_vec(vec![0xff]).into());
+        places.visit("valid".into());
+        places.pin(None, "fav".into());
+        assert_eq!(places.visits.len(), 1);
+        assert!(serde_json::to_vec(&places).is_ok());
+    }
 
     #[test]
     fn drive_usage_and_warning_handle_read_only_and_unknown_capacity() {

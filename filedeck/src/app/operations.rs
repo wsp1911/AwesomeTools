@@ -302,28 +302,14 @@ impl Changes {
                 Some((tab.id, mode))
             })
             .collect();
-        if !self.moved.is_empty() {
-            let mut changed = false;
-            for path in deck
-                .places
-                .favorites
-                .iter_mut()
-                .chain(
-                    deck.places
-                        .groups
-                        .iter_mut()
-                        .flat_map(|group| &mut group.paths),
-                )
-                .chain(deck.places.visits.iter_mut().map(|visit| &mut visit.path))
-            {
-                if let PathChange::Moved(to) = self.path_change(path) {
-                    *path = to;
-                    changed = true;
+        if !self.moved.is_empty() && deck.can_save_places {
+            deck.update_places(cx, |places| {
+                for path in places.paths_mut() {
+                    if let PathChange::Moved(to) = self.path_change(path) {
+                        *path = to;
+                    }
                 }
-            }
-            if changed {
-                deck.persist();
-            }
+            });
         }
         for (id, mode) in reload {
             deck.load(id, mode, cx);
