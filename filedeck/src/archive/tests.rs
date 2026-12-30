@@ -151,3 +151,26 @@ fn tar_links_and_oversized_entries_are_rejected_before_writing() {
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
+
+#[test]
+fn compression_requires_a_nonempty_selection_from_one_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("other/second");
+    fs::create_dir(root.path().join("other")).unwrap();
+    fs::write(&first, "one").unwrap();
+    fs::write(&second, "two").unwrap();
+    assert_eq!(
+        compression_folder(std::slice::from_ref(&first)),
+        Some(root.path())
+    );
+    let mixed = [first, second];
+    for paths in [&[][..], &mixed] {
+        assert!(compression_folder(paths).is_none());
+        assert_eq!(
+            compress(paths, "invalid", Format::Zip).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert!(!root.path().join("invalid.zip").exists());
+}

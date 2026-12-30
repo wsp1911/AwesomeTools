@@ -86,11 +86,17 @@ fn walk(
     Ok(())
 }
 
+pub fn compression_folder(paths: &[PathBuf]) -> Option<&Path> {
+    let folder = paths.first()?.parent()?;
+    paths
+        .iter()
+        .all(|path| path.parent() == Some(folder))
+        .then_some(folder)
+}
+
 pub fn compress(paths: &[PathBuf], stem: &str, format: Format) -> io::Result<()> {
-    let dest = paths
-        .first()
-        .and_then(|p| p.parent())
-        .ok_or(io::ErrorKind::InvalidInput)?;
+    let dest = compression_folder(paths)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, t!("error.archive_folder")))?;
     let ext = format.extension();
     files::child_path(dest, stem)?;
     let staging = staging_dir(dest)?;

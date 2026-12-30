@@ -703,6 +703,9 @@ notice:
     zh-CN: "侧栏配置读取失败，无法保存更改"
     en: "Could not load sidebar settings. Changes cannot be saved."
 error:
+  archive_folder:
+    zh-CN: "请选择同一目录中的项目进行压缩"
+    en: "Select items from the same folder to compress them."
   archive_entry:
     zh-CN: "压缩包不支持链接、特殊文件或不安全的路径"
     en: "Links, special files and unsafe paths are not supported in archives"
