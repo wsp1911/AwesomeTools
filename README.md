@@ -18,7 +18,7 @@ AwesomeTools 收录了桌面工具、浏览器扩展和即开即用的轻量工�
 | [Repoman 仓库管家](repoman/README.md) | 克隆和分组管理 Git 仓库，查看远端变化并快进更新 | 在「添加仓库」中选择本地仓库或从链接克隆，点「刷新远端」查看落后数，再选择要更新的仓库或分组。 |
 | [VideoSeek](videoskip/README.md) | 在 Chrome 的 HTML5 视频中按步长或时间点跳转 | 按 Shift+→ 前进一个步长（默认 30 秒），或按 Shift+G 输入 `1:30` 跳到 1 分 30 秒处。 |
 
-选择 DiskSniffer 版本时，可参考 [macOS 四版性能对比](docs/disksniffer-macos/README.md)，查看同一目录下的扫描耗时、应用大小、内存、CPU、帧率和能耗。
+选择 DiskSniffer 版本时，可查看 [macOS 五版性能对比](docs/disksniffer-macos/README.md)，比较 Tauri、egui、CPUI、GPUI 和 NSH 的应用大小、内存、扫描耗时和渲染开销。
 
 ## 获取与运行
 
