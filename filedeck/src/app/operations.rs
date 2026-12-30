@@ -128,6 +128,7 @@ impl Batch {
                 if let Self::PasteCut(_, id) = self {
                     changes.finished_cut = Some(id);
                 }
+                files::check_move_destination(&paths, dest)?;
             }
             Self::Trash | Self::Extract(_) => {}
         }
@@ -554,6 +555,43 @@ mod tests {
         }
         assert!(can_move_to(&paths, Path::new("left/another")));
         assert!(can_move_to(&paths, Path::new("right")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aliases_of_invalid_destinations_reject_the_whole_batch_and_allow_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("tree");
+        let child = folder.join("child");
+        let file = root.path().join("file");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(&file, "data").unwrap();
+        let paths = vec![file.clone(), folder.clone()];
+        for (name, target) in [("nested", &child), ("original", &folder)] {
+            let alias = root.path().join(name);
+            std::os::unix::fs::symlink(target, &alias).unwrap();
+            let mut group = paths.clone();
+            if name == "original" {
+                group[1] = child.clone();
+            }
+            assert!(can_move_to(&group, &alias));
+            let mut clipboard = cut_clipboard(&group);
+            let (_, paste) = clipboard
+                .resolve(group.clone(), Some(1), alias.clone())
+                .unwrap();
+            for action in [Batch::Move(alias), paste] {
+                let mut changes = Changes::default();
+                assert!(action.run(group.clone(), &mut changes).is_err());
+                assert!(changes.moved.is_empty());
+                assert!(file.exists() && child.exists());
+                clipboard.update_cut(&changes);
+            }
+            assert!(
+                clipboard
+                    .resolve(group, Some(1), root.path().join("retry"))
+                    .is_some()
+            );
+        }
     }
 
     #[test]

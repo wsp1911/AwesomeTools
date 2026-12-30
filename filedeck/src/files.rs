@@ -260,10 +260,38 @@ fn stage_copy(from: &Path, dest: &Path) -> io::Result<(tempfile::TempDir, PathBu
     Ok((staging, staged))
 }
 
+// Check the entire group before the first rename. A missing source is an
+// individual failure, just like a name conflict, and is handled by move_entry.
+pub fn check_move_destination(paths: &[PathBuf], dest: &Path) -> io::Result<()> {
+    let dest = dest.canonicalize()?;
+    let mut parents = std::collections::HashSet::new();
+    for path in paths {
+        if let Some(parent) = path.parent()
+            && parents.insert(parent)
+            && parent.canonicalize().is_ok_and(|p| p == dest)
+        {
+            return Err(io::Error::other(t!("error.move_same_folder")));
+        }
+        // Move a symlink as an entry, without following its target.
+        if path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            check_directory_move(path, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_directory_move(from: &Path, resolved_dest: &Path) -> io::Result<()> {
+    if resolved_dest.starts_with(from.canonicalize()?) {
+        return Err(io::Error::other(t!("error.move_into_self")));
+    }
+    Ok(())
+}
+
 pub fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
     let dest = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if from.symlink_metadata()?.is_dir() && dest.canonicalize()?.starts_with(from.canonicalize()?) {
-        return Err(io::Error::other(t!("error.move_into_self")));
+    // The destination may have changed since the batch check.
+    if from.symlink_metadata()?.is_dir() {
+        check_directory_move(from, &dest.canonicalize()?)?;
     }
     // Avoid staging a large cross-volume copy for an already occupied name.
     // Both renames still enforce exclusivity if a conflicting item appears later.

@@ -739,6 +739,9 @@ error:
   move_into_self:
     zh-CN: "无法将文件夹移入自身或其子文件夹"
     en: "Cannot move a folder into itself or one of its subfolders"
+  move_same_folder:
+    zh-CN: "目标是所选条目的原目录，整组未移动"
+    en: "The destination is the original folder of a selected item. Nothing was moved."
   move_conflict:
     zh-CN: "目标目录已有同名条目“%{name}”，未移动"
     en: "The destination already contains “%{name}”. Nothing was moved."
