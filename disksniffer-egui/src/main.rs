@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 mod app;
-mod format;
-mod fsops;
-mod layout;
+use disksniffer_desktop::{format, fsops, layout};
 mod theme;
 
 /// `build.rs` decodes `assets/icon.png` into raw pixels, so the title bar,

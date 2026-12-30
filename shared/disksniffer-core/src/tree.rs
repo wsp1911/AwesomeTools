@@ -628,6 +628,15 @@ impl ScanTree {
 
     /// Moves the node subtree to the OS recycle bin and updates every ancestor size.
     pub fn remove_subtree(&self, id: u32) -> Result<(), String> {
+        self.remove_subtree_with_context(id, &trash::DEFAULT_TRASH_CTX)
+    }
+
+    /// Allows desktop clients to select a native recycle bin backend.
+    pub fn remove_subtree_with_context(
+        &self,
+        id: u32,
+        context: &trash::TrashContext,
+    ) -> Result<(), String> {
         if id == self.root {
             return Err("不能删除扫描根目录".to_string());
         }
@@ -638,7 +647,7 @@ impl ScanTree {
         if path.as_os_str().is_empty() {
             return Err("无效的路径".to_string());
         }
-        trash::delete(&path).map_err(|error| format!("无法移动到回收站：{}", error))?;
+        context.delete(&path).map_err(|error| format!("无法移动到回收站：{}", error))?;
         self.mark_deleted(id);
         Ok(())
     }
@@ -741,7 +750,7 @@ mod tests {
         let inner = tree.children_page(big, 10).unwrap();
         assert_eq!(
             tree.path_string(inner.children[0].id),
-            "C:\\tree-root\\big\\movie.mp4"
+            PathBuf::from("C:\\tree-root").join("big").join("movie.mp4").to_string_lossy()
         );
         let detail = tree.node_detail(inner.children[0].id).unwrap();
         assert_eq!(detail.parent, big);

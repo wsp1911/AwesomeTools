@@ -90,3 +90,19 @@ mod tests {
         assert_eq!(format_percent(1, 100000), "<0.1%");
     }
 }
+
+/// Chinese legend label and RGB color used by the treemap and size bars.
+pub fn kind_style(key: &str) -> (&'static str, u32) {
+    match key {
+        "video" => ("视频", 0xff8276),
+        "image" => ("图片", 0xffb763),
+        "audio" => ("音频", 0xc99bff),
+        "document" => ("文档", 0x6faeff),
+        "code" => ("代码", 0x49cebb),
+        "archive" => ("压缩包", 0xe5cc67),
+        "executable" => ("程序", 0x9691ff),
+        "system" => ("系统", 0x8191af),
+        "font" => ("字体", 0x86cf75),
+        _ => ("其他", 0x9eb1c7),
+    }
+}

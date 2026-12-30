@@ -749,15 +749,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "disksniffer-desktop"
+version = "0.1.0"
+dependencies = [
+ "disksniffer-core",
+ "trash",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "disksniffer-egui"
 version = "0.1.0"
 dependencies = [
  "disksniffer-core",
+ "disksniffer-desktop",
  "eframe",
  "embed-resource",
  "png",
  "rfd",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

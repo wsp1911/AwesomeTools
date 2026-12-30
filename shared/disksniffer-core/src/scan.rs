@@ -28,7 +28,9 @@ pub const KIND_KEYS: [&str; 10] = [
     "other",
 ];
 
+#[cfg(windows)]
 const VERBATIM_UNC: &str = "\\\\?\\UNC\\";
+#[cfg(windows)]
 const VERBATIM: &str = "\\\\?\\";
 
 /// One directory entry as reported by the OS.

@@ -564,7 +564,12 @@ mod tests {
             if rect.aggregated {
                 continue;
             }
-            assert!(rect.path.starts_with("C:\\root\\"), "{}", rect.path);
+            assert!(
+                rect.path
+                    .starts_with(&format!("C:\\root{}", std::path::MAIN_SEPARATOR)),
+                "{}",
+                rect.path
+            );
         }
     }
 
