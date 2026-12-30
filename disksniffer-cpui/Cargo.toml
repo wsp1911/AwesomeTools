@@ -1,0 +1,18 @@
+[package]
+name = "disksniffer-cpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Disk usage explorer with a CPU-rendered CPUI treemap"
+license = "MIT"
+
+[dependencies]
+cpui = "0.4.3"
+disksniffer-core = { path = "../shared/disksniffer-core" }
+disksniffer-desktop = { path = "../shared/disksniffer-desktop" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true

@@ -8,6 +8,8 @@ AwesomeTools 收录了桌面工具、浏览器扩展和即开即用的轻量工�
 | --- | --- | --- |
 | [DiskSniffer](disksniffer/README.md) | 用树图查看磁盘实际占用，通过列表或全树搜索定位大文件 | 把文件夹拖进窗口，点击大色块逐层查看，在右键菜单中定位文件。 |
 | [DiskSniffer（egui）](disksniffer-egui/README.md) | 使用同一扫描内核，通过纯 Rust 桌面界面浏览树图 | 输入目录路径并回车，查看侧栏的最大文件排行，按 Backspace 返回上级。 |
+| [DiskSniffer（CPUI）](disksniffer-cpui/README.md) | 用 CPU 绘制磁盘占用树图，切换列表或搜索全部目录 | 选择文件夹，点击色块下钻，或在右上角输入文件名并回车。 |
+| [DiskSniffer（GPUI）](disksniffer-gpui/README.md) | 用 GPU 加速的树图和虚拟列表浏览磁盘占用 | 拖入文件夹，点击目录下钻，或搜索文件名并跳到所在目录。 |
 | [FileDeck](filedeck/README.md) | 在多个面板和标签页之间浏览、预览和复制文件 | 在左右面板打开源目录和目标目录，选中文件后复制，切换到目标面板粘贴。macOS 还可在[系统集成](filedeck/README.md#让其他应用通过-filedeck-打开文件夹)中设置默认文件浏览器。 |
 | [Clipboard](clipboard/README.md) | 在 Windows 托盘保存和置顶复制过的文本 | 复制几段文字，按 Ctrl+Shift+V 打开历史，选中一条按 Enter，再到目标窗口粘贴。 |
 | [Payroll 工资单](payroll/README.md) | 记录每月工资、五险一金和扣税，查看滚动区间的到手合计 | 到手金额留空即可自动计算，填好月份和金额后回车保存。 |
@@ -28,9 +30,9 @@ cd filedeck
 cargo run --release --locked
 ```
 
-进入以下任一目录，也可用 `cargo run --release --locked` 启动对应工具： `clipboard/`（Windows）、`disksniffer-egui/`、`payroll/` 和 `repoman/`。Repoman 还需要在 PATH 中能找到 `git`。
+进入以下任一目录，也可用 `cargo run --release --locked` 启动对应工具： `clipboard/`（Windows）、`disksniffer-egui/`、`disksniffer-cpui/`、`disksniffer-gpui/`、`payroll/` 和 `repoman/`。Repoman 还需要在 PATH 中能找到 `git`。
 
-**DiskSniffer 的 Tauri 版**需要 Rust、Node.js、npm 和当前系统的 Tauri 桌面构建依赖。保留完整仓库目录，以便 Cargo 找到两个版本共用的扫描内核。
+**DiskSniffer 的 Tauri 版**需要 Rust、Node.js、npm 和当前系统的 Tauri 桌面构建依赖。保留完整仓库目录，以便 Cargo 找到四个版本共用的扫描内核。
 
 ```sh
 cd disksniffer
@@ -50,7 +52,10 @@ npm run tauri dev
 | FileDeck | 在 `filedeck/` 中让 rustup 读取固定工具链。运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。 |
 | Clipboard、Payroll、Repoman | 运行 `cargo test` 和 `cargo clippy --all-targets`。Payroll 与 Repoman 还可运行 `cargo run --example preview` 生成界面预览。 |
 | DiskSniffer（Tauri） | 安装 npm 依赖后，运行 `npm run check:rust` 检查内核与后端，`npm run check:treemap` 检查布局，`npm run build` 检查类型并构建前端。桌面打包使用 `npm run tauri build`。 |
-| DiskSniffer（egui）及共享内核 | 在 `disksniffer-egui/` 运行 `cargo test` 检查原生界面逻辑。修改 `shared/disksniffer-core/` 时也要验证 Tauri 版，两者都通过相对路径引用该 crate。 |
+| DiskSniffer（egui） | 在 `disksniffer-egui/` 运行 `cargo test --locked` 检查构建，并按工具文档校验共享布局。 |
+| DiskSniffer（CPUI） | 在 `disksniffer-cpui/` 运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。 |
+| DiskSniffer（GPUI） | 在 `disksniffer-gpui/` 运行 `cargo fmt --check`、`cargo test --locked` 和 `cargo clippy --locked --all-targets -- -D warnings`。 |
+| DiskSniffer 共享库 | 修改 `shared/disksniffer-core/` 后校验全部四个版本。egui、CPUI 和 GPUI 还以相对路径引用 `shared/disksniffer-desktop/`，在该目录运行 `cargo test` 检查树图布局、命中和格式化。 |
 | VideoSeek | 在 `videoskip/` 运行 `node tests/time-check.mjs`。改动扩展后，在扩展管理页重新加载，再刷新视频页面验证按键。 |
 
 仓库结构、新增工具、版本发布和 AI 协作约定见 [AGENTS.md](AGENTS.md)。

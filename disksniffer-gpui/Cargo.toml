@@ -1,0 +1,22 @@
+[package]
+name = "disksniffer-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Native GPU-accelerated disk usage explorer built with GPUI"
+license = "MIT"
+
+[dependencies]
+gpui-kit = "0.13"
+disksniffer-core = { path = "../shared/disksniffer-core" }
+disksniffer-desktop = { path = "../shared/disksniffer-desktop" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+opt-level = "s"
+
+[dev-dependencies]
+gpui-kit = { version = "0.13", features = ["test-support"] }

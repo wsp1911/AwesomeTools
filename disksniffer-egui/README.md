@@ -4,7 +4,7 @@ DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界�
 
 ## 快速开始
 
-1. 在本目录执行 `cargo run --release --locked` 打开窗口。请保留仓库中的 `../shared/disksniffer-core/`。
+1. 在本目录执行 `cargo run --release --locked` 打开窗口。请保留仓库中的 `../shared/disksniffer-core/` 和 `../shared/disksniffer-desktop/`。
 2. 将文件夹拖进窗口，或输入目录路径并回车。扫描后点击树图中的文件夹查看内部占用，按 `Backspace` 返回上级。
 3. 在侧栏查看最大文件和文件类型分布。右键点击树图中的文件，可在系统文件管理器中定位或复制完整路径。
 
@@ -45,18 +45,20 @@ DiskSniffer 的纯 Rust 版本：同样的磁盘扫描与树图可视化，界�
 
 ## 校验
 
-    cargo test
+    cargo test --locked
+    cargo test --manifest-path ../shared/disksniffer-desktop/Cargo.toml
 
-覆盖布局与格式化：面积守恒、边界、嵌套不越界、标题条不被覆盖、缝隙吸附、绘制顺序无关性、退化输入等。
+第二条命令运行与 [CPUI 版](../disksniffer-cpui/README.md) 和 [GPUI 版](../disksniffer-gpui/README.md) 共用的单元测试，覆盖布局与格式化：面积守恒、边界、嵌套不越界、标题条不被覆盖、缝隙吸附、绘制顺序无关性、退化输入等。
 
 ## 架构
 
-    src/
+    ../shared/disksniffer-desktop/src/
       layout.rs   # squarified treemap + 多层布局 + 命中测试（含单元测试）
-      app.rs      # eframe App：扫描线程、进度、面包屑、绘制、交互
       fsops.rs    # 用系统 shell 打开/定位（第三方默认文件管理器可以接管）
-      theme.rs    # 按文件类型配色
       format.rs   # 字节/计数/百分比/耗时格式化
+    src/
+      app.rs      # eframe App：扫描线程、进度、面包屑、绘制、交互
+      theme.rs    # 按文件类型配色
       main.rs     # run_native 入口，设置窗口图标
     assets/       # 图标美术资源：icon.png（窗口图标源）、icon.ico（exe 图标资源）
     build.rs      # 解码 icon.png 供 IconData，并把 icon.ico 编成 exe 的 ID 1 图标资源
