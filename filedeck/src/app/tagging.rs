@@ -1,4 +1,4 @@
-use super::{Deck, Load, Location, Tab, Tag, Tags};
+use super::{Deck, Load, Location, Tag, Tags};
 use gpui_kit::{Context, Window};
 use rust_i18n::t;
 use std::path::PathBuf;
@@ -10,14 +10,11 @@ impl Deck {
         let pane = &self.workspace[pane_index];
         if let Some(index) = pane.tabs.iter().position(|tab| tab.location == location) {
             self.select_tab(pane_index, index, cx);
-            self.workspace[pane_index].tab_scroll.scroll_to_item(index);
+            self.tab_scroll[pane_index.0].scroll_to_item(index);
         } else {
-            let (index, view) = (pane.tabs.len(), pane.tab().view);
-            let id = self.workspace.allocate_tab_id();
-            let mut tab = Tab::at(id, location);
-            tab.view = view;
-            self.insert_tab(pane_index, index, tab, cx);
-            self.load(id, Load::Read, cx);
+            let previous = pane.tab().id;
+            self.workspace.open_tab(pane_index, location);
+            self.show_new_tab(pane_index, previous, Load::Read, cx);
         }
         self.focus.focus(window, cx);
     }

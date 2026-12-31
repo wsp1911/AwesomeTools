@@ -45,7 +45,7 @@ impl Deck {
             .gap(px(4.))
             .overflow_x_scroll()
             .lock_scroll_axis()
-            .track_scroll(&pane.tab_scroll)
+            .track_scroll(&self.tab_scroll[pane_index.0])
             .children(pane.tabs.iter().enumerate().map(|(index, tab)| {
                 let selected = index == current;
                 let name: SharedString = tab.location.label().into();
@@ -129,7 +129,7 @@ impl Deck {
                     })
                     .child(content)
                     .on_click(cx.listener(move |deck, _, _, cx| {
-                        deck.workspace[pane_index].tab_scroll.scroll_to_item(index);
+                        deck.tab_scroll[pane_index.0].scroll_to_item(index);
                         deck.select_tab(pane_index, index, cx);
                     }))
                     .when(self.workspace.layout.count() > 1, |button| {
@@ -154,7 +154,9 @@ impl Deck {
             .h(px(if colors.modern { 28. } else { 30. }))
             .overflow_hidden()
             .child(strip)
-            .child(ScrollableMask::vertical_wheel(&pane.tab_scroll));
+            .child(ScrollableMask::vertical_wheel(
+                &self.tab_scroll[pane_index.0],
+            ));
         let plus = colors
             .tool(("new-tab", pane_index.0), "plus", t!("tabs.new"))
             .on_click(cx.listener(move |deck, _, _, cx| deck.new_tab(pane_index, cx)));

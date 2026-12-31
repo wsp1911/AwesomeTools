@@ -120,8 +120,8 @@ impl Deck {
         let owner = cx.entity();
         let tab_id = tab.id;
         let measure = cx.weak_entity();
-        let width = tab.list_width;
-        let layout = tab.file_layout();
+        let width = self.tab_ui[&tab.id].list_width;
+        let layout = self.tab_ui[&tab.id].file_layout(tab);
         div()
             .when(colors.modern, |s| {
                 s.bg(colors.canvas)
@@ -150,7 +150,7 @@ impl Deck {
                 }
             })
             .when(!tab.is_loading() && !tab.entries.is_empty(), |el| {
-                el.vertical_scrollbar(&tab.scroll)
+                el.vertical_scrollbar(&self.tab_ui[&tab.id].scroll)
             })
             .on_mouse_down(
                 MouseButton::Left,

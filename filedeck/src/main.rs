@@ -2,20 +2,14 @@
 
 rust_i18n::i18n!("locales", fallback = "zh-CN");
 
+use filedeck_core::{
+    archive, config, files, image_preview, open_with, places, platform, search, tags,
+};
 mod app;
-mod archive;
-mod config;
-mod files;
 mod fonts;
-mod image_preview;
 #[cfg(target_os = "macos")]
 mod macos;
-mod open_with;
-mod places;
-mod platform;
-mod search;
 mod search_dialog;
-mod tags;
 mod theme;
 mod theme_editor;
 mod view;
@@ -31,7 +25,7 @@ fn main() {
     let requests = macos::open::listen(&application);
     application.run(move |cx| {
         #[cfg(target_os = "macos")]
-        platform::set_standalone_icon();
+        macos::set_standalone_icon();
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -44,6 +38,7 @@ fn main() {
         let initial = session
             .as_ref()
             .map_or_else(|_| app::session::DEFAULT_WINDOW_SIZE, |s| s.window_size);
+        let initial = size(px(initial.width), px(initial.height));
         let mut bounds = Bounds::centered(None, initial.max(&minimum), cx);
         // A half-pixel origin can enlarge the restored frame when AppKit rounds its edges.
         bounds.origin = bounds.origin.map(|coord| coord.round());

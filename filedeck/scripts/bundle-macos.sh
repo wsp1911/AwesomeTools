@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 
 cargo build --release --locked --target-dir target
 binary=target/release/filedeck
-version=$(cargo metadata --locked --no-deps --format-version 1 | plutil -extract packages.0.version raw -o - -)
+package=$(cargo pkgid --locked -p filedeck)
+version=${package##*[#@]}
 min_os=$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')
 
 work=$(mktemp -d target/filedeck-bundle.XXXXXXXX)

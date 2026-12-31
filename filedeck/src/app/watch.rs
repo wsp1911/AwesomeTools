@@ -1,27 +1,8 @@
 use super::{Deck, Load};
+use filedeck_core::app::watch::{next_batch, subscribe};
 use gpui_kit::{AppContext, Context, Task, Window};
-use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
-use smol::channel::{self, Receiver, Sender};
-use std::{path::Path, time::Duration};
-
-const BATCH_WINDOW: Duration = Duration::from_millis(250);
-
-fn listen(path: &Path, changed: Sender<()>) -> notify::Result<RecommendedWatcher> {
-    // Exclude access events so reading the list or a preview cannot trigger another scan.
-    let config = Config::default().with_event_kinds(EventKindMask::CORE);
-    let mut watcher = RecommendedWatcher::new(
-        move |event: notify::Result<notify::Event>| {
-            if let Err(error) = event {
-                eprintln!("FileDeck: {error}");
-            }
-            // A full channel already represents a pending rescan, including on event loss.
-            let _ = changed.try_send(());
-        },
-        config,
-    )?;
-    watcher.watch(path, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
-}
+use smol::channel::Receiver;
+use std::path::Path;
 
 // One subscription per distinct visible path. Dropping the task closes the
 // receiver, so native watcher shutdown (which can join a thread) runs off the UI.
@@ -32,25 +13,12 @@ pub(super) struct Watch {
 
 impl Watch {
     fn new(path: &Path, cx: &mut Context<Deck>) -> Self {
-        let (changed, events) = channel::bounded(1);
-        let (started, ready) = channel::bounded(1);
-        let root = path.to_owned();
-        cx.background_spawn(async move {
-            let result = listen(&root, changed.clone());
-            // All concurrent initial listings can proceed, even if watching failed.
-            drop(started);
-            match result {
-                Ok(_watcher) => changed.closed().await,
-                Err(error) => eprintln!("FileDeck: {}: {error}", root.display()),
-            }
-        })
-        .detach();
+        let (subscription, worker) = subscribe(path);
+        cx.background_spawn(worker).detach();
+        let ready = subscription.ready;
         let path = path.to_owned();
         let task = cx.spawn(async move |this, cx| {
-            while events.recv().await.is_ok() {
-                // Use a fixed window so continuous writes cannot starve refreshes.
-                cx.background_executor().timer(BATCH_WINDOW).await;
-                let _ = events.try_recv();
+            while next_batch(&subscription.events).await {
                 let _ = this.update(cx, |deck, cx| deck.refresh_visible(Some(&path), cx));
             }
         });
@@ -75,23 +43,12 @@ impl Deck {
     }
 
     pub(super) fn sync_watches(&mut self, cx: &mut Context<Self>) {
-        let visible = &self.workspace.panes[..self.workspace.layout.count()];
-        self.workspace.watches.retain(|path, watch| {
-            !watch.task.is_ready()
-                && visible.iter().any(|pane| {
-                    pane.tab().location.folder() == Some(path.as_path())
-                        && pane.tab().error.is_none()
-                })
-        });
-        for pane in visible {
-            let tab = pane.tab();
-            if let Some(path) = tab.location.folder()
-                && tab.error.is_none()
-                && !self.workspace.watches.contains_key(path)
-            {
-                self.workspace
-                    .watches
-                    .insert(path.to_owned(), Watch::new(path, cx));
+        let paths = self.workspace.watched_paths();
+        self.watches
+            .retain(|path, watch| !watch.task.is_ready() && paths.contains(path.as_path()));
+        for path in paths {
+            if !self.watches.contains_key(path) {
+                self.watches.insert(path.to_owned(), Watch::new(path, cx));
             }
         }
     }
@@ -103,42 +60,5 @@ impl Deck {
                 self.load(tab.id, Load::Watch, cx);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn wait_for_change(events: &Receiver<()>) {
-        smol::block_on(smol::future::or(
-            async {
-                events.recv().await.unwrap();
-                smol::Timer::after(BATCH_WINDOW).await;
-                let _ = events.try_recv();
-            },
-            async {
-                smol::Timer::after(Duration::from_secs(5)).await;
-                panic!("no filesystem event received");
-            },
-        ));
-    }
-
-    #[test]
-    fn external_file_changes_wake_the_watcher() {
-        let dir = tempfile::tempdir().unwrap();
-        let (changed, events) = channel::bounded(1);
-        let _watcher = listen(dir.path(), changed).unwrap();
-        let file = dir.path().join("first");
-        let renamed = dir.path().join("renamed");
-        fs::write(&file, "new").unwrap();
-        wait_for_change(&events);
-        fs::write(&file, "updated").unwrap();
-        wait_for_change(&events);
-        fs::rename(&file, &renamed).unwrap();
-        wait_for_change(&events);
-        fs::remove_file(&renamed).unwrap();
-        wait_for_change(&events);
     }
 }

@@ -3,10 +3,8 @@ use super::*;
 impl Deck {
     fn preview_contents(&self, tab: &Tab) -> impl IntoElement {
         let colors = self.appearance.palette;
-        let body = match tab.preview.result() {
-            None if tab.preview.index().is_none() => {
-                text(t!("preview.select_item"), 12., colors.muted)
-            }
+        let body = match self.tab_ui[&tab.id].preview.result() {
+            None if tab.preview.is_none() => text(t!("preview.select_item"), 12., colors.muted),
             None => text(t!("preview.loading"), 12., colors.muted),
             Some(Err(error)) => text(t!("preview.error", error = error), 12., colors.error),
             Some(Ok(Preview::Unsupported)) => text(t!("preview.unsupported"), 12., colors.muted),
@@ -63,7 +61,7 @@ impl Deck {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .map(|s| match tab.preview.result() {
+            .map(|s| match self.tab_ui[&tab.id].preview.result() {
                 Some(Ok(Preview::Image(_))) => s.flex().overflow_hidden(),
                 _ => s.overflow_y_scroll(),
             })
@@ -84,7 +82,7 @@ impl Deck {
             self.preview_position(p),
             bounds,
             mouse,
-            self.workspace.preview_grab,
+            self.preview_grab,
             self.appearance.palette.modern,
         );
         self.set_preview(p, preview, cx);
@@ -108,7 +106,7 @@ impl Deck {
                 MouseButton::Left,
                 cx.listener(move |deck, event: &MouseDownEvent, _, _| {
                     // Keep the divider under the original grab point as the pane redraws.
-                    deck.workspace.preview_grab = event.position - origin.get();
+                    deck.preview_grab = event.position - origin.get();
                 }),
             )
             .role(Role::Button)
@@ -143,14 +141,13 @@ impl Deck {
             .pl(px(12.));
         let Some((i, entry)) = tab
             .preview
-            .index()
             .and_then(|i| tab.entries.get(i).map(|entry| (i, entry)))
         else {
             return summary
                 .child(glyph("eye", 15., colors.secondary))
                 .child(text(t!("settings.preview"), 12., colors.secondary));
         };
-        let detail = match tab.preview.result() {
+        let detail = match self.tab_ui[&tab.id].preview.result() {
             Some(Ok(Preview::Folder(children, more))) => {
                 let count = children.len();
                 Some(
@@ -265,7 +262,7 @@ impl Deck {
                 .when(colors.modern, |s| s.pt(PANEL_GAP).bg(colors.frame()))
                 .overflow_hidden()
                 .map(|s| match preview.width {
-                    Some(w) => s.w(w),
+                    Some(w) => s.w(px(w)),
                     None => s.w(relative(0.38)).max_w(px(420.)),
                 })
                 .child(
@@ -296,7 +293,7 @@ impl Deck {
                 .overflow_hidden()
                 .bg(colors.canvas)
                 .map(|s| match preview.height {
-                    Some(h) => s.h(h),
+                    Some(h) => s.h(px(h)),
                     None => s.h(relative(0.38)).max_h(px(210.)),
                 })
                 .child(

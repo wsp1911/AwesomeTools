@@ -1,6 +1,25 @@
 use super::*;
 use crate::open_with::{AppId, Application, Applications, Target};
 
+#[derive(Clone)]
+pub(super) struct ApplicationItem {
+    pub id: AppId,
+    pub name: String,
+    icon: Option<std::sync::Arc<RenderImage>>,
+}
+
+impl From<Application> for ApplicationItem {
+    fn from(app: Application) -> Self {
+        Self {
+            id: app.id,
+            name: app.name,
+            icon: app
+                .icon
+                .map(|icon| crate::app::render_image(std::sync::Arc::unwrap_or_clone(icon))),
+        }
+    }
+}
+
 impl PathMenu<'_> {
     pub(super) fn open_with_menu(
         &self,
@@ -92,6 +111,7 @@ impl AppMenu {
     }
 
     fn application_item(&self, app: Application, default: bool) -> PopupMenuItem {
+        let app = ApplicationItem::from(app);
         let id = app.id.clone();
         let suffix = default.then(|| t!("menu.default_app").into_owned());
         let label = format!("{}{}", app.name, suffix.as_deref().unwrap_or_default());
@@ -105,7 +125,7 @@ impl AppMenu {
     }
 }
 
-pub(super) fn application_row(app: &Application) -> Div {
+pub(super) fn application_row(app: &ApplicationItem) -> Div {
     row()
         .gap_2()
         .min_w_0()

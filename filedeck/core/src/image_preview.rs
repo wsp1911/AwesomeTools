@@ -1,12 +1,11 @@
-use gpui_kit::RenderImage;
-use image::{DynamicImage, Frame, ImageDecoder, ImageError, ImageReader, Limits, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, RgbaImage};
 use resvg::{tiny_skia, usvg};
 use rust_i18n::t;
 use std::{
     fs::File,
     io::{self, Read},
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::LazyLock,
 };
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -28,11 +27,11 @@ fn invalid_image() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, t!("preview.invalid_image"))
 }
 
-pub fn load(path: &Path, file_bytes: u64) -> io::Result<Arc<RenderImage>> {
+pub fn load(path: &Path, file_bytes: u64) -> io::Result<RgbaImage> {
     load_sized(path, file_bytes, MAX_EDGE)
 }
 
-pub fn load_sized(path: &Path, file_bytes: u64, max_edge: u32) -> io::Result<Arc<RenderImage>> {
+pub fn load_sized(path: &Path, file_bytes: u64, max_edge: u32) -> io::Result<RgbaImage> {
     if file_bytes > MAX_FILE_BYTES {
         return Err(too_large());
     }
@@ -48,7 +47,7 @@ pub fn load_sized(path: &Path, file_bytes: u64, max_edge: u32) -> io::Result<Arc
             _ => invalid_image(),
         })?
     };
-    Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+    Ok(pixels)
 }
 
 fn raster(
@@ -66,11 +65,7 @@ fn raster(
         image = image.thumbnail(max_edge, max_edge);
     }
     image.apply_orientation(orientation);
-    let mut pixels = image.into_rgba8();
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2); // GPUI expects BGRA.
-    }
-    Ok(pixels)
+    Ok(image.into_rgba8())
 }
 
 fn svg(path: &Path, max_edge: u32) -> io::Result<RgbaImage> {
@@ -99,8 +94,18 @@ fn svg(path: &Path, max_edge: u32) -> io::Result<RgbaImage> {
         &mut pixmap.as_mut(),
     );
     let mut pixels = RgbaImage::from_raw(width, height, pixmap.take()).ok_or_else(invalid_image)?;
-    for pixel in pixels.pixels_mut() {
-        gpui_kit::swap_rgba_pa_to_bgra(&mut pixel.0);
-    }
+    unpremultiply(&mut pixels);
     Ok(pixels)
+}
+
+/// Convert premultiplied RGBA from system graphics and SVGs to straight RGBA.
+pub(crate) fn unpremultiply(pixels: &mut RgbaImage) {
+    for pixel in pixels.pixels_mut() {
+        let alpha = pixel[3];
+        if alpha != 0 && alpha != 255 {
+            for channel in &mut pixel.0[..3] {
+                *channel = (u16::from(*channel) * 255 / u16::from(alpha)).min(255) as u8;
+            }
+        }
+    }
 }

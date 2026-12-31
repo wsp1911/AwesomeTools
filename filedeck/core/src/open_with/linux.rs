@@ -108,7 +108,9 @@ fn load_icon(icon: gio::Icon, edge: u32) -> Option<Icon> {
                     .find()
             })?
     };
-    crate::image_preview::load_sized(&path, path.metadata().ok()?.len(), edge).ok()
+    crate::image_preview::load_sized(&path, path.metadata().ok()?.len(), edge)
+        .ok()
+        .map(Icon::new)
 }
 
 pub fn launch(target: &Target, id: &AppId) -> io::Result<()> {

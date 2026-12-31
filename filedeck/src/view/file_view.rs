@@ -4,7 +4,11 @@ use gpui_kit::component::{
     Side, button::ButtonCustomVariant, menu::DropdownMenu, tooltip::Tooltip,
 };
 
-impl ViewMode {
+trait ViewModeExt {
+    fn icon(self) -> &'static str;
+    fn label(self) -> SharedString;
+}
+impl ViewModeExt for ViewMode {
     fn icon(self) -> &'static str {
         match self {
             Self::Icons => "layout-grid",
@@ -23,7 +27,10 @@ impl ViewMode {
     }
 }
 
-impl IconSize {
+trait IconSizeExt {
+    fn label(self) -> SharedString;
+}
+impl IconSizeExt for IconSize {
     fn label(self) -> SharedString {
         match self {
             Self::Small => t!("view.small"),
@@ -370,7 +377,7 @@ impl Deck {
         if view.mode == ViewMode::Compact {
             return bar;
         }
-        if tab.list_width < px(340.) {
+        if self.tab_ui[&tab.id].list_width < px(340.) {
             let owner = cx.entity();
             return bar.child(
                 Button::new("icon-sizes")
@@ -620,7 +627,7 @@ impl Deck {
         row()
             .id(("tag-origin", i))
             .w_full()
-            .h(tab.metrics.source)
+            .h(self.tab_ui[&tab.id].metrics.source)
             .px(px(4.))
             .when(tab.view.mode == ViewMode::Icons, |s| s.justify_center())
             .when(entry.unavailable, |s| {
@@ -715,7 +722,7 @@ impl Deck {
         };
         row()
             .w_full()
-            .h(self.workspace[p].tab().metrics.list)
+            .h(self.tab_ui[&self.workspace[p].tab().id].metrics.list)
             .pl(LIST_PADDING - FileLayout::GUTTER)
             .pr(LIST_PADDING)
             .gap(COLUMN_GAP)
@@ -785,7 +792,7 @@ impl Deck {
             .py(px(5.))
             .gap(px(4.))
             .child(icon);
-        let line_height = tab.metrics.caption_line;
+        let line_height = self.tab_ui[&tab.id].metrics.caption_line;
         let size = px(self.appearance.fonts.files.at(12.));
         if let Some(field) = editor {
             return item.child(
@@ -797,7 +804,7 @@ impl Deck {
             );
         }
         let name = tab.entries[i].name.as_str();
-        let width = layout.cell_width(tab.list_width);
+        let width = layout.cell_width(self.tab_ui[&tab.id].list_width);
         // GPUI's middle ellipsis is single-line. Wrap once, then truncate the
         // second line in the middle so the extension remains visible.
         let mut wrapper = window

@@ -111,11 +111,11 @@ impl Language {
         }
     }
 
-    pub fn apply(self) {
-        gpui_kit::component::set_locale(match self {
+    pub fn locale(self) -> &'static str {
+        match self {
             Self::Chinese => "zh-CN",
             Self::English => "en",
-        });
+        }
     }
 }
 

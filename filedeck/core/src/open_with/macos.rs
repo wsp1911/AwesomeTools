@@ -1,6 +1,6 @@
 use super::defaults::{FileDefaults, unsupported};
 use super::{Application, Applications, Icon, Target, cached_icon};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use objc2::{available, rc::autoreleasepool};
 use objc2_app_kit::{NSImage, NSWorkspace};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
@@ -149,10 +149,8 @@ fn render_icon(icon: &NSImage, edge: u32) -> Option<Icon> {
     }?;
     CGContext::draw_image(Some(&context), rect, Some(&image));
     drop(context);
-    for pixel in pixels.pixels_mut() {
-        gpui_kit::swap_rgba_pa_to_bgra(&mut pixel.0);
-    }
-    Some(Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
+    crate::image_preview::unpremultiply(&mut pixels);
+    Some(Icon::new(pixels))
 }
 
 pub fn launch(target: &Target, app: &AppId) -> io::Result<()> {

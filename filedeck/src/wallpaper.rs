@@ -92,7 +92,7 @@ fn decode(path: &Path) -> io::Result<Arc<RenderImage>> {
     {
         return Err(io::Error::other(t!("theme.unsupported_image")));
     }
-    image_preview::load(path, meta.len())
+    image_preview::load(path, meta.len()).map(crate::app::render_image)
 }
 
 #[cfg(test)]

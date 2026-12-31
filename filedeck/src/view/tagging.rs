@@ -1,8 +1,12 @@
 use super::*;
 use crate::tags::Tag;
 
-impl Tag {
-    pub(super) fn color(self) -> Hsla {
+pub(super) trait TagExt {
+    fn color(self) -> Hsla;
+    fn dot(self, size: f32) -> Div;
+}
+impl TagExt for Tag {
+    fn color(self) -> Hsla {
         rgb(match self {
             Self::Red => 0xf45656,
             Self::Orange => 0xff943b,
@@ -15,7 +19,7 @@ impl Tag {
         .into()
     }
 
-    pub(super) fn dot(self, size: f32) -> Div {
+    fn dot(self, size: f32) -> Div {
         div()
             .size(px(size))
             .flex_shrink_0()

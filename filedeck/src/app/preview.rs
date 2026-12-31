@@ -1,6 +1,8 @@
 use super::{Deck, PaneIndex, PreviewPosition, PreviewState};
-use crate::files::{self, Entry, Preview};
+use crate::files::{self, Preview};
 use gpui_kit::{AppContext, Context, Task};
+
+type PreviewResult = Result<Preview<std::sync::Arc<gpui_kit::RenderImage>>, String>;
 
 #[derive(Default)]
 enum PreviewContent {
@@ -9,22 +11,17 @@ enum PreviewContent {
     Loading {
         _task: Task<()>,
     },
-    Finished(Result<Preview, String>),
+    Finished(PreviewResult),
 }
 
 #[derive(Default)]
-pub struct TabPreview {
-    index: Option<usize>,
+pub struct PreviewCache {
     pending_click: Option<Task<()>>,
     content: PreviewContent,
 }
 
-impl TabPreview {
-    pub fn index(&self) -> Option<usize> {
-        self.index
-    }
-
-    pub fn result(&self) -> Option<&Result<Preview, String>> {
+impl PreviewCache {
+    pub fn result(&self) -> Option<&PreviewResult> {
         match &self.content {
             PreviewContent::Finished(result) => Some(result),
             _ => None,
@@ -41,58 +38,46 @@ impl TabPreview {
         }
     }
 
-    pub(super) fn select(&mut self, index: usize) {
-        self.index = Some(index);
+    pub(super) fn clear_content(&mut self) {
         self.content = PreviewContent::Empty;
     }
 
-    pub(super) fn finish(&mut self, result: Result<Preview, String>) {
+    pub(super) fn finish(&mut self, result: PreviewResult) {
         self.content = PreviewContent::Finished(result);
-    }
-
-    pub(super) fn reconcile(&mut self, old: &[Entry], entries: &[Entry], index: Option<usize>) {
-        // Keep a decoded image or an ongoing read when only the row changed.
-        let previous = self.index.and_then(|i| old.get(i));
-        let current = index.and_then(|i| entries.get(i));
-        if !matches!((previous, current), (Some(a), Some(b))
-            if a.path == b.path && a.dir == b.dir && a.modified.is_some()
-                && a.modified == b.modified && a.size == b.size)
-        {
-            self.content = PreviewContent::Empty;
-        }
-        self.index = index;
     }
 }
 
 impl Deck {
     pub fn preview_after_click(&mut self, pane_index: PaneIndex, i: usize, cx: &mut Context<Self>) {
         let tab = self.workspace[pane_index].tab_mut();
-        if tab.preview.index == Some(i) {
+        if tab.preview == Some(i) {
             return;
         }
         let id = tab.id;
         let delay = cx
             .background_executor()
             .timer(crate::platform::double_click_interval());
-        tab.preview.pending_click = Some(cx.spawn(async move |this, cx| {
-            delay.await;
-            let _ = this.update(cx, |deck, cx| {
-                if let Some(pane_index) = deck
-                    .workspace
-                    .panes
-                    .iter()
-                    .position(|pane| pane.tab().id == id)
-                    .map(PaneIndex)
-                {
-                    let tab = deck.workspace[pane_index].tab_mut();
-                    // A watch refresh may have moved the clicked row during the delay.
-                    let Some(i) = tab.selected.lead() else { return };
-                    tab.preview.select(i);
-                    deck.sync_preview(pane_index, cx);
-                    cx.notify();
-                }
-            });
-        }));
+        self.tab_ui.get_mut(&id).unwrap().preview.pending_click =
+            Some(cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |deck, cx| {
+                    if let Some(pane_index) = deck
+                        .workspace
+                        .panes
+                        .iter()
+                        .position(|pane| pane.tab().id == id)
+                        .map(PaneIndex)
+                    {
+                        let tab = deck.workspace[pane_index].tab_mut();
+                        // A watch refresh may have moved the clicked row during the delay.
+                        let Some(i) = tab.selected.lead() else { return };
+                        tab.preview = Some(i);
+                        deck.tab_ui.get_mut(&id).unwrap().preview.clear_content();
+                        deck.sync_preview(pane_index, cx);
+                        cx.notify();
+                    }
+                });
+            }));
     }
     pub fn preview_position(&self, pane_index: PaneIndex) -> PreviewPosition {
         self.workspace[pane_index]
@@ -122,14 +107,15 @@ impl Deck {
             && self.workspace[pane_index].preview.expanded;
         let pane = &mut self.workspace[pane_index];
         let tab = pane.tab_mut();
+        let cache = &mut self.tab_ui.get_mut(&tab.id).unwrap().preview;
         if !visible {
-            tab.preview.cancel_load();
+            cache.cancel_load();
             return;
         }
-        if !matches!(tab.preview.content, PreviewContent::Empty) {
+        if !matches!(cache.content, PreviewContent::Empty) {
             return;
         }
-        let Some(entry) = tab.preview.index.and_then(|i| tab.entries.get(i)) else {
+        let Some(entry) = tab.preview.and_then(|i| tab.entries.get(i)) else {
             return;
         };
         let path = entry.path.clone();
@@ -137,16 +123,20 @@ impl Deck {
         // Keeping the task on the tab cancels its pending update when the target changes.
         let task = cx.spawn(async move |this, cx| {
             let preview = cx
-                .background_spawn(async move { files::preview(&path).map_err(|e| e.to_string()) })
+                .background_spawn(async move {
+                    files::preview(&path)
+                        .map(|p| p.map_image(super::render_image))
+                        .map_err(|e| e.to_string())
+                })
                 .await;
             let _ = this.update(cx, |deck, cx| {
-                if let Some(tab) = deck.workspace.tab_by_id(id) {
-                    tab.preview.finish(preview);
+                if let Some(ui) = deck.tab_ui.get_mut(&id) {
+                    ui.preview.finish(preview);
                     cx.notify();
                 }
             });
         });
-        tab.preview.content = PreviewContent::Loading { _task: task };
+        cache.content = PreviewContent::Loading { _task: task };
     }
 }
 
@@ -156,13 +146,12 @@ mod tests {
 
     #[test]
     fn hiding_retains_finished_content_but_changing_target_drops_it() {
-        let mut preview = TabPreview::default();
-        preview.select(2);
+        let mut preview = PreviewCache::default();
+
         preview.finish(Err("offline".into()));
         preview.cancel_load();
         assert!(matches!(preview.result(), Some(Err(_))));
-        preview.select(0);
+        preview.clear_content();
         assert!(preview.result().is_none());
-        assert_eq!(preview.index(), Some(0));
     }
 }

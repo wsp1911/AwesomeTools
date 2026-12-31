@@ -10,13 +10,13 @@ impl Deck {
     ) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
         let icons = tab.view.mode == ViewMode::Icons;
-        let selection = tab
+        let selection = self.tab_ui[&tab.id]
             .marquee
             .as_ref()
             .filter(|drag| drag.dragging)
             .map(|drag| drag.rect());
         let accent = self.appearance.palette.accent;
-        let scroll = tab.scroll.0.borrow().base_handle.clone();
+        let scroll = self.tab_ui[&tab.id].scroll.0.borrow().base_handle.clone();
         let id = tab.id;
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -37,9 +37,12 @@ impl Deck {
                 let moving = owner.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture()
-                        && moving
-                            .upgrade()
-                            .is_some_and(|deck| deck.read(cx).workspace[p].tab().marquee.is_some())
+                        && moving.upgrade().is_some_and(|deck| {
+                            deck.read(cx)
+                                .tab_ui
+                                .get(&id)
+                                .is_some_and(|ui| ui.marquee.is_some())
+                        })
                     {
                         let _ = moving.update(cx, |deck, cx| {
                             if event.dragging() {
@@ -72,7 +75,10 @@ impl Deck {
                     window.on_next_frame(move |window, cx| {
                         let _ = owner.update(cx, |deck, cx| {
                             let tab = deck.workspace[p].tab();
-                            if tab.id == id && tab.marquee.is_some() && window.is_window_active() {
+                            if tab.id == id
+                                && deck.tab_ui[&id].marquee.is_some()
+                                && window.is_window_active()
+                            {
                                 let mouse = window.mouse_position();
                                 scroll.set_offset(point(px(0.), edge_scroll(&scroll, mouse.y)));
                                 deck.extend_marquee(p, layout, mouse, cx);

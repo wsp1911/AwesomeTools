@@ -12,18 +12,23 @@ mod sidebar;
 mod tagging;
 mod watch;
 mod workspace;
+pub use filedeck_core::app::{
+    CloseTabs, Create, FileView, IconSize, Layout, Location, PaneIndex, PreviewState, Rows, Select,
+    Tab, TabId, ViewMode,
+};
+use filedeck_core::app::{Load, Workspace};
 use sidebar::SidebarState;
-use workspace::Workspace;
+use std::collections::HashMap;
 
 pub use file_images::ImageKey;
-pub use file_view::{FileLayout, FileView, IconSize, ViewMode};
+pub use file_view::FileLayout;
+pub use filedeck_core::app::operations::{ClipboardAction, can_move_to};
 pub use inline_edit::{EditTarget, InlineEdit};
-pub use operations::{ClipboardAction, can_move_to};
-pub use selection::{Rows, Select};
 
 use crate::{
     config::{PreviewPosition, Settings, Toggle},
-    files::{self, Entry, Sort},
+    files,
+    fonts::FontSettingsExt,
     places::Places,
     tags::{Tag, Tags},
     wallpaper::Wallpaper,
@@ -36,217 +41,30 @@ use gpui_kit::{
     },
     *,
 };
-use loading::{Load, LoadState};
+
 use rust_i18n::t;
-use selection::Selection;
-use serde::{Deserialize, Serialize};
 use session::Session;
 #[cfg(windows)]
 use std::collections::BTreeMap;
-use std::{
-    cell::Cell,
-    ffi::OsString,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{cell::Cell, ffi::OsString, io, path::PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Layout {
-    Single,
-    Side,
-    Stack,
-    Quad,
-}
-impl Layout {
-    fn indices(self) -> impl Iterator<Item = PaneIndex> {
-        (0..self.count()).map(PaneIndex)
-    }
-
-    pub fn count(self) -> usize {
-        match self {
-            Self::Single => 1,
-            Self::Quad => 4,
-            _ => 2,
-        }
-    }
-    pub fn name(self) -> SharedString {
-        match self {
-            Self::Single => t!("layout.single").into(),
-            Self::Side => t!("layout.side").into(),
-            Self::Stack => t!("layout.stack").into(),
-            Self::Quad => t!("layout.quad").into(),
-        }
-    }
-}
-
-// The path variant keeps the original "path" field in saved tabs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Location {
-    Path(PathBuf),
-    Tag(Tag),
-    Computer,
-}
-
-impl Location {
-    pub fn folder(&self) -> Option<&Path> {
-        match self {
-            Self::Path(path) => Some(path),
-            Self::Computer | Self::Tag(_) => None,
-        }
-    }
-
-    pub fn parent(&self) -> Option<Self> {
-        let path = self.folder()?;
-        if let Some(parent) = path.parent() {
-            return Some(Self::Path(parent.to_owned()));
-        }
-        (cfg!(windows) && path.is_absolute()).then_some(Self::Computer)
-    }
-
-    pub fn label(&self) -> String {
-        match self {
-            Self::Path(path) => files::label(path),
-            Self::Tag(tag) => t!("tags.title", color = tag.label()).into_owned(),
-            Self::Computer => t!("computer.title").into_owned(),
-        }
-    }
-
-    fn resolve_address(&self, name: &str) -> Option<PathBuf> {
-        #[cfg(windows)]
-        if let [letter, b':'] = name.as_bytes()
-            && letter.is_ascii_alphabetic()
-        {
-            // A bare Windows drive prefix otherwise refers to a per-drive working directory.
-            return Some(PathBuf::from(format!(
-                "{}:\\",
-                letter.to_ascii_uppercase() as char
-            )));
-        }
-        let path = Path::new(name);
-        if path.is_absolute() {
-            return Some(path.to_owned());
-        }
-        if let Ok(tail) = path.strip_prefix("~") {
-            return dirs::home_dir().map(|home| home.join(tail));
-        }
-        self.folder().map(|parent| parent.join(path))
-    }
-}
-
-/// A pane is addressed by its fixed slot in the current layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PaneIndex(pub usize);
-
-/// A tab keeps its identity across reorders, moves and asynchronous work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TabId(pub usize);
-
-pub struct Tab {
-    pub id: TabId,
-    pub location: Location,
-    #[cfg(windows)]
-    pub selected_drive: Option<char>,
-    pub sort: Sort,
-    pub view: FileView,
+// The key follows a tab across panes. Closing the tab drops its pending UI tasks.
+#[derive(Default)]
+pub struct TabUi {
     pub list_width: Pixels,
     pub metrics: file_view::FileMetrics,
-    pub entries: Vec<Entry>,
-    load_state: LoadState,
-    pub error: Option<String>,
-    pub selected: Rows,
     pub marquee: Option<selection::Marquee>,
     wheel_delta: Pixels,
-    pub preview: preview::TabPreview,
+    pub preview: preview::PreviewCache,
     pub scroll: UniformListScrollHandle,
-    record_visit: bool,
-    restore: Option<Selection>,
 }
 
-impl Tab {
-    fn new(id: TabId, path: PathBuf) -> Self {
-        Self::at(id, Location::Path(path))
+/// GPUI consumes straight BGRA. Keep that conversion at the rendering boundary.
+pub(crate) fn render_image(mut pixels: image::RgbaImage) -> std::sync::Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
     }
-
-    fn at(id: TabId, location: Location) -> Self {
-        Self {
-            id,
-            location,
-            #[cfg(windows)]
-            selected_drive: None,
-            sort: Sort::default(),
-            view: FileView::default(),
-            list_width: px(0.),
-            metrics: Default::default(),
-            entries: Vec::new(),
-            load_state: LoadState::default(),
-            error: None,
-            selected: Rows::default(),
-            marquee: None,
-            wheel_delta: px(0.),
-            preview: Default::default(),
-            scroll: UniformListScrollHandle::new(),
-            record_visit: true,
-            restore: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PreviewState {
-    pub expanded: bool,
-    pub height: Option<Pixels>,
-    pub width: Option<Pixels>,
-}
-
-pub struct Pane {
-    pub tabs: Vec<Tab>,
-    pub active: usize,
-    pub tab_scroll: ScrollHandle,
-    pub column_splits: Option<[f32; 3]>,
-    pub preview: PreviewState,
-    pub preview_position: Option<PreviewPosition>,
-}
-impl Pane {
-    pub fn tab(&self) -> &Tab {
-        &self.tabs[self.active]
-    }
-    fn find_tab(&self, path: &Path) -> Option<usize> {
-        if self.tab().location.folder() == Some(path) {
-            Some(self.active)
-        } else {
-            self.tabs
-                .iter()
-                .position(|tab| tab.location.folder() == Some(path))
-        }
-    }
-    fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
-    }
-    fn remove_tab(&mut self, index: usize) -> Tab {
-        debug_assert!(self.tabs.len() > 1);
-        let tab = self.tabs.remove(index);
-        if index < self.active {
-            self.active -= 1;
-        }
-        self.active = self.active.min(self.tabs.len() - 1);
-        tab
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Create {
-    File,
-    Folder,
-    Group,
-}
-
-#[derive(Clone, Copy)]
-pub enum CloseTabs {
-    One,
-    Others,
-    Right,
+    std::sync::Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
 pub struct AppearanceState {
@@ -257,7 +75,7 @@ pub struct AppearanceState {
 
 impl AppearanceState {
     fn new(settings: &Settings, window: &mut Window, cx: &mut App) -> Self {
-        let palette = settings.appearance.palette();
+        let palette = crate::theme::Palette::for_appearance(&settings.appearance);
         palette.apply(window, cx);
         Self {
             palette,
@@ -273,6 +91,10 @@ impl AppearanceState {
 
 pub struct Deck {
     pub workspace: Workspace,
+    pub tab_ui: HashMap<TabId, TabUi>,
+    pub tab_scroll: [ScrollHandle; 4],
+    pub preview_grab: Point<Pixels>,
+    watches: HashMap<PathBuf, watch::Watch>,
     pub sidebar: SidebarState,
     pub appearance: AppearanceState,
     pub images: file_images::FileImages,
@@ -301,11 +123,13 @@ impl Deck {
         let saved = Places::load();
         let tags = Tags::load();
         let settings = Settings::load();
-        settings
-            .as_ref()
-            .map(|s| s.language)
-            .unwrap_or_default()
-            .apply();
+        gpui_kit::component::set_locale(
+            settings
+                .as_ref()
+                .map(|s| s.language)
+                .unwrap_or_default()
+                .locale(),
+        );
         let mut notice = [
             session
                 .as_ref()
@@ -337,22 +161,30 @@ impl Deck {
                 io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
             )
         });
-        let mut session = session.unwrap_or_default();
+        let session = session.unwrap_or_default();
         let new_tab = settings.tab_path().unwrap_or_else(|e| {
             notice = t!("notice.tab_path", error = e).into_owned();
             dirs::home_dir().unwrap_or_else(|| cwd.clone())
         });
-        let (panes, last_tab_id, reveal) = session.restore_panes(cwd, start, &new_tab);
+        let restored = session.restore(cwd, start, &new_tab);
+        let workspace = restored.workspace;
+        let tab_scroll: [ScrollHandle; 4] = Default::default();
+        for (pane, scroll) in workspace.panes.iter().zip(&tab_scroll) {
+            scroll.scroll_to_item(pane.active);
+        }
+        let tab_ui = workspace
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .map(|tab| (tab.id, TabUi::default()))
+            .collect();
         let mut deck = Self {
-            workspace: Workspace::new(
-                panes,
-                last_tab_id,
-                session.layout,
-                session.focused,
-                session.splits,
-                session.folder_views,
-            ),
-            sidebar: SidebarState::new(session.sidebar_width, saved, tags),
+            tab_ui,
+            tab_scroll,
+            preview_grab: Default::default(),
+            watches: Default::default(),
+            workspace,
+            sidebar: SidebarState::new(px(restored.sidebar_width), saved, tags),
             appearance,
             images: Default::default(),
             operations: Default::default(),
@@ -372,7 +204,7 @@ impl Deck {
         if can_save_layout {
             deck.track_session(window, cx);
         }
-        let mut reveal = reveal;
+        let mut reveal = restored.reveal;
         for p in deck.workspace.layout.indices() {
             let mode = reveal.take().map_or(Load::Restore, Load::Reveal);
             deck.load(deck.workspace[p].tab().id, mode, cx);
@@ -461,14 +293,7 @@ impl Deck {
                 };
                 self.operation(
                     None,
-                    move |changes| {
-                        changes.refresh(parent);
-                        if matches!(kind, Create::File) {
-                            fs::File::create_new(to).map(drop)
-                        } else {
-                            fs::create_dir(to)
-                        }
-                    },
+                    move |changes| changes.create(to, matches!(kind, Create::Folder)),
                     cx,
                 );
             }

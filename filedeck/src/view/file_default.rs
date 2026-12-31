@@ -1,6 +1,6 @@
 use super::*;
 use crate::open_with::{
-    AppId, Application,
+    AppId,
     defaults::{Change, FileDefaults},
 };
 use gpui_kit::component::{
@@ -10,7 +10,8 @@ use gpui_kit::component::{
     select::{Select as AppSelect, SelectEvent, SelectItem, SelectState},
 };
 
-impl SelectItem for Application {
+use super::open_with::ApplicationItem;
+impl SelectItem for ApplicationItem {
     type Value = AppId;
 
     fn value(&self) -> &AppId {
@@ -64,12 +65,13 @@ impl Deck {
             .iter()
             .chain(&apps.others)
             .cloned()
+            .map(ApplicationItem::from)
             .collect::<Vec<_>>();
         let selection = cx.new(|cx| SelectState::new(items, initial, window, cx));
         cx.subscribe_in(
             &selection,
             window,
-            |_, _, _: &SelectEvent<Vec<Application>>, window, _| window.refresh(),
+            |_, _, _: &SelectEvent<Vec<ApplicationItem>>, window, _| window.refresh(),
         )
         .detach();
         let current = apps

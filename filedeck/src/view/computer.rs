@@ -92,7 +92,7 @@ impl Deck {
                     .collect::<Vec<_>>()
             })
         })
-        .track_scroll(&tab.scroll)
+        .track_scroll(&self.tab_ui[&tab.id].scroll)
         .size_full();
         column()
             .flex_1()
@@ -114,7 +114,7 @@ impl Deck {
                     .min_h_0()
                     .relative()
                     .child(list)
-                    .vertical_scrollbar(&tab.scroll),
+                    .vertical_scrollbar(&self.tab_ui[&tab.id].scroll),
             )
     }
 }

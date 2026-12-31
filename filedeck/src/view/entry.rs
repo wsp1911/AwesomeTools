@@ -32,7 +32,14 @@ impl DraggedFiles {
             .workspace
             .visible()
             .iter()
-            .map(|pane| pane.tab().scroll.0.borrow().base_handle.clone())
+            .map(|pane| {
+                deck.tab_ui[&pane.tab().id]
+                    .scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .clone()
+            })
             .collect();
         let icon = tab
             .entries
@@ -99,9 +106,13 @@ impl Deck {
         });
         let field = editor.map(|editor| self.edit_field(editor, cx));
         let item = match tab.view.mode {
-            ViewMode::Compact => {
-                self.compact_item(entry_index, entry, artwork, field, tab.metrics.compact)
-            }
+            ViewMode::Compact => self.compact_item(
+                entry_index,
+                entry,
+                artwork,
+                field,
+                self.tab_ui[&tab.id].metrics.compact,
+            ),
             ViewMode::List => self
                 .list_item(pane_index, entry, selected, artwork, field)
                 .id(("entry", entry_index)),
@@ -321,7 +332,7 @@ impl Deck {
                     .collect::<Vec<_>>()
             })
         })
-        .track_scroll(&tab.scroll)
+        .track_scroll(&self.tab_ui[&tab.id].scroll)
         // Keep room for the folder menu without scaling it with the icons.
         .pb(row_height.min(px(28.)))
         .size_full()

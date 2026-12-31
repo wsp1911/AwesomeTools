@@ -1701,17 +1701,35 @@ dependencies = [
 name = "filedeck"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "embed-resource",
+ "filedeck-core",
+ "gpui-kit",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "open",
+ "resvg",
+ "rust-i18n",
+ "smol",
+ "tempfile",
+]
+
+[[package]]
+name = "filedeck-core"
+version = "0.1.0"
+dependencies = [
  "arboard",
  "block2 0.6.2",
  "chrono",
  "dirs 6.0.0",
  "dunce",
- "embed-resource",
  "flate2",
  "freedesktop-icons",
  "gio",
  "gio-unix",
- "gpui-kit",
  "ignore",
  "image",
  "notify",
@@ -1721,7 +1739,6 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
- "open",
  "regex",
  "renamore",
  "resvg",

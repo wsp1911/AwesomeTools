@@ -82,11 +82,13 @@ impl Deck {
             return;
         };
         let entry = &tab.entries[i];
-        tab.scroll
-            .scroll_to_item(tab.file_layout().row(i), ScrollStrategy::Nearest);
+        self.tab_ui[&tab.id].scroll.scroll_to_item(
+            self.tab_ui[&tab.id].file_layout(tab).row(i),
+            ScrollStrategy::Nearest,
+        );
         let end = selection_end(&entry.name, entry.dir);
         let name = entry.name.clone();
-        self.workspace[pane_index].tab_mut().preview.cancel_click();
+        self.tab_ui.get_mut(&tab.id).unwrap().preview.cancel_click();
         self.start_edit(pane_index, EditTarget::Entry(path), end, name, window, cx);
     }
 
@@ -106,7 +108,7 @@ impl Deck {
             return;
         }
         let name = files::label(&path);
-        pane.tab_scroll.scroll_to_item(index);
+        self.tab_scroll[pane_index.0].scroll_to_item(index);
         self.select_tab(pane_index, index, cx);
         self.start_edit(pane_index, EditTarget::Folder, name.len(), name, window, cx);
     }

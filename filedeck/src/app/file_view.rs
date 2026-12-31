@@ -1,53 +1,8 @@
-use super::{Deck, Location, PaneIndex, Tab, TabId};
+use super::{Deck, FileView, Location, PaneIndex, Tab, TabId, TabUi, ViewMode};
+use crate::fonts::FontSettingsExt;
 use gpui_kit::{
     Bounds, Context, Pixels, ScrollDelta, ScrollEvent, ScrollStrategy, TouchPhase, point, px, size,
 };
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ViewMode {
-    #[default]
-    List,
-    Icons,
-    Compact,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IconSize {
-    Small,
-    #[default]
-    Medium,
-    Large,
-    ExtraLarge,
-}
-
-impl IconSize {
-    pub const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
-
-    pub fn edge(self) -> f32 {
-        match self {
-            Self::Small => 32.,
-            Self::Medium => 64.,
-            Self::Large => 96.,
-            Self::ExtraLarge => 144.,
-        }
-    }
-
-    pub fn step(self, delta: isize) -> Self {
-        Self::ALL[(self as usize)
-            .saturating_add_signed(delta)
-            .min(Self::ALL.len() - 1)]
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FileView {
-    pub mode: ViewMode,
-    pub icon_size: IconSize,
-}
 
 // Rendering, keyboard navigation and marquee hit testing must use the same
 // row heights. Keep the original padding for small fonts and grow for large ones.
@@ -176,22 +131,22 @@ impl FileLayout {
     }
 }
 
-impl Tab {
-    pub fn file_layout(&self) -> FileLayout {
+impl TabUi {
+    pub fn file_layout(&self, tab: &Tab) -> FileLayout {
         FileLayout::new(
-            self.view,
+            tab.view,
             self.list_width,
-            matches!(self.location, Location::Tag(_)),
+            matches!(tab.location, Location::Tag(_)),
             self.metrics,
         )
     }
 
-    pub fn adjacent(&self, key: &str) -> Option<usize> {
-        let last = self.entries.len().checked_sub(1)?;
-        let layout = self.file_layout();
+    pub fn adjacent(&self, tab: &Tab, key: &str) -> Option<usize> {
+        let last = tab.entries.len().checked_sub(1)?;
+        let layout = self.file_layout(tab);
         let columns = layout.columns;
         let grid = layout.mode != ViewMode::List;
-        let current = self.selected.lead();
+        let current = tab.selected.lead();
         let i = current.unwrap_or(0);
         let page = || {
             let height = self.scroll.0.borrow().base_handle.bounds().size.height;
@@ -214,37 +169,40 @@ impl Tab {
 
     // Keep a visible selection in view. If the user scrolled away from it,
     // anchor the new layout to the first visible file instead.
-    fn reflow(&mut self, view: FileView, width: Pixels) {
-        let old = self.view;
-        let before = self.file_layout();
-        self.view = view;
+    fn reflow(&mut self, tab: &Tab, old_view: FileView, width: Pixels) {
+        let before = FileLayout::new(
+            old_view,
+            self.list_width,
+            matches!(tab.location, Location::Tag(_)),
+            self.metrics,
+        );
         self.list_width = width;
-        if view != old || before.columns != self.file_layout().columns {
-            self.remap_scroll(before);
+        if tab.view != old_view || before.columns != self.file_layout(tab).columns {
+            self.remap_scroll(tab, before);
         }
     }
 
-    pub(super) fn set_metrics(&mut self, metrics: FileMetrics) {
+    pub(super) fn set_metrics(&mut self, tab: &Tab, metrics: FileMetrics) {
         if self.metrics != metrics {
-            let before = self.file_layout();
+            let before = self.file_layout(tab);
             self.metrics = metrics;
             self.marquee = None;
-            if before.row_height != self.file_layout().row_height {
-                self.remap_scroll(before);
+            if before.row_height != self.file_layout(tab).row_height {
+                self.remap_scroll(tab, before);
             }
         }
     }
 
-    fn remap_scroll(&self, before: FileLayout) {
-        if self.entries.is_empty() {
+    fn remap_scroll(&self, tab: &Tab, before: FileLayout) {
+        if tab.entries.is_empty() {
             return;
         }
-        let after = self.file_layout();
+        let after = self.file_layout(tab);
         // The initial directory load can request a reveal before the first
         // width measurement. Re-map it before the list consumes that request.
         let mut state = self.scroll.0.borrow_mut();
         if let Some(pending) = &mut state.deferred_scroll_to_item {
-            let i = self
+            let i = tab
                 .selected
                 .lead()
                 .filter(|i| before.row(*i) == pending.item_index)
@@ -256,7 +214,7 @@ impl Tab {
         drop(state);
         let top = -handle.offset().y;
         let first = (top / before.row_height).floor() as usize * before.columns;
-        if let Some(i) = self
+        if let Some(i) = tab
             .selected
             .lead()
             .filter(|i| before.intersects_viewport(*i, top, handle.bounds().size.height))
@@ -264,7 +222,7 @@ impl Tab {
             self.scroll
                 .scroll_to_item(after.row(i), ScrollStrategy::Center);
         } else {
-            let i = first.min(self.entries.len() - 1);
+            let i = first.min(tab.entries.len() - 1);
             self.scroll
                 .scroll_to_item_strict(after.row(i), ScrollStrategy::Top);
         }
@@ -315,30 +273,31 @@ impl Deck {
             .iter_mut()
             .flat_map(|pane| &mut pane.tabs)
         {
-            tab.set_metrics(metrics);
+            self.tab_ui
+                .get_mut(&tab.id)
+                .unwrap()
+                .set_metrics(tab, metrics);
         }
     }
 
     pub fn set_view(&mut self, p: PaneIndex, view: FileView, cx: &mut Context<Self>) {
-        self.workspace.focused = p;
-        let tab = self.workspace.panes[p.0].tab_mut();
-        tab.marquee = None;
-        tab.wheel_delta = px(0.);
-        tab.reflow(view, tab.list_width);
-        if let Some(path) = tab.location.folder()
-            && let Some(saved) = self.workspace.folder_views.get_mut(path)
-        {
-            *saved = view;
-        }
+        let previous = self.workspace[p].tab().view;
+        self.workspace.set_view(p, view);
+        let tab = self.workspace[p].tab();
+        let ui = self.tab_ui.get_mut(&tab.id).unwrap();
+        ui.marquee = None;
+        ui.wheel_delta = px(0.);
+        ui.reflow(tab, previous, ui.list_width);
         cx.notify();
     }
 
     pub fn wheel_zoom(&mut self, p: PaneIndex, event: &ScrollEvent, cx: &mut Context<Self>) {
         let tab = self.workspace[p].tab_mut();
-        if tab.view.mode != ViewMode::Icons || tab.marquee.is_some() {
+        let ui = self.tab_ui.get_mut(&tab.id).unwrap();
+        if tab.view.mode != ViewMode::Icons || ui.marquee.is_some() {
             return;
         }
-        let Some(step) = zoom_step(&mut tab.wheel_delta, event) else {
+        let Some(step) = zoom_step(&mut ui.wheel_delta, event) else {
             return;
         };
         let view = tab.view;
@@ -349,27 +308,17 @@ impl Deck {
     }
 
     pub fn toggle_folder_view(&mut self, p: PaneIndex, cx: &mut Context<Self>) {
-        self.workspace.focused = p;
-        let tab = self.workspace.panes[p.0].tab();
-        let Some(path) = tab.location.folder() else {
-            return;
-        };
-        if self.workspace.folder_views.remove(path).is_none() {
-            if path.to_str().is_some() {
-                self.workspace
-                    .folder_views
-                    .insert(path.to_owned(), tab.view);
-            } else {
-                self.notice = rust_i18n::t!("view.invalid_path").into_owned();
-            }
+        if let Err(error) = self.workspace.toggle_folder_view(p) {
+            self.notice = error.to_string();
         }
         cx.notify();
     }
 
     pub fn measure_list(&mut self, id: TabId, width: Pixels, cx: &mut Context<Self>) {
         if let Some(tab) = self.workspace.tab_by_id(id) {
-            let changed = tab.list_width != width;
-            tab.reflow(tab.view, width);
+            let ui = self.tab_ui.get_mut(&id).unwrap();
+            let changed = ui.list_width != width;
+            ui.reflow(tab, tab.view, width);
             if changed && tab.view.mode != ViewMode::List {
                 cx.notify();
             }
@@ -380,7 +329,10 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::Rows, files};
+    use crate::{
+        app::{IconSize, Rows},
+        files,
+    };
 
     #[test]
     fn wheel_steps_are_discrete_and_trackpad_direction_changes_reset_the_threshold() {
@@ -406,16 +358,19 @@ mod tests {
     #[test]
     fn compact_navigation_uses_visible_columns_and_directory_bounds() {
         let mut tab = populated_tab();
-        tab.list_width = px(400.);
+        let ui = TabUi {
+            list_width: px(400.),
+            ..Default::default()
+        };
         tab.view.mode = ViewMode::Compact;
-        assert_eq!(tab.file_layout().columns, 2);
-        assert_eq!(tab.adjacent("end"), Some(10));
+        assert_eq!(ui.file_layout(&tab).columns, 2);
+        assert_eq!(ui.adjacent(&tab, "end"), Some(10));
         tab.selected = Rows::single(9);
-        assert_eq!(tab.adjacent("pagedown"), Some(10));
-        assert_eq!(tab.adjacent("pageup"), Some(7));
-        assert_eq!(tab.adjacent("home"), Some(0));
-        assert_eq!(tab.adjacent("right"), Some(10));
-        assert_eq!(tab.adjacent("down"), Some(10));
+        assert_eq!(ui.adjacent(&tab, "pagedown"), Some(10));
+        assert_eq!(ui.adjacent(&tab, "pageup"), Some(7));
+        assert_eq!(ui.adjacent(&tab, "home"), Some(0));
+        assert_eq!(ui.adjacent(&tab, "right"), Some(10));
+        assert_eq!(ui.adjacent(&tab, "down"), Some(10));
     }
 
     fn grid(size: IconSize) -> FileView {
@@ -455,47 +410,50 @@ mod tests {
     #[test]
     fn arrows_follow_rows_and_clamp_the_partial_last_row() {
         let mut tab = populated_tab();
-        assert_eq!(tab.adjacent("left"), None);
-        assert_eq!(tab.adjacent("down"), Some(0));
+        let mut ui = TabUi::default();
+        assert_eq!(ui.adjacent(&tab, "left"), None);
+        assert_eq!(ui.adjacent(&tab, "down"), Some(0));
         tab.view = grid(IconSize::Medium);
-        tab.list_width = px(400.);
-        assert_eq!(tab.file_layout().columns, 4);
+        ui.list_width = px(400.);
+        assert_eq!(ui.file_layout(&tab).columns, 4);
         tab.selected = Rows::single(3);
-        assert_eq!(tab.adjacent("up"), Some(3));
-        assert_eq!(tab.adjacent("right"), Some(4));
-        assert_eq!(tab.adjacent("down"), Some(7));
+        assert_eq!(ui.adjacent(&tab, "up"), Some(3));
+        assert_eq!(ui.adjacent(&tab, "right"), Some(4));
+        assert_eq!(ui.adjacent(&tab, "down"), Some(7));
         tab.selected = Rows::single(7);
-        assert_eq!(tab.adjacent("down"), Some(10));
+        assert_eq!(ui.adjacent(&tab, "down"), Some(10));
         tab.selected = Rows::single(8);
-        assert_eq!(tab.adjacent("down"), Some(8));
-        assert_eq!(tab.adjacent("up"), Some(4));
-        assert_eq!(tab.adjacent("left"), Some(7));
+        assert_eq!(ui.adjacent(&tab, "down"), Some(8));
+        assert_eq!(ui.adjacent(&tab, "up"), Some(4));
+        assert_eq!(ui.adjacent(&tab, "left"), Some(7));
         tab.entries.clear();
-        assert_eq!(tab.adjacent("down"), None);
+        assert_eq!(ui.adjacent(&tab, "down"), None);
     }
 
     #[test]
     fn marquee_and_arrows_follow_painted_rows_across_a_resize() {
         let mut tab = populated_tab();
+        let mut ui = TabUi::default();
         tab.view = grid(IconSize::Medium);
         tab.selected = Rows::single(0);
         tab.entries.truncate(5);
-        tab.list_width = px(303.);
+        ui.list_width = px(303.);
         let rect = Bounds::new(point(px(15.), px(125.)), size(px(15.), px(10.)));
         // The scroll bounds resize before the next frame changes the column count.
         for (actual, expected) in [(304., 2), (303., 3), (304., 2)] {
-            let frame = tab.file_layout();
+            let frame = ui.file_layout(&tab);
             assert_eq!(frame.entries(1, tab.entries.len()).start, expected);
-            assert_eq!(tab.adjacent("down"), Some(expected));
+            assert_eq!(ui.adjacent(&tab, "down"), Some(expected));
             assert_eq!(
                 frame
                     .intersecting(rect, px(actual), tab.entries.len())
                     .collect::<Vec<_>>(),
                 [expected]
             );
-            tab.reflow(tab.view, px(actual));
+            let view = tab.view;
+            ui.reflow(&tab, view, px(actual));
         }
-        let frame = tab.file_layout();
+        let frame = ui.file_layout(&tab);
         assert_eq!(frame.entries(1, 5), 3..5);
         let blank = Bounds::new(point(px(240.), px(125.)), size(px(10.), px(10.)));
         assert!(frame.intersecting(blank, px(304.), 5).next().is_none());
@@ -504,7 +462,10 @@ mod tests {
     #[test]
     fn larger_fonts_keep_marquee_and_navigation_aligned_in_every_view() {
         let mut tab = populated_tab();
-        tab.list_width = px(400.);
+        let mut ui = TabUi {
+            list_width: px(400.),
+            ..Default::default()
+        };
         tab.selected = Rows::single(0);
         let large = FileMetrics::new(px(12.));
         for (mode, stride) in [
@@ -513,44 +474,45 @@ mod tests {
             (ViewMode::Icons, 140.),
         ] {
             tab.view.mode = mode;
-            tab.set_metrics(large);
-            let frame = tab.file_layout();
+            ui.set_metrics(&tab, large);
+            let frame = ui.file_layout(&tab);
             assert_eq!(frame.row_height, px(stride));
             let hit = |y| {
                 let rect = Bounds::new(point(px(15.), px(y)), size(px(1.), px(1.)));
                 frame
-                    .intersecting(rect, tab.list_width, tab.entries.len())
+                    .intersecting(rect, ui.list_width, tab.entries.len())
                     .next()
             };
             assert_eq!(hit(stride - 5.), Some(0));
-            assert_eq!(hit(stride + 5.), tab.adjacent("down"));
-            tab.set_metrics(FileMetrics::default());
-            assert!(tab.file_layout().row_height < frame.row_height);
+            assert_eq!(hit(stride + 5.), ui.adjacent(&tab, "down"));
+            ui.set_metrics(&tab, FileMetrics::default());
+            assert!(ui.file_layout(&tab).row_height < frame.row_height);
             assert_eq!(tab.selected.lead(), Some(0));
         }
         tab.location = Location::Tag(crate::tags::Tag::Blue);
-        tab.set_metrics(large);
-        assert_eq!(tab.file_layout().row_height, px(140.) + large.source);
+        ui.set_metrics(&tab, large);
+        assert_eq!(ui.file_layout(&tab).row_height, px(140.) + large.source);
     }
 
     #[test]
     fn tag_sources_are_selectable_but_row_gaps_are_not() {
         let mut tab = populated_tab();
+        let mut ui = TabUi::default();
         tab.location = Location::Tag(crate::tags::Tag::Blue);
-        tab.list_width = px(400.);
+        ui.list_width = px(400.);
         for (mode, stride, inset) in [
             (ViewMode::List, 45., 0.),
             (ViewMode::Compact, 43., 1.),
             (ViewMode::Icons, 133., 3.),
         ] {
             tab.view.mode = mode;
-            let frame = tab.file_layout();
+            let frame = ui.file_layout(&tab);
             assert_eq!(frame.row_height, px(stride));
             assert_eq!(frame.item_height(), px(stride - 2. * inset));
             let hit = |y| {
                 let rect = Bounds::new(point(px(15.), px(y)), size(px(1.), px(1.)));
                 frame
-                    .intersecting(rect, tab.list_width, tab.entries.len())
+                    .intersecting(rect, ui.list_width, tab.entries.len())
                     .next()
             };
             assert_eq!(hit(stride - inset - 2.), Some(0));
@@ -564,26 +526,29 @@ mod tests {
     #[test]
     fn list_density_change_keeps_grid_scroll_and_selection() {
         let mut tab = populated_tab();
+        let mut ui = TabUi::default();
         tab.view = grid(IconSize::Medium);
         tab.selected = Rows::single(2);
-        let mut metrics = tab.metrics;
+        let mut metrics = ui.metrics;
         metrics.list += px(2.);
-        tab.set_metrics(metrics);
+        ui.set_metrics(&tab, metrics);
         assert_eq!(tab.selected.lead(), Some(2));
-        assert!(tab.scroll.0.borrow().deferred_scroll_to_item.is_none());
+        assert!(ui.scroll.0.borrow().deferred_scroll_to_item.is_none());
         tab.view.mode = ViewMode::List;
-        assert_eq!(tab.file_layout().row_height, metrics.list);
+        assert_eq!(ui.file_layout(&tab).row_height, metrics.list);
     }
 
     #[test]
     fn pending_reveal_survives_first_measurement_and_size_changes() {
         let mut tab = populated_tab();
+        let mut ui = TabUi::default();
         tab.view = grid(IconSize::Medium);
         tab.selected = Rows::single(7);
-        tab.scroll.scroll_to_item(7, ScrollStrategy::Center);
-        tab.reflow(tab.view, px(400.));
+        ui.scroll.scroll_to_item(7, ScrollStrategy::Center);
+        let view = tab.view;
+        ui.reflow(&tab, view, px(400.));
         assert_eq!(
-            tab.scroll
+            ui.scroll
                 .0
                 .borrow()
                 .deferred_scroll_to_item
@@ -592,9 +557,10 @@ mod tests {
                 .item_index,
             1
         );
-        tab.reflow(grid(IconSize::Large), px(400.));
+        let previous = std::mem::replace(&mut tab.view, grid(IconSize::Large));
+        ui.reflow(&tab, previous, px(400.));
         assert_eq!(
-            tab.scroll
+            ui.scroll
                 .0
                 .borrow()
                 .deferred_scroll_to_item
@@ -608,20 +574,22 @@ mod tests {
     #[test]
     fn reflow_tracks_the_first_visible_file_when_selection_is_offscreen() {
         let mut tab = populated_tab();
+        let mut ui = TabUi::default();
         tab.selected = Rows::single(0);
-        tab.preview.select(0);
-        tab.scroll
+        tab.preview = Some(0);
+        ui.scroll
             .0
             .borrow()
             .base_handle
-            .set_offset(gpui_kit::point(px(0.), -tab.metrics.list * 9.));
-        tab.reflow(grid(IconSize::Medium), px(400.));
-        assert_eq!(tab.file_layout().columns, 4);
-        let state = tab.scroll.0.borrow();
+            .set_offset(gpui_kit::point(px(0.), -ui.metrics.list * 9.));
+        let previous = std::mem::replace(&mut tab.view, grid(IconSize::Medium));
+        ui.reflow(&tab, previous, px(400.));
+        assert_eq!(ui.file_layout(&tab).columns, 4);
+        let state = ui.scroll.0.borrow();
         let pending = state.deferred_scroll_to_item.as_ref().unwrap();
         assert_eq!(pending.item_index, 2);
         assert_eq!(pending.strategy, ScrollStrategy::Top);
         assert_eq!(tab.selected.lead(), Some(0));
-        assert_eq!(tab.preview.index(), Some(0));
+        assert_eq!(tab.preview, Some(0));
     }
 }

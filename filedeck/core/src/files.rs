@@ -152,11 +152,22 @@ pub fn age(time: SystemTime) -> (String, usize) {
     }
 }
 
-pub enum Preview {
+pub enum Preview<I = image::RgbaImage> {
     Folder(Vec<(String, bool)>, bool),
     Text(String, bool),
-    Image(std::sync::Arc<gpui_kit::RenderImage>),
+    Image(I),
     Unsupported,
+}
+
+impl<I> Preview<I> {
+    pub fn map_image<T>(self, convert: impl FnOnce(I) -> T) -> Preview<T> {
+        match self {
+            Self::Image(image) => Preview::Image(convert(image)),
+            Self::Text(text, more) => Preview::Text(text, more),
+            Self::Folder(children, more) => Preview::Folder(children, more),
+            Self::Unsupported => Preview::Unsupported,
+        }
+    }
 }
 
 pub fn preview(path: &Path) -> io::Result<Preview> {
@@ -513,9 +524,8 @@ mod tests {
         let Preview::Image(image) = preview(&path).unwrap() else {
             panic!("expected image preview");
         };
-        let size = image.size(0);
-        assert_eq!((size.width.0, size.height.0), (1536, 96));
-        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 128]);
+        assert_eq!(image.dimensions(), (1536, 96));
+        assert_eq!(&image.as_raw()[..4], &[255, 0, 0, 128]);
     }
 
     #[test]
@@ -526,8 +536,8 @@ mod tests {
         let Preview::Image(image) = preview(&path).unwrap() else {
             panic!("expected SVG preview");
         };
-        assert_eq!(image.size(0).width.0, 2 * image.size(0).height.0);
-        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+        assert_eq!(image.width(), 2 * image.height());
+        assert_eq!(&image.as_raw()[..4], &[255, 0, 0, 255]);
     }
 
     #[test]

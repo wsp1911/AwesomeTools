@@ -1,4 +1,3 @@
-use gpui_kit::RenderImage;
 use std::{
     collections::HashMap,
     io,
@@ -16,7 +15,7 @@ mod system;
 mod windows_command;
 pub use system::{AppId, file_icon};
 
-type Icon = Arc<RenderImage>;
+type Icon = Arc<image::RgbaImage>;
 
 #[derive(Clone)]
 pub struct Application {

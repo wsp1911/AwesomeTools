@@ -1,4 +1,5 @@
 use super::*;
+use crate::fonts::FontSettingsExt;
 use crate::fonts::{
     BASE_SIZE, FILE_MAX, FontChoice, FontSettings, NAV_MAX, PREVIEW_MAX, PREVIEW_SIZE, UI_MAX,
 };

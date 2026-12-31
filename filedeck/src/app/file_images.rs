@@ -61,12 +61,13 @@ impl ImageKey {
             && let Some(bytes) = self.bytes
             && let Ok(image) = image_preview::load_sized(&self.path, bytes, self.edge)
         {
-            return Some(image);
+            return Some(super::render_image(image));
         }
         open_with::file_icon(&self.path, self.edge)
+            .map(|icon| super::render_image(Arc::unwrap_or_clone(icon)))
     }
 
-    fn visible(&self, tab: &Tab, i: usize, preview_open: bool) -> bool {
+    fn visible(&self, tab: &Tab, ui: &super::TabUi, i: usize, preview_open: bool) -> bool {
         let Some(entry) = tab.entries.get(i) else {
             return false;
         };
@@ -80,15 +81,15 @@ impl ImageKey {
         }
         // The preview header can still show an application after its row
         // scrolls off screen, including while the grid uses a larger icon.
-        if self.grid_size.is_none() && preview_open && tab.preview.index() == Some(i) {
+        if self.grid_size.is_none() && preview_open && tab.preview == Some(i) {
             return true;
         }
         if self.grid_size != (tab.view.mode == ViewMode::Icons).then_some(tab.view.icon_size) {
             return false;
         }
-        let scroll = tab.scroll.0.borrow();
+        let scroll = ui.scroll.0.borrow();
         let handle = &scroll.base_handle;
-        tab.file_layout()
+        ui.file_layout(tab)
             .intersects_viewport(i, -handle.offset().y, handle.bounds().size.height)
     }
 }
@@ -198,7 +199,8 @@ impl Deck {
                 deck.images.running.remove(&key);
                 if deck.workspace.visible().iter().any(|pane| {
                     let tab = pane.tab();
-                    tab.id == tab_id && key.visible(tab, i, pane.preview.expanded)
+                    tab.id == tab_id
+                        && key.visible(tab, &deck.tab_ui[&tab.id], i, pane.preview.expanded)
                 }) {
                     deck.images
                         .insert(key, image, |old| App::drop_image(cx, old, None));
@@ -215,6 +217,13 @@ mod tests {
     use super::*;
     use crate::files;
     use image::{Frame, RgbaImage};
+
+    #[test]
+    fn rgba_becomes_bgra_without_changing_alpha() {
+        let image =
+            super::super::render_image(RgbaImage::from_pixel(1, 1, image::Rgba([255, 80, 0, 128])));
+        assert_eq!(image.as_bytes(0).unwrap(), &[0, 80, 255, 128]);
+    }
 
     #[test]
     fn thumbnail_keys_track_content_and_resolution_without_reading_list_images() {

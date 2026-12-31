@@ -20,6 +20,7 @@ mod sidebar;
 mod sidebar_icons;
 mod tabs;
 mod tagging;
+use tagging::TagExt;
 mod workspace;
 
 use icons::file_mark;
@@ -74,7 +75,17 @@ static TABULAR_DIGITS: std::sync::LazyLock<FontFeatures> =
 const MIN_PANE_WIDTH: f32 = 300.;
 const MIN_LIST_HEIGHT: Pixels = px(34.);
 const MIN_LIST_WIDTH: Pixels = px(220.);
-impl PreviewState {
+trait PreviewResize {
+    fn resized(
+        self,
+        position: PreviewPosition,
+        bounds: Bounds<Pixels>,
+        mouse: Point<Pixels>,
+        grab: Point<Pixels>,
+        modern: bool,
+    ) -> Self;
+}
+impl PreviewResize for PreviewState {
     fn resized(
         mut self,
         position: PreviewPosition,
@@ -104,7 +115,7 @@ impl PreviewState {
         if distance < px(8.) || size < MIN_OPEN_PREVIEW {
             return Self::default();
         }
-        *dimension = Some(size);
+        *dimension = Some(size.into());
         self.expanded = true;
         self
     }
@@ -289,7 +300,11 @@ impl TextFont {
     }
 }
 
-impl Layout {
+trait LayoutExt {
+    fn columns(self) -> usize;
+    fn icon(self) -> &'static str;
+}
+impl LayoutExt for Layout {
     fn columns(self) -> usize {
         match self {
             Self::Side | Self::Quad => 2,
@@ -392,7 +407,8 @@ impl Render for Deck {
 #[cfg(test)]
 mod tests {
     use super::{
-        MIN_LIST_HEIGHT, MIN_LIST_WIDTH, PANEL_GAP, PreviewPosition, PreviewState, STATUS_HEIGHT,
+        MIN_LIST_HEIGHT, MIN_LIST_WIDTH, PANEL_GAP, PreviewPosition, PreviewResize, PreviewState,
+        STATUS_HEIGHT,
     };
     use gpui_kit::{Bounds, point, px, size};
 
@@ -407,7 +423,7 @@ mod tests {
             false,
         );
         assert!(bottom.expanded);
-        assert_eq!(bottom.height, Some(px(150.)));
+        assert_eq!(bottom.height, Some(150.));
         assert_eq!(bottom.width, None);
 
         let right = bottom.resized(
@@ -417,7 +433,7 @@ mod tests {
             point(px(80.), px(3.)),
             false,
         );
-        assert_eq!(right.width, Some(px(250.)));
+        assert_eq!(right.width, Some(250.));
         assert_eq!(right.height, bottom.height);
 
         let max = right.resized(
@@ -427,7 +443,7 @@ mod tests {
             Default::default(),
             false,
         );
-        assert_eq!(max.width, Some(bounds.size.width - MIN_LIST_WIDTH));
+        assert_eq!(max.width, Some((bounds.size.width - MIN_LIST_WIDTH).into()));
         for position in [PreviewPosition::Bottom, PreviewPosition::Right] {
             assert!(
                 !max.resized(
@@ -456,11 +472,11 @@ mod tests {
         };
         assert_eq!(
             expand(PreviewPosition::Right).width,
-            Some(bounds.size.width - MIN_LIST_WIDTH - PANEL_GAP)
+            Some((bounds.size.width - MIN_LIST_WIDTH - PANEL_GAP).into())
         );
         assert_eq!(
             expand(PreviewPosition::Bottom).height,
-            Some(bounds.size.height - MIN_LIST_HEIGHT - STATUS_HEIGHT - PANEL_GAP)
+            Some((bounds.size.height - MIN_LIST_HEIGHT - STATUS_HEIGHT - PANEL_GAP).into())
         );
     }
 }

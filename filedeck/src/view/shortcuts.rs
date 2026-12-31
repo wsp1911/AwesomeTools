@@ -20,7 +20,9 @@ impl Deck {
             .filter(|_| tab.selected.len() == 1)
             .and_then(|i| tab.entries.get(i));
         match (primary, k.key.as_str()) {
-            (false, "escape") if tab.marquee.is_some() => self.end_marquee(pane_index, true, cx),
+            (false, "escape") if self.tab_ui[&tab.id].marquee.is_some() => {
+                self.end_marquee(pane_index, true, cx)
+            }
             (false, "escape") if cx.stop_active_drag(window) => {}
             (true, "t") => self.new_tab(pane_index, cx),
             (true, "w") => self.close_tabs(
@@ -90,11 +92,13 @@ impl Deck {
             (false, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
                 if !tab.is_loading() =>
             {
-                let Some(i) = tab.adjacent(&k.key) else {
+                let Some(i) = self.tab_ui[&tab.id].adjacent(tab, &k.key) else {
                     return;
                 };
-                tab.scroll
-                    .scroll_to_item(tab.file_layout().row(i), ScrollStrategy::Nearest);
+                self.tab_ui[&tab.id].scroll.scroll_to_item(
+                    self.tab_ui[&tab.id].file_layout(tab).row(i),
+                    ScrollStrategy::Nearest,
+                );
                 self.select(
                     pane_index,
                     if k.modifiers.shift {

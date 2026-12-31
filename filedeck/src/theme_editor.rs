@@ -295,11 +295,10 @@ impl Render for ThemeEditor {
         }
         match self.validated_colors(cx) {
             Some(colors) => {
-                let p = Appearance {
+                let p = crate::theme::Palette::for_appearance(&Appearance {
                     custom: colors,
                     ..self.draft.clone()
-                }
-                .palette();
+                });
                 let sample = row()
                     .w_full()
                     .relative()

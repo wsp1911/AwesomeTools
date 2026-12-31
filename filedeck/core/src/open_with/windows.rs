@@ -1,5 +1,5 @@
 use super::{Application, Applications, Icon, Target, cached_icon};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use std::{io, path::Path};
 use windows::{
     Win32::{
@@ -60,7 +60,7 @@ fn association(ext: &HSTRING, kind: ASSOCSTR) -> Option<String> {
 }
 
 // COM handlers stay on the STA. Only identities, labels and pixels travel to
-// GPUI; look up the chosen handler again on the launch thread.
+// the UI thread; look up the chosen handler again on the launch thread.
 fn handlers(ext: &HSTRING) -> io::Result<impl Iterator<Item = (String, IAssocHandler)>> {
     // SAFETY: the extension is nul-terminated and the caller owns the apartment.
     let handlers = unsafe { SHAssocEnumHandlers(ext, ASSOC_FILTER_NONE) }?;
@@ -262,5 +262,10 @@ fn shell_icon(path: HSTRING, edge: u32) -> Option<Icon> {
         let _ = DeleteObject(bitmap.into());
         rows
     };
-    (rows == side).then(|| Icon::new(gpui_kit::RenderImage::new([Frame::new(pixels)])))
+    (rows == side).then(|| {
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Icon::new(pixels)
+    })
 }

@@ -383,13 +383,13 @@ impl SettingsDialog {
                 || previous.choice != deck.settings.appearance.choice
                 || previous.custom != deck.settings.appearance.custom;
             if theme_changed {
-                deck.appearance.palette = deck.settings.appearance.palette();
+                deck.appearance.palette = Palette::for_appearance(&deck.settings.appearance);
                 deck.appearance.palette.apply(window, cx);
             }
             if theme_changed || previous_fonts != deck.settings.fonts {
                 deck.apply_fonts(cx);
             }
-            deck.settings.language.apply();
+            gpui_kit::component::set_locale(deck.settings.language.locale());
             #[cfg(target_os = "macos")]
             self.integration.save(deck, cx);
             window.refresh();
