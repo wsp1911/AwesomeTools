@@ -1,9 +1,10 @@
 //! UI-independent services and state for FileDeck.
-rust_i18n::i18n!("../locales", fallback = "zh-CN");
+rust_i18n::i18n!("../../filedeck/locales", fallback = "zh-CN");
 
 #[cfg(target_os = "macos")]
 pub mod macos {
     pub mod defaults;
+    pub mod open;
 }
 pub mod app;
 pub mod archive;

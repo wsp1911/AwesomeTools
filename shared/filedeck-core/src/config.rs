@@ -127,7 +127,7 @@ pub enum PreviewPosition {
     Right,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Settings {
     pub preview_position: PreviewPosition,
     pub language: Language,

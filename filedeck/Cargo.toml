@@ -11,12 +11,8 @@ embed-resource = "3"
 image = { version = "0.25", default-features = false, features = ["ico"] }
 resvg = { version = "0.49", default-features = false }
 
-[workspace]
-members = ["core"]
-default-members = [".", "core"]
-
 [dependencies]
-filedeck-core = { path = "core" }
+filedeck-core = { path = "../shared/filedeck-core" }
 rust-i18n = "4"
 gpui-kit = "0.13"
 smol = "2"

@@ -11,7 +11,22 @@ use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 use rust_i18n::t;
 use std::{cell::Cell, io, path::Path};
 
-pub(crate) const FILEDECK: &str = "com.wsp1911.awesome-tools.filedeck";
+const GPUI: &str = "com.wsp1911.awesome-tools.filedeck";
+const CPUI: &str = "com.wsp1911.awesome-tools.filedeck-cpui";
+
+pub(crate) fn bundle_id() -> &'static str {
+    static ID: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        if NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string() == CPUI)
+        {
+            CPUI
+        } else {
+            GPUI
+        }
+    })
+}
 const FINDER: &str = "com.apple.finder";
 
 #[derive(Clone, Copy)]
@@ -29,6 +44,12 @@ impl Role {
     }
 
     fn backup(self) -> &'static str {
+        if bundle_id() == CPUI {
+            return match self {
+                Self::Folders => "previous-folder-app-cpui.json",
+                Self::Viewer => "previous-file-viewer-cpui.json",
+            };
+        }
         match self {
             Self::Folders => "previous-folder-app.json",
             Self::Viewer => "previous-file-viewer.json",
@@ -103,7 +124,7 @@ fn set_viewer(id: Option<&str>) -> io::Result<()> {
 // NSFileViewer stores a bundle ID, not the URL of the copy the user ran.
 fn check_viewer_registration() -> io::Result<()> {
     let registered = NSWorkspace::sharedWorkspace()
-        .URLForApplicationWithBundleIdentifier(&NSString::from_str(FILEDECK))
+        .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id()))
         .and_then(|url| url.to_file_path())
         .ok_or_else(unavailable)?;
     if NSBundle::mainBundle().bundleURL().to_file_path().as_ref() != Some(&registered) {
@@ -123,7 +144,7 @@ async fn set_folder_app(id: &str) -> io::Result<()> {
         return Err(unavailable());
     }
     let workspace = NSWorkspace::sharedWorkspace();
-    let app = if id == FILEDECK {
+    let app = if id == bundle_id() {
         NSBundle::mainBundle().bundleURL()
     } else {
         workspace
@@ -162,7 +183,7 @@ pub struct Choice {
 impl Choice {
     pub fn load(role: Role) -> Self {
         let original = role.current().map_err(|e| e.to_string());
-        let enabled = matches!(&original, Ok(Some(id)) if id == FILEDECK);
+        let enabled = matches!(&original, Ok(Some(id)) if id == bundle_id());
         Self {
             role,
             original,
@@ -177,7 +198,7 @@ impl Choice {
     pub fn changed(&self) -> bool {
         self.original
             .as_ref()
-            .is_ok_and(|id| self.enabled.get() != (id.as_deref() == Some(FILEDECK)))
+            .is_ok_and(|id| self.enabled.get() != (id.as_deref() == Some(bundle_id())))
     }
 
     fn plan(&self, current: Option<String>, backup: &Path) -> io::Result<Option<String>> {
@@ -187,11 +208,11 @@ impl Choice {
         if self.enabled.get() {
             // Persist before asking the system so quitting during consent never loses the old ID.
             config::write(backup, &current)?;
-            Ok(Some(FILEDECK.into()))
+            Ok(Some(bundle_id().into()))
         } else {
             let previous: Option<String> = config::read(backup)?;
             Ok(previous
-                .filter(|id| id != FILEDECK)
+                .filter(|id| id != bundle_id())
                 .or_else(|| match self.role {
                     Role::Folders => Some(FINDER.into()),
                     Role::Viewer => None,
@@ -225,7 +246,7 @@ impl Choice {
 pub fn bundled() -> bool {
     NSBundle::mainBundle()
         .bundleIdentifier()
-        .is_some_and(|id| id.to_string() == FILEDECK)
+        .is_some_and(|id| id.to_string() == bundle_id())
 }
 
 #[cfg(test)]
@@ -253,8 +274,8 @@ mod tests {
             let on = choice(role, original, true);
             assert!(on.changed());
             let current = on.plan(original.map(str::to_owned), &backup).unwrap();
-            assert_eq!(current.as_deref(), Some(FILEDECK));
-            let off = choice(role, Some(FILEDECK), false);
+            assert_eq!(current.as_deref(), Some(GPUI));
+            let off = choice(role, Some(GPUI), false);
             assert_eq!(off.plan(current, &backup).unwrap().as_deref(), original);
         }
     }
@@ -264,22 +285,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("previous.json");
         for choice in [
-            choice(Role::Viewer, Some(FILEDECK), false),
+            choice(Role::Viewer, Some(GPUI), false),
             choice(Role::Viewer, None, true),
         ] {
             assert!(choice.plan(Some("another.app".into()), &backup).is_err());
         }
         assert!(!backup.exists());
         assert!(!choice(Role::Folders, Some(FINDER), false).changed());
-        assert!(!choice(Role::Viewer, Some(FILEDECK), true).changed());
+        assert!(!choice(Role::Viewer, Some(GPUI), true).changed());
     }
 
     #[test]
     fn missing_backup_uses_system_defaults() {
         let dir = tempfile::tempdir().unwrap();
         for (role, expected) in [(Role::Folders, Some(FINDER)), (Role::Viewer, None)] {
-            let off = choice(role, Some(FILEDECK), false);
-            let restore = off.plan(Some(FILEDECK.into()), &dir.path().join(role.backup()));
+            let off = choice(role, Some(GPUI), false);
+            let restore = off.plan(Some(GPUI.into()), &dir.path().join(role.backup()));
             assert_eq!(restore.unwrap().as_deref(), expected);
         }
     }

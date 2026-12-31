@@ -44,7 +44,7 @@ pub fn applications(target: &Target) -> Option<Applications> {
             if target.dir
                 && NSBundle::bundleWithURL(app)
                     .and_then(|bundle| bundle.bundleIdentifier())
-                    .is_some_and(|id| id.to_string() == crate::macos::defaults::FILEDECK)
+                    .is_some_and(|id| id.to_string() == crate::macos::defaults::bundle_id())
             {
                 return None;
             }
