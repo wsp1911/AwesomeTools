@@ -133,16 +133,16 @@ open target/FileDeck.app
 
 ## 代码结构
 
-在 `filedeck/` 下，GPUI 应用和 `core/` 中的 `filedeck-core` 库共用 Cargo 工作区、`Cargo.lock`、Rust 工具链和 `locales/ui.yml`。应用通过路径依赖引用核心库。原有启动、打包命令和配置文件路径保持不变。
+GPUI 版和 [CPUI 版](../filedeck-cpui/README.md) 独立构建，分别维护 Cargo 清单与锁文件。两者通过路径依赖引用 `../shared/filedeck-core/`，共用 [中英文文案](locales/ui.yml)、[文件夹图标](../shared/filedeck-desktop/folder.rs)、[Windows 图标生成脚本](../shared/filedeck-desktop/windows-icon.rs) 和 [macOS 打包脚本](../shared/filedeck-desktop/bundle-macos.sh)。两个版本共用设置、侧栏和颜色标签。GPUI 版使用 `layout.json`，CPUI 版使用 `layout-cpui.json`，可分别保留布局。
 
-- [核心库](core/src/lib.rs) 提供文件读写、压缩、搜索、系统接口、配置、标签、收藏和图片解码。图片使用 RGBA，渲染格式由前端转换。
-- [工作区模型](core/src/app.rs) 管理面板、标签页、导航、排序、多选、会话恢复和路径变更。标签页用 `TabId` 标识，跨面板移动时保留该标识。
+- [核心库](../shared/filedeck-core/src/lib.rs) 提供文件读写、压缩、搜索、系统接口、配置、标签、收藏和图片解码。图片使用 RGBA，渲染格式由前端转换。
+- [工作区模型](../shared/filedeck-core/src/app.rs) 管理面板、标签页、导航、排序、多选、会话恢复和路径变更。标签页用 `TabId` 标识，跨面板移动时保留该标识。
 - [桌面应用](src/app.rs) 管理 GPUI 窗口、后台任务和通知。每个标签页的滚动、框选、预览任务及渲染缓存保存在 `TabUi` 中。[视图](src/view.rs) 负责绘制和输入事件。
-- 新前端可以参考[核心库集成测试](core/tests/workspace.rs)。通过 `Session::restore` 创建工作区，调用 `Tab::begin_load` 取得扫描任务。在后台运行 `Scan::execute`，再将结果交给 `Workspace::finish_load`。核心库会忽略过期结果，并告知前端需要定位的条目、预览变更和补刷请求。批量操作部分失败时，仍需用 `Changes::apply` 同步已成功的路径变更。
+- 新前端可以参考[核心库集成测试](../shared/filedeck-core/tests/workspace.rs)。通过 `Session::restore` 创建工作区，调用 `Tab::begin_load` 取得扫描任务。在后台运行 `Scan::execute`，再将结果交给 `Workspace::finish_load`。核心库会忽略过期结果，并告知前端需要定位的条目、预览变更和补刷请求。批量操作部分失败时，仍需用 `Changes::apply` 同步已成功的路径变更。
 
 ## 校验
 
-在 `filedeck/` 下运行以下命令，默认同时检查桌面应用和核心库。
+在 `filedeck/` 下运行以下命令，使用该目录的 Rust 工具链检查桌面应用。
 
 ```sh
 cargo fmt --check
@@ -150,7 +150,13 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-仅验证核心库时可运行 `cargo test --locked -p filedeck-core`。该命令不编译 GPUI，也不需要打开窗口。用 `cargo tree --locked -p filedeck-core` 可检查核心库依赖。
+修改共享内核后，在同一目录中继续执行以下命令，并运行 [CPUI 版校验](../filedeck-cpui/README.md#校验)。内核测试无需打开窗口。
+
+```sh
+cargo fmt --manifest-path ../shared/filedeck-core/Cargo.toml --check
+cargo test --manifest-path ../shared/filedeck-core/Cargo.toml
+cargo clippy --manifest-path ../shared/filedeck-core/Cargo.toml --all-targets -- -D warnings
+```
 
 界面风格验证（各平台）
 

@@ -1,0 +1,36 @@
+[package]
+name = "filedeck-cpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "FileDeck multi-pane file manager with a CPU-rendered desktop interface"
+license = "MIT"
+
+[build-dependencies]
+embed-resource = "3"
+image = { version = "0.25", default-features = false, features = ["ico"] }
+resvg = { version = "0.49", default-features = false }
+
+[dependencies]
+cpui = "0.4.3"
+filedeck-core = { path = "../shared/filedeck-core" }
+dirs = "6"
+open = "5"
+rust-i18n = "4"
+smol = "2"
+chrono = "0.4"
+fontdb = "0.24"
+resvg = { version = "0.49", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
