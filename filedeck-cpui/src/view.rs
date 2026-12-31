@@ -167,7 +167,7 @@ impl Frame<'_> {
         let max = (w - 300. * cols - gap * 3.).max(152.);
         let left = self.s.sidebar.clamp(152., max) - gap;
         let height = h - 2. * gap;
-        ui.row().fill().bg(c.frame).p(gap).children(|ui| {
+        ui.row().fill().p(gap).children(|ui| {
             ui.column()
                 .w(left)
                 .h_fill()

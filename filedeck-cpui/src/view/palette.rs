@@ -108,6 +108,13 @@ impl Palette {
             preview: valid(f.preview.size, PREVIEW_MAX, PREVIEW_SIZE) as f32,
         }
     }
+    // Let the window clear the gaps between panes. A full-sized background
+    // container would repaint this layer behind every scrolling list.
+    pub fn window_theme(self) -> Theme {
+        let mut theme = self.theme();
+        theme.background = self.frame;
+        theme
+    }
     pub fn theme(self) -> Theme {
         let mut theme = if self.dark {
             Theme::dark()

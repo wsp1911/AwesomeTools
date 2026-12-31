@@ -18,6 +18,7 @@ struct Grid {
     cols: usize,
     cells: [f32; 4],
     tagged: bool,
+    year: i32,
 }
 impl Grid {
     fn new(pane: &Pane, width: f32, c: Palette, side: bool) -> Self {
@@ -59,6 +60,7 @@ impl Grid {
             cols,
             cells,
             tagged,
+            year: Local::now().year(),
         }
     }
     fn splits(self, i: usize, dx: f32) -> [f32; 3] {
@@ -686,6 +688,7 @@ impl Frame<'_> {
             .text_color(ink)
             .truncate()
             .tooltip(&kind);
+        let modified = e.modified.map(|time| (time, files::age(time)));
         let (_, date) = ui
             .row()
             .w(g.cells[2])
@@ -693,16 +696,15 @@ impl Frame<'_> {
             .gap(6)
             .items_center()
             .children_with_response(|ui| {
-                if let Some(time) = e.modified {
-                    let (age, tone) = files::age(time);
-                    let local = DateTime::<Local>::from(time).naive_local();
-                    let stamp = files::list_date(local, Local::now().year());
+                if let Some((time, (age, tone))) = &modified {
+                    let local = DateTime::<Local>::from(*time).naive_local();
+                    let stamp = files::list_date(local, g.year);
                     let extra = ((c.files - 13.).max(0.) * 1.5).ceil();
                     ui.row()
                         .w(40. + extra * 2.)
                         .h(18. + extra)
                         .rounded(3)
-                        .bg(if focused { c.focused } else { c.age[tone] })
+                        .bg(if focused { c.focused } else { c.age[*tone] })
                         .items_center()
                         .justify_center()
                         .children(|ui| {
@@ -716,11 +718,8 @@ impl Frame<'_> {
                         .w_fill();
                 }
             });
-        if let Some(time) = e.modified {
-            ui.tooltip(
-                &date,
-                format!("{}  {}", files::age(time).0, files::full_date(time)),
-            );
+        if let Some((time, (age, _))) = modified {
+            ui.tooltip(&date, format_args!("{age}  {}", files::full_date(time)));
         }
         let text = if e.dir {
             String::new()

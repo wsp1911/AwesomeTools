@@ -87,6 +87,32 @@ enum Action {
     #[cfg(windows)]
     SelectDrive(Option<char>),
 }
+
+#[derive(Default)]
+enum WindowFocus {
+    #[default]
+    Initial,
+    Active,
+    Inactive,
+}
+
+impl WindowFocus {
+    fn reactivated(&mut self, focused: bool) -> bool {
+        // CPUI can lay out the window before it receives initial focus. The
+        // restore scan already covers that transition, including watch setup.
+        if focused {
+            let refresh = matches!(self, Self::Inactive);
+            *self = Self::Active;
+            refresh
+        } else {
+            if matches!(self, Self::Active) {
+                *self = Self::Inactive;
+            }
+            false
+        }
+    }
+}
+
 struct Deck {
     #[cfg(windows)]
     computer: computer::Computer,
@@ -113,7 +139,7 @@ struct Deck {
     #[cfg(not(windows))]
     undo: Option<(String, Option<open_with::defaults::Change>)>,
     started: bool,
-    focused: bool,
+    focus: WindowFocus,
     layout: Option<PathBuf>,
     size: WindowSize,
     save_at: Option<Instant>,
@@ -151,7 +177,7 @@ impl Deck {
             #[cfg(not(windows))]
             undo: None,
             started: false,
-            focused: false,
+            focus: WindowFocus::default(),
             layout: None,
             size,
             save_at: None,
@@ -181,7 +207,7 @@ impl Deck {
     }
     fn poll(&mut self, ui: &mut Ui<'_>) {
         let w = ui.waker();
-        let focused = ui.window_focused();
+        let reactivated = self.focus.reactivated(ui.window_focused());
         if !self.started {
             self.started = true;
             #[cfg(target_os = "macos")]
@@ -222,12 +248,11 @@ impl Deck {
                 };
                 self.load(self.workspace[p].tab().id, mode, &w);
             }
-        } else if focused && !self.focused {
+        } else if reactivated {
             for p in self.workspace.layout.indices() {
                 self.load(self.workspace[p].tab().id, Load::Watch, &w);
             }
         }
-        self.focused = focused;
         if let Some(bg) = &self.settings.appearance.background_image {
             if !self
                 .state
@@ -567,7 +592,7 @@ impl Deck {
             .size(self.size.width.max(940.), self.size.height.max(590.))
             .min_size(940, 590)
             .integrated_title_bar(true)
-            .theme(view::Palette::new(&self.settings).theme())
+            .theme(view::Palette::new(&self.settings).window_theme())
             .fonts(settings::fonts(&self.settings))
     }
     fn dirty(&mut self) {

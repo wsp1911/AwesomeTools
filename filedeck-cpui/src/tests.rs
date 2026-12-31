@@ -3,6 +3,20 @@ use cpui::{Context, Key, Offscreen, Shortcut};
 use std::{fs, path::Path, thread};
 use tempfile::TempDir;
 
+#[test]
+fn only_reactivation_requests_a_directory_refresh() {
+    for initially_focused in [false, true] {
+        let mut focus = WindowFocus::default();
+        assert!(!focus.reactivated(initially_focused));
+        assert!(!focus.reactivated(true));
+        assert!(!focus.reactivated(true));
+        assert!(!focus.reactivated(false));
+        assert!(!focus.reactivated(false));
+        assert!(focus.reactivated(true));
+        assert!(!focus.reactivated(true));
+    }
+}
+
 struct Fixture {
     home: TempDir,
     deck: Deck,
@@ -39,7 +53,7 @@ impl Fixture {
         let mut f = Self {
             home,
             deck,
-            ctx: Context::new(view::Palette::new(&Settings::default()).theme()),
+            ctx: Context::new(view::Palette::new(&Settings::default()).window_theme()),
             target: Offscreen::new(960., 560., 1.).unwrap(),
         };
         f.wait(|deck| {

@@ -361,7 +361,7 @@ impl Editor {
                 d.new_tab = path;
             }
             rust_i18n::set_locale(d.settings.language.locale());
-            ui.set_theme(view::Palette::new(&d.settings).theme());
+            ui.set_theme(view::Palette::new(&d.settings).window_theme());
             #[cfg(target_os = "macos")]
             if d.persist && self.roles.iter().any(Choice::changed) {
                 let roles = std::mem::take(&mut self.roles);

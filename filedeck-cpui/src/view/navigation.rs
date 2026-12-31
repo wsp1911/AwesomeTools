@@ -1,29 +1,40 @@
 use super::*;
 use cpui::Font;
-pub(super) fn shorten(ui: &Ui<'_>, text: &str, width: f32, font: Font) -> String {
+use std::borrow::Cow;
+
+pub(super) fn shorten<'a>(ui: &Ui<'_>, text: &'a str, width: f32, font: Font) -> Cow<'a, str> {
     let measure = |s: &str| ui.font_system().measure(font, s);
     if measure(text) <= width {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
-    let chars: Vec<_> = text.chars().collect();
-    let (mut lo, mut hi) = (0, chars.len());
-    let fit = |n: usize| {
-        format!(
-            "{}…{}",
-            chars[..n.div_ceil(2)].iter().collect::<String>(),
-            chars[chars.len() - n / 2..].iter().collect::<String>()
-        )
+    // Reuse one buffer for all probes. Only cut at UTF-8 character boundaries.
+    let offsets: Vec<_> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([text.len()])
+        .collect();
+    let count = offsets.len() - 1;
+    let mut label = String::with_capacity(text.len() + '…'.len_utf8());
+    let fit = |label: &mut String, n: usize| {
+        label.clear();
+        label.push_str(&text[..offsets[n.div_ceil(2)]]);
+        label.push('…');
+        label.push_str(&text[offsets[count - n / 2]..]);
     };
+    let (mut lo, mut hi) = (0, count);
     while lo + 1 < hi {
         let mid = (lo + hi) / 2;
-        if measure(&fit(mid)) <= width {
+        fit(&mut label, mid);
+        if measure(&label) <= width {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    fit(lo)
+    fit(&mut label, lo);
+    Cow::Owned(label)
 }
+
 impl Frame<'_> {
     pub(super) fn tabs(&mut self, ui: &mut Ui<'_>, p: PaneIndex, pane: &Pane, width: f32) {
         let c = self.c;
@@ -405,4 +416,26 @@ impl Frame<'_> {
                 }
             });
     }
+}
+
+#[test]
+fn file_names_borrow_when_they_fit_and_clip_at_character_boundaries() {
+    struct Check;
+    impl App for Check {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let font = Font::new(FontKind::Custom(1), 13.);
+            let name = "报告📁-long-document-name-测试.txt";
+            let measure = |s| ui.font_system().measure(font, s);
+            let width = measure(name);
+            assert!(matches!(shorten(ui, name, width, font), Cow::Borrowed(_)));
+            let clipped = shorten(ui, name, width * 0.6, font);
+            let (start, end) = clipped.split_once('…').unwrap();
+            assert!(name.starts_with(start) && name.ends_with(end));
+            assert!(!start.is_empty() && !end.is_empty());
+            assert!(measure(&clipped) <= width * 0.6);
+            assert_eq!(shorten(ui, name, 0., font), "…");
+        }
+    }
+    let mut target = cpui::Offscreen::new(400., 200., 1.).unwrap();
+    cpui::Context::new(cpui::Theme::light()).frame(&mut target, &mut Check);
 }
