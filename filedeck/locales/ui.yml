@@ -54,6 +54,94 @@ sidebar:
   system_volume:
     zh-CN: "系统卷"
     en: "System Volume"
+  change_icon:
+    zh-CN: "更改图标…"
+    en: "Change Icon…"
+  icon_title:
+    zh-CN: "更改图标"
+    en: "Change Icon"
+  icon_auto:
+    zh-CN: "自动识别"
+    en: "Automatic"
+  icon_scope:
+    zh-CN: "侧栏中指向此目录的条目会同步更新。"
+    en: "Applies to all sidebar entries for this folder."
+  close_picker:
+    zh-CN: "关闭图标选择器"
+    en: "Close icon picker"
+sidebar_icon:
+  folder:
+    zh-CN: "文件夹"
+    en: "Folder"
+  house:
+    zh-CN: "主目录"
+    en: "Home"
+  monitor:
+    zh-CN: "桌面"
+    en: "Desktop"
+  download:
+    zh-CN: "下载"
+    en: "Downloads"
+  file-text:
+    zh-CN: "文稿"
+    en: "Documents"
+  image:
+    zh-CN: "图片"
+    en: "Pictures"
+  music:
+    zh-CN: "音乐"
+    en: "Music"
+  clapperboard:
+    zh-CN: "视频"
+    en: "Videos"
+  hard-drive:
+    zh-CN: "磁盘"
+    en: "Disk"
+  cloud:
+    zh-CN: "云端"
+    en: "Cloud"
+  archive:
+    zh-CN: "归档"
+    en: "Archive"
+  book-open:
+    zh-CN: "阅读"
+    en: "Book"
+  code-xml:
+    zh-CN: "代码"
+    en: "Code"
+  terminal:
+    zh-CN: "终端"
+    en: "Terminal"
+  git-branch:
+    zh-CN: "分支"
+    en: "Branch"
+  layers:
+    zh-CN: "图层"
+    en: "Layers"
+  box:
+    zh-CN: "软件包"
+    en: "Package"
+  database:
+    zh-CN: "数据库"
+    en: "Database"
+  briefcase:
+    zh-CN: "工作"
+    en: "Work"
+  camera:
+    zh-CN: "相机"
+    en: "Camera"
+  pen-tool:
+    zh-CN: "设计"
+    en: "Design"
+  gamepad-2:
+    zh-CN: "游戏"
+    en: "Games"
+  heart:
+    zh-CN: "喜爱"
+    en: "Heart"
+  star:
+    zh-CN: "星标"
+    en: "Star"
 settings:
   title:
     zh-CN: "设置"

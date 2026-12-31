@@ -17,6 +17,7 @@ mod preview;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod sidebar_icons;
 mod tabs;
 mod tagging;
 mod workspace;

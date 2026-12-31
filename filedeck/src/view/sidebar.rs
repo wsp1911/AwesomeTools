@@ -14,6 +14,21 @@ fn group_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> But
         .accessibility_label(label.clone())
         .tooltip(label)
 }
+fn removal_item(owner: WeakEntity<Deck>, place: SidebarPlace) -> PopupMenuItem {
+    let (label, icon) = match &place {
+        SidebarPlace::Favorite(_) => (t!("sidebar.remove_favorite"), IconName::StarOff),
+        SidebarPlace::Group(_) => (t!("sidebar.delete_group"), IconName::Trash),
+        SidebarPlace::GroupEntry { .. } => (t!("sidebar.remove_from_group"), IconName::ListMinus),
+    };
+    PopupMenuItem::new(label)
+        .icon(icon)
+        .on_click(move |_, _, cx| {
+            let _ = owner.update(cx, |deck, cx| {
+                deck.update_places(cx, |places| places.edit(&place, PlaceAction::Remove))
+            });
+        })
+}
+
 impl Deck {
     pub(super) fn sidebar_row_height(&self) -> Pixels {
         px(if self.appearance.palette.modern {
@@ -74,6 +89,45 @@ impl Deck {
             .on_click(
                 cx.listener(move |d, _, _, cx| d.navigate(d.workspace.focused, path.clone(), cx)),
             )
+    }
+
+    fn visit_row(&self, id: ElementId, path: &Path, cx: &Context<Self>) -> AnyElement {
+        let row = self.location(id, path.to_owned(), self.sidebar.places.icon(path), cx);
+        self.with_location_menu(row, path.to_owned(), None, cx)
+    }
+
+    fn with_location_menu(
+        &self,
+        item: Stateful<Div>,
+        path: PathBuf,
+        removal: Option<SidebarPlace>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let owner = cx.weak_entity();
+        item.context_menu(move |menu, window, _| {
+            let y = window.mouse_position().y;
+            let menu = menu.item(
+                PathMenu {
+                    owner: owner.clone(),
+                    path: &path,
+                }
+                .item(
+                    t!("sidebar.change_icon"),
+                    IconName::Shapes,
+                    move |deck, path, _, cx| {
+                        deck.sidebar.icon_picker = Some((path, y));
+                        cx.notify();
+                    },
+                ),
+            );
+            if let Some(place) = &removal {
+                menu.separator()
+                    .item(removal_item(owner.clone(), place.clone()))
+            } else {
+                menu
+            }
+        })
+        .into_any_element()
     }
 
     fn section_heading(
@@ -158,7 +212,16 @@ impl Deck {
                 )
             });
         if let Section::Group(name) = section {
-            self.with_removal_menu(heading, SidebarPlace::Group(name.clone()), cx)
+            let owner = cx.weak_entity();
+            let name = name.clone();
+            heading
+                .context_menu(move |menu, _, _| {
+                    menu.item(removal_item(
+                        owner.clone(),
+                        SidebarPlace::Group(name.clone()),
+                    ))
+                })
+                .into_any_element()
         } else {
             heading.into_any_element()
         }
@@ -198,9 +261,11 @@ impl Deck {
                 let mut frequent = self.sidebar.places.visits.iter().collect::<Vec<_>>();
                 frequent.sort_by_key(|v| std::cmp::Reverse(v.count));
                 block.children(
-                    frequent.into_iter().take(5).enumerate().map(|(i, v)| {
-                        self.location(("often", i).into(), v.path.clone(), "folder", cx)
-                    }),
+                    frequent
+                        .into_iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(i, v)| self.visit_row(("often", i).into(), &v.path, cx)),
                 )
             }
             Section::Recent => block.children(
@@ -210,7 +275,7 @@ impl Deck {
                     .iter()
                     .take(5)
                     .enumerate()
-                    .map(|(i, v)| self.location(("recent", i).into(), v.path.clone(), "clock", cx)),
+                    .map(|(i, v)| self.visit_row(("recent", i).into(), &v.path, cx)),
             ),
             Section::Tags => self.tag_rows(block, cx),
             Section::Favorites | Section::Group(_) => {
@@ -239,15 +304,13 @@ impl Deck {
     }
 
     fn sidebar_entry(&self, group: Option<usize>, index: usize, cx: &Context<Self>) -> AnyElement {
-        let (id, icon, paths) = match group {
+        let (id, paths) = match group {
             None => (
-                ElementId::from(("star", index)),
-                "star",
+                ElementId::from(("favorite", index)),
                 &self.sidebar.places.favorites,
             ),
             Some(g) => (
                 format!("group-{g}-{index}").into(),
-                "folder",
                 &self.sidebar.places.groups[g].paths,
             ),
         };
@@ -259,6 +322,7 @@ impl Deck {
                 path: path.clone(),
             },
         };
+        let icon = self.sidebar.places.icon(path);
         let mut item = self.location(id, path.clone(), icon, cx);
         if paths.len() > 1 {
             let colors = self.appearance.palette;
@@ -299,7 +363,7 @@ impl Deck {
                     item.child(self.entry_drop_zone(target, index + 1, paths.len(), cx))
                 });
         }
-        self.with_removal_menu(item, place, cx)
+        self.with_location_menu(item, path.clone(), Some(place), cx)
     }
 
     fn entry_drop_zone(
@@ -336,37 +400,6 @@ impl Deck {
                     });
                 }
             }))
-    }
-
-    fn with_removal_menu(
-        &self,
-        item: Stateful<Div>,
-        place: SidebarPlace,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let (label, icon) = match &place {
-            SidebarPlace::Favorite(_) => (t!("sidebar.remove_favorite"), IconName::StarOff),
-            SidebarPlace::Group(_) => (t!("sidebar.delete_group"), IconName::Trash),
-            SidebarPlace::GroupEntry { .. } => {
-                (t!("sidebar.remove_from_group"), IconName::ListMinus)
-            }
-        };
-        let owner = cx.weak_entity();
-        item.context_menu(move |menu, _, _| {
-            let (owner, place) = (owner.clone(), place.clone());
-            menu.item(
-                PopupMenuItem::new(label.clone())
-                    .icon(icon)
-                    .on_click(move |_, _, cx| {
-                        let _ = owner.update(cx, |deck, cx| {
-                            deck.update_places(cx, |places| {
-                                places.edit(&place, PlaceAction::Remove)
-                            })
-                        });
-                    }),
-            )
-        })
-        .into_any_element()
     }
 
     pub(super) fn max_sidebar_width(&self, window: &Window) -> Pixels {
@@ -556,6 +589,9 @@ impl Deck {
                     .child(content)
                     .child(self.sidebar_tools(cx)),
             )
+            .when_some(self.sidebar.icon_picker.as_ref(), |s, (path, y)| {
+                s.child(self.sidebar_icon_picker(path, *y, cx))
+            })
             .child(
                 resize_handle("sidebar-edge", Axis::Horizontal)
                     .with_appearance(colors.divider())

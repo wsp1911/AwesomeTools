@@ -2,12 +2,16 @@ use super::{Deck, Places, Tags};
 use crate::places::{self, Drive};
 use gpui_kit::{AppContext, Context, Pixels, ScrollHandle};
 use rust_i18n::t;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 pub struct SidebarState {
     pub width: Pixels,
     pub scroll: ScrollHandle,
     pub places: Places,
+    pub icon_picker: Option<(PathBuf, Pixels)>,
     pub tags: Tags,
     pub drives: Vec<Drive>,
     pub(super) can_save_places: bool,
@@ -21,6 +25,7 @@ impl SidebarState {
             scroll: ScrollHandle::new(),
             can_save_places: places.is_ok(),
             places: places.unwrap_or_default(),
+            icon_picker: None,
             can_save_tags: tags.is_ok(),
             tags: tags.unwrap_or_default(),
             drives: Vec::new(),

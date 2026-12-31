@@ -1,8 +1,61 @@
 use crate::config;
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
-use std::path::Path;
-use std::{io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+pub const SIDEBAR_ICONS: [&str; 24] = [
+    "folder",
+    "house",
+    "monitor",
+    "download",
+    "file-text",
+    "image",
+    "music",
+    "clapperboard",
+    "hard-drive",
+    "cloud",
+    "archive",
+    "book-open",
+    "code-xml",
+    "terminal",
+    "git-branch",
+    "layers",
+    "box",
+    "database",
+    "briefcase",
+    "camera",
+    "pen-tool",
+    "gamepad-2",
+    "heart",
+    "star",
+];
+
+// Query the platform once, not on every sidebar redraw. Home wins when
+// another known folder is configured to point to the same directory.
+pub fn automatic_icon(path: &Path) -> &'static str {
+    static FOLDERS: LazyLock<[(Option<PathBuf>, &str); 7]> = LazyLock::new(|| {
+        [
+            (dirs::home_dir(), "house"),
+            (dirs::desktop_dir(), "monitor"),
+            (dirs::download_dir(), "download"),
+            (dirs::document_dir(), "file-text"),
+            (dirs::picture_dir(), "image"),
+            (dirs::audio_dir(), "music"),
+            (dirs::video_dir(), "clapperboard"),
+        ]
+    });
+    if path.is_absolute() && path.parent().is_none() {
+        return "hard-drive";
+    }
+    FOLDERS
+        .iter()
+        .find_map(|(dir, icon)| (dir.as_deref() == Some(path)).then_some(*icon))
+        .unwrap_or("folder")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +74,8 @@ pub struct Places {
     pub favorites: Vec<PathBuf>,
     pub groups: Vec<Group>,
     pub visits: Vec<Visit>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub icons: BTreeMap<PathBuf, String>,
     #[serde(default)]
     pub section_order: Vec<Section>,
 }
@@ -31,6 +86,7 @@ impl Default for Places {
             favorites: Vec::new(),
             groups: Vec::new(),
             visits: Vec::new(),
+            icons: BTreeMap::new(),
             section_order: vec![
                 Section::Drives,
                 Section::Frequent,
@@ -138,6 +194,25 @@ impl Places {
             *self = next;
         }
         Ok(())
+    }
+
+    pub fn set_icon(&mut self, path: &Path, icon: Option<&str>) {
+        if let Some(icon) = icon {
+            self.icons.insert(path.to_owned(), icon.to_owned());
+        } else {
+            self.icons.remove(path);
+        }
+    }
+
+    pub fn custom_icon(&self, path: &Path) -> Option<&'static str> {
+        // An unknown name from another version must not break the sidebar.
+        let name = self.icons.get(path)?;
+        SIDEBAR_ICONS.into_iter().find(|icon| *icon == name)
+    }
+
+    pub fn icon(&self, path: &Path) -> &'static str {
+        self.custom_icon(path)
+            .unwrap_or_else(|| automatic_icon(path))
     }
 
     pub fn pin(&mut self, group: Option<usize>, path: PathBuf) {
@@ -292,6 +367,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_icons_match_known_paths_not_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().ancestors().last().unwrap();
+        assert_eq!(automatic_icon(root), "hard-drive");
+        if let Some(home) = dirs::home_dir()
+            && home.parent().is_some()
+        {
+            assert_eq!(automatic_icon(&home), "house");
+        }
+        for name in ["Downloads", "Pictures", "Desktop", "Music"] {
+            assert_eq!(automatic_icon(&dir.path().join(name)), "folder");
+        }
+    }
+
+    #[test]
+    fn sidebar_icons_are_shared_by_path_and_can_revert_to_automatic() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("places.json");
+        let root = dir.path().ancestors().last().unwrap().to_owned();
+        let mut places = Places::default();
+        places.pin(None, root.clone());
+        places.pin_in_group("Work".into(), root.clone());
+        places.visit(root.clone());
+        places.set_icon(&root, Some("code-xml"));
+        config::write(&file, &places).unwrap();
+        let mut saved = Places::read(&file).unwrap();
+        assert_eq!(saved.icon(&saved.favorites[0]), "code-xml");
+        assert_eq!(saved.icon(&saved.groups[0].paths[0]), "code-xml");
+        assert_eq!(saved.icon(&saved.visits[0].path), "code-xml");
+        saved.edit(&SidebarPlace::Favorite(root.clone()), PlaceAction::Remove);
+        assert_eq!(saved.icon(&root), "code-xml");
+        saved.icons.insert(root.clone(), "unknown-icon".into());
+        assert_eq!(saved.icon(&root), "hard-drive");
+        saved.set_icon(&root, None);
+        assert_eq!(saved.icon(&root), "hard-drive");
+        assert!(serde_json::to_value(saved).unwrap().get("icons").is_none());
+    }
+
+    #[test]
     fn legacy_places_keep_group_order_and_repair_partial_section_lists() {
         use Section::{Drives, Favorites, Frequent, Recent, Tags};
         let dir = tempfile::tempdir().unwrap();
@@ -302,6 +416,7 @@ mod tests {
         });
         config::write(&file, &legacy).unwrap();
         let places = Places::read(&file).unwrap();
+        assert!(places.icons.is_empty());
         let work = Section::Group("Work".into());
         let other = Section::Group("Other".into());
         assert_eq!(places.favorites, [PathBuf::from("fav")]);
@@ -335,6 +450,7 @@ mod tests {
         let result = places.try_update(
             |p| {
                 p.pin(None, "fav".into());
+                p.set_icon(Path::new("fav"), Some("heart"));
                 p.pin_in_group("Work".into(), "docs".into());
             },
             |_| Err(io::ErrorKind::PermissionDenied.into()),

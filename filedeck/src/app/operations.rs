@@ -258,6 +258,32 @@ impl Changes {
         true
     }
 
+    fn update_places(&self, places: &mut crate::places::Places) {
+        if !self.moved.is_empty() {
+            for path in places.paths_mut() {
+                if let PathChange::Moved(to) = self.path_change(path) {
+                    *path = to;
+                }
+            }
+        }
+        // Apply moves after removing old keys so a stale destination cannot
+        // override the icon of the directory that just moved there.
+        let mut moved = Vec::new();
+        places
+            .icons
+            .retain(|path, icon| match self.path_change(path) {
+                PathChange::Unchanged => true,
+                PathChange::Deleted { .. } => false,
+                PathChange::Moved(to) => {
+                    if to.to_str().is_some() {
+                        moved.push((to, std::mem::take(icon)));
+                    }
+                    false
+                }
+            });
+        places.icons.extend(moved);
+    }
+
     fn reload(&self, tab: &mut Tab) -> Option<Load> {
         let super::Location::Path(path) = &mut tab.location else {
             return None;
@@ -320,14 +346,11 @@ impl Changes {
                 Some((tab.id, mode))
             })
             .collect();
-        if !self.moved.is_empty() && deck.sidebar.can_save_places {
-            deck.update_places(cx, |places| {
-                for path in places.paths_mut() {
-                    if let PathChange::Moved(to) = self.path_change(path) {
-                        *path = to;
-                    }
-                }
-            });
+        if deck.sidebar.can_save_places
+            && (!self.moved.is_empty()
+                || (!self.deleted.is_empty() && !deck.sidebar.places.icons.is_empty()))
+        {
+            deck.update_places(cx, |places| self.update_places(places));
         }
         for (id, mode) in reload {
             deck.load(id, mode, cx);
@@ -532,6 +555,31 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn sidebar_icons_follow_moves_and_are_cleared_when_trashed() {
+        let mut places = crate::places::Places::default();
+        let from = PathBuf::from("from/project");
+        let to = PathBuf::from("to/renamed");
+        let other = PathBuf::from("from/project-old");
+        places.pin(None, from.clone());
+        places.icons.insert(from.clone(), "briefcase".into());
+        places.icons.insert(from.join("src"), "code-xml".into());
+        places.icons.insert(to.clone(), "star".into());
+        places.icons.insert(other.clone(), "layers".into());
+        let mut changes = Changes::default();
+        changes.moved(from.clone(), to.clone());
+        changes.update_places(&mut places);
+        assert_eq!(places.custom_icon(&from), None);
+        assert_eq!(places.favorites[0], to);
+        assert_eq!(places.icon(&to), "briefcase");
+        assert_eq!(places.icon(&to.join("src")), "code-xml");
+        let mut trash = Changes::default();
+        trash.deleted.insert(to);
+        trash.update_places(&mut places);
+        assert_eq!(places.icons.len(), 1);
+        assert_eq!(places.icon(&other), "layers");
     }
 
     #[test]

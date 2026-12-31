@@ -143,7 +143,7 @@ impl PathMenu<'_> {
         })
     }
 
-    fn item(
+    pub(super) fn item(
         &self,
         label: impl Into<SharedString>,
         icon: IconName,
