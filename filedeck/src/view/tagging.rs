@@ -135,6 +135,12 @@ impl Deck {
                     .when(i > 0, |s| s.ml(px(-overlap)))
             }))
         });
-        Some(column().flex_shrink_0().children(lines))
+        Some(
+            column()
+                .ml_auto()
+                .flex_shrink_0()
+                .items_end()
+                .children(lines),
+        )
     }
 }

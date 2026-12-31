@@ -37,7 +37,8 @@ impl IconSize {
 
 const LIST_PADDING: Pixels = px(12.);
 const COLUMN_GAP: Pixels = px(8.);
-const COLUMN_MIN: [Pixels; 4] = [px(52.), px(28.), px(40.), px(32.)];
+// The name cell must fit a 17 px icon, two 7 px gaps and 23 px of tag dots.
+const COLUMN_MIN: [Pixels; 4] = [px(54.), px(28.), px(40.), px(32.)];
 
 // Store divider positions as fractions of the space left after the minimums.
 // A divider can push its neighbors, but cannot hide a column.
