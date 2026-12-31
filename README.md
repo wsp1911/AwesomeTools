@@ -21,6 +21,8 @@ AwesomeTools 收录了桌面工具、浏览器扩展和即开即用的轻量工�
 
 选择 DiskSniffer 版本时，可查看 [macOS 五版性能对比](docs/disksniffer-macos/README.md)，比较 Tauri、egui、CPUI、GPUI 和 NSH 的应用大小、内存、扫描耗时和渲染开销。
 
+选择 FileDeck 版本时，可查看 [GPUI 与 CPUI 的 macOS 性能对比](docs/filedeck-macos/README.md)，比较启动、大目录加载、滚动、搜索、预览和批量复制。
+
 ## 获取与运行
 
 可在 [GitHub Releases](https://github.com/wsp1911/AwesomeTools/releases) 按工具名和版本查找发布产物。也可以从源码运行。以下示例均从仓库根目录开始。
